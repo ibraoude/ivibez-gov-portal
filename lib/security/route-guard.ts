@@ -1,3 +1,6 @@
+// DEPRECATED / MISNAMED: this file is a duplicate reCAPTCHA verifier, not a
+// route guard, and nothing imports it. Use lib/security/recaptcha.ts +
+// lib/security/secure-route.ts. Kept only to avoid breaking unknown imports.
 export type RecaptchaVerifyResult = {
   ok: boolean;
   score?: number;

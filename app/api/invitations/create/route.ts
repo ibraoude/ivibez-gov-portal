@@ -1,4 +1,5 @@
-import { secureRoute } from "@/lib/security/secure-route";
+import { secureRoute, RouteError } from "@/lib/security/secure-route";
+import { isEmail, isUuid } from "@/lib/security/validate";
 import { NextRequest } from "next/server";
 import { logAudit } from "@/lib/audit/log-audit";
 import { Resend } from "resend";
@@ -43,11 +44,16 @@ export async function POST(req: NextRequest) {
       const requestedOrgId = body?.org_id || null;
 
       if (!email) {
-        throw new Error("Email required");
+        throw new RouteError("Email required", 400);
       }
 
-      if (!email.includes("@")) {
-        throw new Error("Invalid email address");
+      if (!isEmail(email)) {
+        throw new RouteError("Invalid email address", 400);
+      }
+      // Role was previously taken verbatim: a manager could invite an "owner".
+      const INVITABLE_ROLES = ["admin", "manager", "member", "client", "auditor", "viewer", "vendor"];
+      if (!INVITABLE_ROLES.includes(role)) {
+        throw new RouteError("Invalid role", 400);
       }
 
       /* ===============================
@@ -71,7 +77,7 @@ export async function POST(req: NextRequest) {
       if (isSuperAdmin) {
         // Super admin can invite to any org
         if (!requestedOrgId) {
-          throw new Error("org_id required for super_admin");
+          throw new RouteError("org_id required for super_admin", 400);
         }
 
         orgId = requestedOrgId;
@@ -80,14 +86,21 @@ export async function POST(req: NextRequest) {
         const orgIdFromProfile = profile?.org_id;
 
         if (!orgIdFromProfile) {
-          throw new Error("User not attached to organization");
+          throw new RouteError("User not attached to organization", 403);
         }
 
         if (!["owner", "admin", "manager"].includes(String(userRole))) {
-          throw new Error("Insufficient role privileges");
+          throw new RouteError("Insufficient role privileges", 403);
         }
 
+        // Only owner (or platform admin) may grant admin.
+        if (role === "admin" && userRole !== "owner") {
+          throw new RouteError("Only an owner can invite an admin", 403);
+        }
         orgId = orgIdFromProfile;
+      }
+      if (!orgId || !isUuid(String(orgId))) {
+        throw new RouteError("Invalid org_id", 400);
       }
 
       /* ===============================
@@ -104,6 +117,8 @@ export async function POST(req: NextRequest) {
           role,
           token,
           invited_by: user.id,
+          // Email copy promised 7 days but expires_at was never set.
+          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         })
         .select()
         .single();

@@ -24,9 +24,11 @@ function toCSV(rows: any[]): string {
   }
   const headers = Array.from(headerSet);
 
-  const escapeCell = (v: unknown) =>
-    `"${String(v ?? "")
-      .replace(/"/g, '""')}"`;
+  const escapeCell = (v: unknown) => {
+    let s = String(v ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // CSV formula injection guard
+    return `"${s.replace(/"/g, '""')}"`;
+  };
 
   const headerLine = headers.map(escapeCell).join(",");
   const lines = rows.map((row) =>
@@ -56,7 +58,7 @@ export async function GET(
     {
       requireCaptcha: false,
       requireOrg: true,
-      requiredRoles: [],
+      requiredRoles: ["owner", "admin", "manager", "auditor"], // was []: any org member could download full snapshot
       logCaptcha: false,
     },
     async ({ supabase, profile, user }) => {

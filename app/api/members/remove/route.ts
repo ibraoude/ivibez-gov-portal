@@ -56,16 +56,19 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "User not attached to organization" }, { status: 403 });
         }
 
-        // Only block if BOTH orgs are set and different
         const callerOrg = String(profile.org_id);
         const targetOrg = member.org_id ? String(member.org_id) : null;
-        if (targetOrg && callerOrg && targetOrg !== callerOrg) {
+        if (!targetOrg || targetOrg !== callerOrg) {
           return NextResponse.json({ error: "Unauthorized organization access" }, { status: 403 });
         }
 
         // Org admin hierarchy: admin cannot remove owner/admin
         if (profile.role === "admin" && (member.role === "owner" || member.role === "admin")) {
           return NextResponse.json({ error: "Admins cannot remove owners/admins" }, { status: 403 });
+        }
+        // Managers previously could remove owners/admins (only admins were blocked).
+        if (profile.role === "manager" && ["owner", "admin", "manager"].includes(member.role ?? "")) {
+          return NextResponse.json({ error: "Managers cannot remove owners/admins/managers" }, { status: 403 });
         }
       }
 
@@ -77,7 +80,7 @@ export async function POST(req: NextRequest) {
           .eq("org_id", member.org_id)
           .eq("role", "owner");
 
-        if (countErr) return NextResponse.json({ error: countErr.message }, { status: 400 });
+        if (countErr) return NextResponse.json({ error: "Request failed" }, { status: 400 });
         if ((count ?? 0) <= 1) {
           return NextResponse.json(
             { error: "Cannot remove the last owner of an organization" },
@@ -87,7 +90,7 @@ export async function POST(req: NextRequest) {
       }
 
       /* ===================== SOFT-REMOVE ===================== */
-      const { error: updateErr } = await supabase
+      let updateQuery = supabase
         .from("profiles")
         .update({
           org_id: null,
@@ -95,9 +98,11 @@ export async function POST(req: NextRequest) {
           updated_at: new Date().toISOString(),
         })
         .eq("id", memberId);
+      if (!isPlatformAdmin) updateQuery = updateQuery.eq("org_id", profile.org_id!);
+      const { error: updateErr } = await updateQuery;
 
       if (updateErr) {
-        return NextResponse.json({ error: updateErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       /* ===================== AUDIT (best effort) ===================== */

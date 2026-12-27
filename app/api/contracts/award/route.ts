@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secureRoute } from "@/lib/security/secure-route";
 import { logAudit } from "@/lib/audit/log-audit";
+import { isUuid } from "@/lib/security/validate";
 
 export const runtime = "nodejs";
 
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
 
       const { requestId } = body ?? {};
 
-      if (!requestId || typeof requestId !== "string") {
+      if (!requestId || !isUuid(requestId)) {
         return NextResponse.json(
           { error: "Missing or invalid requestId" },
           { status: 400 }
@@ -118,7 +119,7 @@ export async function POST(req: NextRequest) {
 
         if (insertErr) {
           return NextResponse.json(
-            { error: insertErr.message },
+            { error: "Request failed" },
             { status: 400 }
           );
         }
@@ -144,7 +145,7 @@ export async function POST(req: NextRequest) {
 
       if (updateErr) {
         return NextResponse.json(
-          { error: updateErr.message },
+          { error: "Request failed" },
           { status: 400 }
         );
       }

@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { NextRequest } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/supabase/service";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    if (!(await checkRateLimit(req, "POST:/api/invitations/preview", 10))) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
+    const body = await req.json().catch(() => ({}));
 
     const inviteToken = String(body?.inviteToken || "").trim();
     const recaptchaToken = String(body?.recaptchaToken || "").trim();
@@ -45,10 +49,7 @@ export async function POST(req: NextRequest) {
        🔐 SERVICE ROLE CLIENT (BYPASS RLS)
     ====================================== */
 
-    const supabaseAdmin = createClient(
-      process.env.SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabaseAdmin = createServiceClient();
 
     /* =====================================
        🔍 FETCH INVITATION
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
 
     const { data: invite, error } = await supabaseAdmin
       .from("invitations")
-      .select("id, email, role, org_id, expires_at, accepted_at")
+      .select("id, email, role, org_id, expires_at, accepted_at, revoked_at")
       .eq("token", inviteToken)
       .limit(1)
       .maybeSingle();
@@ -73,7 +74,8 @@ if (error) {
 }
 
 if (!invite) {
-  console.warn("No invitation found for token:", inviteToken);
+  // Never log invitation tokens.
+  console.warn("No invitation found for supplied token");
   return NextResponse.json({ error: "Invalid invitation" }, { status: 404 });
 }
 
@@ -81,6 +83,13 @@ if (!invite) {
     /* =====================================
        🔐 VALIDATIONS
     ====================================== */
+
+    if (invite.revoked_at) {
+      return NextResponse.json(
+        { error: "Invitation was revoked" },
+        { status: 400 }
+      );
+    }
 
     if (invite.accepted_at) {
       return NextResponse.json(

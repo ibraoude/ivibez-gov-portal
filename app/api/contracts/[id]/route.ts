@@ -5,6 +5,9 @@ import { IdRouteContext } from "@/lib/types/route-context";
 import { NextRequest } from "next/server";
 import type { Database } from "@/types/database";
 import { secureRoute } from "@/lib/security/secure-route";
+import { isUuid, safeFileName, isAllowedUpload, MAX_UPLOAD_FILES } from "@/lib/security/validate";
+import { logAudit } from "@/lib/audit/log-audit";
+import { CONTRACT_STATUS_FLOW } from "@/lib/contracts/status-flow";
 
 export const runtime = "nodejs";
 
@@ -21,7 +24,7 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       requiredRoles: ["admin", "owner", "super_admin"],
       logCaptcha: true,
     },
-    async ({ supabase, profile, body, formData }) => {
+    async ({ supabase, profile, body, formData, user, isPlatformAdmin }) => {
       // 1) Fetch contract to get org context (and to validate existence)
       const { data: existing, error: getErr } = await supabase
         .from("contracts")
@@ -32,8 +35,19 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       if (getErr || !existing) {
         return NextResponse.json({ error: "Contract not found" }, { status: 404 });
       }
-      if (profile.org_id && existing.org_id && profile.org_id !== existing.org_id) {
+      // Previously a contract with org_id=null was editable by any org admin.
+      if (!isPlatformAdmin && (!existing.org_id || profile.org_id !== existing.org_id)) {
         return NextResponse.json({ error: "Cross-organization access denied" }, { status: 403 });
+      }
+      if (body.client_id && !isUuid(String(body.client_id))) {
+        return NextResponse.json({ error: "Invalid client_id" }, { status: 400 });
+      }
+      if (body.status && !(CONTRACT_STATUS_FLOW as readonly string[]).includes(String(body.status))) {
+        return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+      }
+      if (body.final_amount !== undefined && body.final_amount !== null && String(body.final_amount).trim() !== "") {
+        const n = Number(body.final_amount);
+        if (!Number.isFinite(n) || n < 0) return NextResponse.json({ error: "Invalid final_amount" }, { status: 400 });
       }
 
       // 2) Prepare patch with correct nullability
@@ -67,9 +81,11 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       });
 
       // 3) Update
-      const { error: updErr } = await supabase.from("contracts").update(patch).eq("id", id);
+      let updQuery = supabase.from("contracts").update(patch).eq("id", id);
+      if (!isPlatformAdmin) updQuery = updQuery.eq("org_id", profile.org_id!);
+      const { error: updErr } = await updQuery;
       if (updErr) {
-        return NextResponse.json({ error: updErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       // 4) Upload new files (if any)
@@ -77,11 +93,11 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       const files = (formData?.getAll("files") as File[]) || [];
       if (files.length) {
         const orgId = existing.org_id || profile.org_id || "unknown";
-        for (const file of files) {
-          if (!(file instanceof File)) continue;
+        for (const file of files.slice(0, MAX_UPLOAD_FILES)) {
+          if (!(file instanceof File) || !isAllowedUpload(file)) continue;
           try {
             const bytes = new Uint8Array(await file.arrayBuffer());
-            const path = `${orgId}/${id}/${Date.now()}_${file.name}`;
+            const path = `${orgId}/${id}/${Date.now()}_${safeFileName(file.name)}`;
             const { error: upErr } = await supabase.storage
               .from("contracts")
               .upload(path, bytes, {
@@ -95,6 +111,7 @@ export async function PUT(req: NextRequest, context: IdRouteContext
         }
       }
 
+      await logAudit({ supabase, org_id: existing.org_id, user_id: user.id, action: "contract_updated", entity_type: "contract", entity_id: id, metadata: { uploaded: uploads.length } });
       return { ok: true, uploaded: uploads.length };
     }
   );

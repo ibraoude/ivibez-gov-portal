@@ -2,6 +2,7 @@
 import {NextRequest, NextResponse } from "next/server";
 import type { Database } from "@/types/database";
 import { secureRoute } from "@/lib/security/secure-route";
+import { logAudit } from "@/lib/audit/log-audit";
 
 export const runtime = "nodejs";
 
@@ -11,7 +12,7 @@ export async function POST(req: NextRequest) {
     {
       requireCaptcha: false,                            // captcha disabled
       requireOrg: true,                                 // user must belong to an org
-      requiredRoles: ["admin", "manager", "auditor"],   // adjust if needed
+      requiredRoles: ["owner", "admin", "manager", "auditor"],   // adjust if needed
       logCaptcha: false,
     },
     async ({ supabase, profile, user, body }) => {
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
         .eq("org_id", orgId);
 
       if (countErr) {
-        return NextResponse.json({ error: countErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       // ---- 2) Optional snapshot (full rows) ----
@@ -45,10 +46,11 @@ export async function POST(req: NextRequest) {
           .from("contracts")
           .select("*")
           .eq("org_id", orgId)
-          .order("created_at", { ascending: false });
+          .order("created_at", { ascending: false })
+          .limit(1000); // snapshot cap — see SECURITY-AUDIT.md
 
         if (contractsErr) {
-          return NextResponse.json({ error: contractsErr.message }, { status: 400 });
+          return NextResponse.json({ error: "Request failed" }, { status: 400 });
         }
         snapshot = contracts ?? [];
       }
@@ -82,8 +84,10 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (reportErr) {
-        return NextResponse.json({ error: reportErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
+
+      await logAudit({ supabase, org_id: orgId, user_id: user.id, action: "compliance_report_created", entity_type: "report", entity_id: report.id, metadata: { contract_count: count ?? 0 } });
 
       // ---- 5) Response ----
       return NextResponse.json({

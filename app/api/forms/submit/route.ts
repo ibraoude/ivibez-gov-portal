@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/supabase/service";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { isEmail, capString, escapeHtml } from "@/lib/security/validate";
 import { Resend } from "resend";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 
@@ -49,7 +51,13 @@ export async function POST(req: Request) {
   const origin = req.headers.get("origin");
 
   try {
-    const body = await req.json();
+    if (!(await checkRateLimit(req, "POST:/api/forms/submit", 10))) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429, headers: getCorsHeaders(origin) });
+    }
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request." }, { status: 400, headers: getCorsHeaders(origin) });
+    }
 
     const {
       captchaToken,
@@ -112,16 +120,30 @@ export async function POST(req: Request) {
        SUPABASE SERVER CLIENT
     ================================= */
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    if (email && !isEmail(email)) {
+      return NextResponse.json({ error: "Invalid email address." }, { status: 400, headers: getCorsHeaders(origin) });
+    }
+    // Cap every free-text field before it reaches the DB / outbound email.
+    const capped = (v: unknown, max = 500) => capString(v, max);
+    const safe = {
+      submissionId: capped(submissionId, 100), page_url: capped(page_url, 500),
+      referrer: capped(referrer, 500), user_agent: capped(user_agent, 500),
+      first_name: capped(first_name, 100), last_name: capped(last_name, 100),
+      email: capped(email, 254), phone: capped(phone, 40),
+      message: capped(message, 5000), service_interest: capped(service_interest, 200),
+      organization_name: capped(organization_name, 200), role_type: capped(role_type, 100),
+      role_other: capped(role_other, 200), request_type: capped(request_type, 100),
+      naics_code: capped(naics_code, 20), preferred_contact_time: capped(preferred_contact_time, 100),
+      project_scope: capped(project_scope, 5000),
+    };
+
+    const supabase = createServiceClient();
 
     let insertData: Record<string, any> = {};
     let table: string | undefined;
 
     const baseFields = {
-      submission_id: submissionId,
+      submission_id: safe.submissionId,
       page_url,
       referrer,
       user_agent,
@@ -132,12 +154,12 @@ export async function POST(req: Request) {
       table = "contact_submissions";
       insertData = {
         ...baseFields,
-        first_name: first_name || null,
-        last_name: last_name || null,
-        email: email || null,
-        phone: phone || null,
-        message: message || null,
-        service_interest: service_interest || null,
+        first_name: safe.first_name,
+        last_name: safe.last_name,
+        email: safe.email,
+        phone: safe.phone,
+        message: safe.message,
+        service_interest: safe.service_interest,
       };
     }
 
@@ -145,17 +167,17 @@ export async function POST(req: Request) {
       table = "gov_submissions";
       insertData = {
         ...baseFields,
-        first_name,
-        last_name,
-        organization_name,
-        email,
-        phone,
-        role_type,
-        role_other,
-        request_type,
-        naics_code,
-        preferred_contact_time,
-        project_scope,
+        first_name: safe.first_name,
+        last_name: safe.last_name,
+        organization_name: safe.organization_name,
+        email: safe.email,
+        phone: safe.phone,
+        role_type: safe.role_type,
+        role_other: safe.role_other,
+        request_type: safe.request_type,
+        naics_code: safe.naics_code,
+        preferred_contact_time: safe.preferred_contact_time,
+        project_scope: safe.project_scope,
       };
     }
 
@@ -163,14 +185,14 @@ export async function POST(req: Request) {
       table = "realestate_submissions";
       insertData = {
         ...baseFields,
-        first_name,
-        last_name,
-        email,
-        phone,
-        role_type,
-        role_other,
-        preferred_contact_time,
-        project_scope,
+        first_name: safe.first_name,
+        last_name: safe.last_name,
+        email: safe.email,
+        phone: safe.phone,
+        role_type: safe.role_type,
+        role_other: safe.role_other,
+        preferred_contact_time: safe.preferred_contact_time,
+        project_scope: safe.project_scope,
       };
     }
 
@@ -181,11 +203,11 @@ export async function POST(req: Request) {
       );
     }
 
-    const { error } = await supabase.from(table).insert(insertData);
+    const { error } = await supabase.from(table as any).insert(insertData as any);
 
     if (error) {
       return NextResponse.json(
-        { error: error.message },
+        { error: "Submission failed." },
         { status: 400, headers: getCorsHeaders(origin) }
       );
     }
@@ -197,18 +219,18 @@ export async function POST(req: Request) {
     try {
       const resend = new Resend(process.env.RESEND_API_KEY!);
 
-      await resend.emails.send({
+      if (safe.email) await resend.emails.send({
         from: "iVibeZ Solutions <no-reply@ivibezsolutions.com>",
-        to: email,
+        to: safe.email,
         subject: "We received your request",
-        html: `<p>Thank you for your submission. Reference ID: ${submissionId}</p>`,
+        html: `<p>Thank you for your submission. Reference ID: ${escapeHtml(safe.submissionId ?? "")}</p>`,
       });
 
       await resend.emails.send({
         from: "iVibeZ Solutions <no-reply@ivibezsolutions.com>",
         to: "iedou@ivibezsolutions.com",
         subject: `New ${formType} submission`,
-        html: `<p>Submission ID: ${submissionId}</p>`,
+        html: `<p>Submission ID: ${escapeHtml(safe.submissionId ?? "")}</p>`,
       });
     } catch (emailErr) {
       console.error("Email failed:", emailErr);
@@ -221,7 +243,7 @@ export async function POST(req: Request) {
 
   } catch (err: any) {
     return NextResponse.json(
-      { error: err?.message || "Server error" },
+      { error: "Request failed" },
       { status: 500, headers: getCorsHeaders(origin) }
     );
   }

@@ -243,11 +243,11 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
 };
 
 export function getPermissions(role: Role | null) {
-  if (!role) return null;
+  if (!role || !(role in ROLE_CONFIG)) return null; // e.g. "officer"/"super_admin" appear in routes but not here
   return ROLE_CONFIG[role].permissions;
 }
 
 export function getSidebarLinks(role: Role | null): SidebarItem[] {
-  if (!role) return [];
+  if (!role || !(role in ROLE_CONFIG)) return [];
   return ROLE_CONFIG[role].sidebar;
 }

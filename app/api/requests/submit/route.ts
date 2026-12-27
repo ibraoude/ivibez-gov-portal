@@ -30,7 +30,9 @@ export async function POST(req: NextRequest) {
       // ---------- 1) Validate input ----------
       const { govType, extracted, formData } = body ?? {};
 
-      if (!govType || !extracted?.title || !extracted?.description) {
+      if (!govType || typeof govType !== "string" || govType.length > 50 ||
+          typeof extracted?.title !== "string" || !extracted.title.trim() || extracted.title.length > 300 ||
+          typeof extracted?.description !== "string" || !extracted.description.trim() || extracted.description.length > 10000) {
         return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
       }
 
@@ -67,7 +69,7 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (error) {
-        return NextResponse.json({ error: error.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       // ---------- 4) (Optional) Additional audit record ----------

@@ -2,6 +2,8 @@
 import { NextResponse, NextRequest } from "next/server";
 import type { Database } from "@/types/database";
 import { secureRoute } from "@/lib/security/secure-route";
+import { isUuid, safeFileName, isAllowedUpload, MAX_UPLOAD_FILES } from "@/lib/security/validate";
+import { logAudit } from "@/lib/audit/log-audit";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
 import { CONTRACT_ACTIVITY_TYPES } from "@/lib/contracts/activity-types";
 
@@ -28,6 +30,9 @@ export async function POST(req: NextRequest) {
     async ({ supabase, user, profile, body, formData }) => {
       // 0) Required field: contract_number (Insert requires string)
       const contract_number = String(body.contract_number || "").trim();
+      if (contract_number.length > 100) {
+        return NextResponse.json({ error: "contract_number too long" }, { status: 400 });
+      }
       if (!contract_number) {
         return NextResponse.json(
           { error: "contract_number is required" },
@@ -51,6 +56,12 @@ export async function POST(req: NextRequest) {
       const period_start = (String(body.period_start || "").trim() || null) as string | null;
       const period_end = (String(body.period_end || "").trim() || null) as string | null;
       const client_id = (String(body.client_id || "").trim() || null) as string | null;
+      if (client_id && !isUuid(client_id)) {
+        return NextResponse.json({ error: "Invalid client_id" }, { status: 400 });
+      }
+      if (final_amount !== null && (!Number.isFinite(final_amount) || final_amount < 0)) {
+        return NextResponse.json({ error: "Invalid final_amount" }, { status: 400 });
+      }
 
       // org_id comes from secureRoute profile (RLS-safe)
       const org_id = profile.org_id;
@@ -94,6 +105,7 @@ export async function POST(req: NextRequest) {
           .from("contracts")
           .select("id")
           .eq("contract_number", contract_number)
+          .eq("org_id", org_id)
           .maybeSingle();
 
         if (existingContract) {
@@ -102,6 +114,14 @@ export async function POST(req: NextRequest) {
             { status: 409 }
           );
         }
+
+      if (source_request_id) {
+        if (!isUuid(source_request_id)) {
+          return NextResponse.json({ error: "Invalid source_request_id" }, { status: 400 });
+        }
+        const { data: srcReq } = await supabase.from("service_requests").select("id").eq("id", source_request_id).eq("org_id", org_id).maybeSingle();
+        if (!srcReq) return NextResponse.json({ error: "Source request not found" }, { status: 404 });
+      }
 
       // 3) Insert the contract (typed + RLS enforced)
       const { data: inserted, error: insertErr } = await supabase
@@ -129,7 +149,7 @@ export async function POST(req: NextRequest) {
 
       if (insertErr || !inserted) {
         return NextResponse.json(
-          { error: insertErr?.message || "Insert failed" },
+          { error: "Request failed" },
           { status: 400 }
         );
       }
@@ -166,11 +186,11 @@ export async function POST(req: NextRequest) {
       const uploads: string[] = [];
       const files = (formData?.getAll("files") as File[]) || [];
       if (files.length) {
-        for (const file of files) {
-          if (!(file instanceof File)) continue;
+        for (const file of files.slice(0, MAX_UPLOAD_FILES)) {
+          if (!(file instanceof File) || !isAllowedUpload(file)) continue;
           try {
             const bytes = new Uint8Array(await file.arrayBuffer());
-            const path = `${org_id}/${contractId}/${Date.now()}_${file.name}`;
+            const path = `${org_id}/${contractId}/${Date.now()}_${safeFileName(file.name)}`;
             const { error: upErr } = await supabase.storage
               .from("contracts")
               .upload(path, bytes, {
@@ -183,6 +203,8 @@ export async function POST(req: NextRequest) {
           }
         }
       }
+
+      await logAudit({ supabase, org_id, user_id: user.id, action: "contract_created", entity_type: "contract", entity_id: contractId, metadata: { contract_number } });
 
       // 5) Return success payload
       return {
