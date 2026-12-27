@@ -49,7 +49,7 @@ export async function POST(
     {
       requireCaptcha: false,
       requireOrg: true,
-      requiredRoles: ["admin", "manager", "auditor"],
+      requiredRoles: ["owner", "admin", "manager", "auditor"],
       logCaptcha: false,
     },
     async ({ supabase, profile, user }) => {
@@ -71,7 +71,7 @@ export async function POST(
         .eq("org_id", orgId)
         .single();
 
-      if (fetchErr) return NextResponse.json({ error: fetchErr.message }, { status: 400 });
+      if (fetchErr) return NextResponse.json({ error: "Request failed" }, { status: 400 });
       if (!report) return NextResponse.json({ error: "Report not found" }, { status: 404 });
       if (report.status !== "locked") {
         return NextResponse.json({ error: "Report must be locked before download" }, { status: 409 });

@@ -31,7 +31,7 @@ export async function POST(
     {
       requireCaptcha: false,
       requireOrg: true,
-      requiredRoles: ["admin", "manager"],
+      requiredRoles: ["owner", "admin", "manager"],
       logCaptcha: false,
     },
     async ({ user, profile, supabase }) => {
@@ -58,7 +58,7 @@ export async function POST(
         .maybeSingle();
 
       if (fetchErr) {
-        return NextResponse.json({ error: fetchErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       if (!report) {
@@ -78,7 +78,7 @@ export async function POST(
       );
 
       if (checksumErr) {
-        return NextResponse.json({ error: checksumErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       const now = new Date().toISOString();
@@ -99,7 +99,7 @@ export async function POST(
 
       if (updErr || !updated) {
         return NextResponse.json(
-          { error: updErr?.message || "Update failed" },
+          { error: "Request failed" },
           { status: 400 }
         );
       }

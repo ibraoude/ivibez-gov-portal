@@ -1,44 +1,19 @@
-const SECRET_PATTERNS = [
-  "SUPABASE_SERVICE_ROLE_KEY",
-  "SUPABASE_ANON_KEY",
-  "DATABASE_URL",
-  "RESEND_API_KEY",
-  "RECAPTCHA_SECRET_KEY",
-  "JWT_SECRET",
-  "API_KEY",
-  "TOKEN",
-];
+// lib/security/safe-logger.ts — log without leaking secrets (recursive).
+const SENSITIVE_KEY = /(service_role|secret|password|api[_-]?key|token|authorization|cookie)/i;
+// JWT-shaped strings and bearer tokens anywhere in a value.
+const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g;
 
-function sanitize(value: any) {
-  if (typeof value !== "string") return value;
-
-  for (const key of SECRET_PATTERNS) {
-    if (value.includes(key)) {
-      return "[REDACTED_SECRET]";
-    }
+function sanitize(value: any, depth = 0): any {
+  if (typeof value === "string") return value.replace(JWT_RE, "[REDACTED_JWT]");
+  if (!value || typeof value !== "object" || depth > 4) return value;
+  if (Array.isArray(value)) return value.map((v) => sanitize(v, depth + 1));
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = SENSITIVE_KEY.test(k) ? "[REDACTED_SECRET]" : sanitize(v, depth + 1);
   }
-
-  return value;
+  return out;
 }
 
 export const safeLog = (...args: any[]) => {
-  const sanitized = args.map((a) => {
-    if (typeof a === "object") {
-      const copy: Record<string, any> = {};
-
-      for (const k in a) {
-        if (SECRET_PATTERNS.some((s) => k.toUpperCase().includes(s))) {
-          copy[k] = "[REDACTED_SECRET]";
-        } else {
-          copy[k] = a[k];
-        }
-      }
-
-      return copy;
-    }
-
-    return sanitize(a);
-  });
-
-  console.log(...sanitized);
+  console.log(...args.map((a) => sanitize(a)));
 };

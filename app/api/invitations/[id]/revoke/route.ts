@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { IdRouteContext } from "@/lib/types/route-context";
 import { secureRoute } from '@/lib/security/secure-route';
 import { logAudit } from '@/lib/audit/log-audit';
+import { isUuid } from '@/lib/security/validate';
 
 export const runtime = 'nodejs';
 
@@ -33,8 +34,8 @@ export async function POST(
     async ({ supabase, profile, user }) => {
       const id = extractId(req, params);
 
-      if (!id)
-        return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+      if (!id || !isUuid(id))
+        return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
 
       if (!profile.org_id)
         return NextResponse.json({ error: 'No org' }, { status: 403 });
@@ -67,7 +68,7 @@ export async function POST(
         .eq('org_id', profile.org_id);
 
       if (updErr)
-        return NextResponse.json({ error: updErr.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
 
       try {
         await logAudit({

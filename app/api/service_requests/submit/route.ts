@@ -1,4 +1,4 @@
-import { secureRoute } from "@/lib/security/secure-route";
+import { secureRoute, RouteError } from "@/lib/security/secure-route";
 import { logAudit } from "@/lib/audit/log-audit";
 import { NextRequest } from "next/server";
 
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
       =============================== */
 
       if (!profile?.org_id) {
-        throw new Error("User not assigned to organization");
+        throw new RouteError("User not assigned to organization", 403);
       }
 
       /* ===============================
@@ -29,8 +29,9 @@ export async function POST(req: NextRequest) {
       const description = body?.description ?? null;
       const formData = body?.formData ?? null;
 
-      if (!govType || !title) {
-        throw new Error("Missing required fields");
+      if (!govType || govType.length > 50 || !title || title.length > 300 ||
+          (description !== null && (typeof description !== "string" || description.length > 10000))) {
+        throw new RouteError("Missing or invalid required fields", 400);
       }
 
       /* ===============================
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (error || !request) {
-        throw new Error(error?.message || "Failed to create service request");
+        console.error("[service_requests/submit]", error); throw new RouteError("Failed to create service request", 400);
       }
 
       /* ===============================

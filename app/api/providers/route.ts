@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createUserClient } from "@/lib/supabase/user";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 
 export async function GET(req: Request) {
   try {
-    const supabase = await createClient();
-
+    if (!(await checkRateLimit(req, "GET:/api/me/permissions", 60))) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
     const authHeader = req.headers.get("authorization") || "";
     const token = authHeader.startsWith("Bearer ")
       ? authHeader.slice(7)
@@ -14,8 +16,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Missing token" }, { status: 401 });
     }
 
+    // User-scoped client so profile/admin queries run under the caller's
+    // JWT + RLS (previously a cookie/anon client: getUser(token) validated
+    // the token but later queries did not carry it).
+    const supabase = createUserClient(token);
     const { data: userData, error: userErr } =
-      await supabase.auth.getUser(token);
+      await supabase.auth.getUser();
 
     if (userErr || !userData?.user) {
       return NextResponse.json({ error: "Invalid session" }, { status: 401 });
@@ -75,7 +81,7 @@ export async function GET(req: Request) {
 
   } catch (err: any) {
     return NextResponse.json(
-      { error: err?.message || "Server error" },
+      { error: "Request failed" },
       { status: 500 }
     );
   }

@@ -34,3 +34,11 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Public website + back office (Dec 27, 2026)
+Public: `/`, `/services`, `/government-contracting`, `/contact`, capability PDF in `public/`.
+Portal login at `/login`; protected routes unchanged. See `SECURITY-AUDIT.md`.
+Env vars: copy `.env.example` names into Vercel (Production+Preview) and `.env.local`; never commit values.
+RLS: review `supabase/migrations/0001_rls_hardening.sql`, inventory existing `pg_policies`, run on test project first, then production.
+Deploy: test branch -> Vercel Preview -> verify public pages + login + invite -> merge main.
+Squarespace stays live until Vercel verified; DNS cutover change only apex A / www CNAME per Vercel, preserve Microsoft MX/SPF/DKIM/DMARC.

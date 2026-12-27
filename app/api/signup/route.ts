@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/supabase/service";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { isEmail, capString } from "@/lib/security/validate";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { logAudit } from "@/lib/audit/log-audit";
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    if (!(await checkRateLimit(req, "POST:/api/signup", 5))) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
+    const body = await req.json().catch(() => ({}));
 
     const {
       recaptchaToken,
@@ -33,9 +38,9 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!email || !password) {
+    if (!isEmail(email) || typeof password !== "string" || password.length < 10 || password.length > 200) {
       return NextResponse.json(
-        { error: "Email and password are required" },
+        { error: "A valid email and a password of at least 10 characters are required" },
         { status: 400 }
       );
     }
@@ -58,16 +63,7 @@ export async function POST(req: Request) {
     /* ===============================
        SERVICE ROLE CLIENT
     ================================= */
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-      {
-        auth: {
-          autoRefreshToken: false,
-          persistSession: false,
-        },
-      }
-    );
+    const supabase = createServiceClient();
 
     const { data: existing } = await supabase
       .from("profiles")
@@ -76,8 +72,9 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     if (existing) {
+      // Generic message: do not confirm whether an email is registered.
       return NextResponse.json(
-        { error: "Account already exists with this email" },
+        { error: "Unable to complete signup. If you already have an account, please sign in." },
         { status: 400 }
       );
     }
@@ -91,17 +88,17 @@ export async function POST(req: Request) {
         password: String(password),
         email_confirm: true,
         user_metadata: {
-          first_name: first_name ?? null,
-          last_name: last_name ?? null,
-          phone: phone ?? null,
+          first_name: capString(first_name, 100),
+          last_name: capString(last_name, 100),
+          phone: capString(phone, 40),
 
-          address_line1: address_line1 ?? null,
-          address_line2: address_line2 ?? null,
-          city: city ?? null,
-          state: state ?? null,
-          postal_code: postal_code ?? null,
-          country: country ?? null,
-          country_code: country_code ?? null,
+          address_line1: capString(address_line1, 200),
+          address_line2: capString(address_line2, 200),
+          city: capString(city, 100),
+          state: capString(state, 50),
+          postal_code: capString(postal_code, 20),
+          country: capString(country, 100),
+          country_code: capString(country_code, 10),
 
           company: null,
           role: "vendor"
@@ -111,7 +108,7 @@ export async function POST(req: Request) {
     if (createErr || !created?.user) {
       console.error("AUTH CREATE ERROR:", createErr);
       return NextResponse.json(
-        { error: createErr?.message || "Signup failed" },
+        { error: "Unable to complete signup. If you already have an account, please sign in." },
         { status: 400 }
       );
     }
@@ -142,7 +139,7 @@ export async function POST(req: Request) {
   } catch (err: any) {
     console.error("signup route error", err);
     return NextResponse.json(
-      { error: err?.message || "Server error" },
+      { error: "Request failed" },
       { status: 500 }
     );
   }

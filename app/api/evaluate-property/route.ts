@@ -44,6 +44,7 @@ async function geocodeAddress(address: string) {
 }
 
 import { NextResponse } from "next/server";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 
 type FinishQuality = "basic" | "standard" | "premium" | "luxury";
 type PropertyType = "single-family" | "multi-family" | "commercial" | "mixed-use";
@@ -218,13 +219,26 @@ function getFinancingModel(strategy: string) {
 
 export async function POST(req: Request) {
   try {
-    const body = (await req.json()) as RequestBody;
+    // Public + calls a paid Google API: rate-limit hard. See SECURITY-AUDIT.md
+    // (consider requiring auth/captcha if this is not a public calculator).
+    if (!(await checkRateLimit(req, "POST:/api/evaluate-property", 10))) {
+      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+    }
+    const body = (await req.json().catch(() => null)) as RequestBody | null;
 
-    if (!body?.address?.trim()) {
+    if (!body?.address?.trim() || body.address.length > 300) {
       return NextResponse.json({ error: "Address is required" }, { status: 400 });
     }
-    if (!body?.developmentOptions?.squareFeet || body.developmentOptions.squareFeet < 300) {
-      return NextResponse.json({ error: "Square feet must be at least 300" }, { status: 400 });
+    const opts = body.developmentOptions;
+    if (!opts || !Number.isFinite(opts.squareFeet) || opts.squareFeet < 300 || opts.squareFeet > 1_000_000) {
+      return NextResponse.json({ error: "Square feet must be between 300 and 1,000,000" }, { status: 400 });
+    }
+    if (!["basic", "standard", "premium", "luxury"].includes(opts.finishQuality) ||
+        !["single-family", "multi-family", "commercial", "mixed-use"].includes(opts.propertyType) ||
+        !["flip", "ground-up", "government"].includes(body.strategy) ||
+        (opts.stories !== undefined && (!Number.isFinite(opts.stories) || opts.stories < 1 || opts.stories > 200)) ||
+        (opts.units !== undefined && (!Number.isFinite(opts.units) || opts.units < 0 || opts.units > 10000))) {
+      return NextResponse.json({ error: "Invalid development options" }, { status: 400 });
     }
 
     const { address, developmentOptions, strategy } = body;

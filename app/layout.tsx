@@ -10,8 +10,26 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "iVibeZ Solutions",
-  description: "Secure Government Service Platform",
+  metadataBase: new URL("https://www.ivibezsolutions.com"),
+  title: {
+    default:
+      "iVIbeZ Solutions LLC | Janitorial, Facility Support & Government Contracting",
+    template: "%s | iVIbeZ Solutions LLC",
+  },
+  description:
+    "iVIbeZ Solutions LLC — SAM.gov registered janitorial, facility support, paper supplies, secure data destruction, and professional services in MD, DE, VA, DC, PA, and NJ. UEI FBS8CKY5EDS5, CAGE 19VS8.",
+  openGraph: {
+    type: "website",
+    siteName: "iVIbeZ Solutions LLC",
+    title:
+      "iVIbeZ Solutions LLC | Janitorial, Facility Support & Government Contracting",
+    description:
+      "iVIbeZ Solutions LLC — SAM.gov registered janitorial, facility support, paper supplies, secure data destruction, and professional services in MD, DE, VA, DC, PA, and NJ. UEI FBS8CKY5EDS5, CAGE 19VS8.",
+    url: "/",
+  },
+  twitter: {
+    card: "summary",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

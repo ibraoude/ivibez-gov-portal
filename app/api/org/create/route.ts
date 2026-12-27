@@ -1,4 +1,4 @@
-import { secureRoute } from "@/lib/security/secure-route";
+import { secureRoute, RouteError } from "@/lib/security/secure-route";
 import { logAudit } from "@/lib/audit/log-audit";
 import { NextRequest } from "next/server";
 import { Database } from "@/types/database";
@@ -15,11 +15,15 @@ export async function POST(req: NextRequest) {
       requiredRoles: [],
       logCaptcha: true,
     },
-    async ({ user, supabase, body, captcha }) => {
+    async ({ user, supabase, body, captcha, profile, isPlatformAdmin }) => {
       const orgName = String(body?.orgName || "").trim();
 
-      if (!orgName) {
-        throw new Error("orgName required");
+      if (!orgName || orgName.length > 200) {
+        throw new RouteError("orgName required (max 200 chars)", 400);
+      }
+      // Creating an org silently moved the caller out of their current org.
+      if (profile.org_id && !isPlatformAdmin) {
+        throw new RouteError("You already belong to an organization", 409);
       }
 
       const { data: existing } = await supabase
@@ -30,7 +34,7 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (existing) {
-        throw new Error("You already created an organization with this name");
+        throw new RouteError("You already created an organization with this name", 409);
       }
 
       const orgPayload: OrgInsert = {
@@ -48,7 +52,7 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (orgError || !org) {
-        throw new Error(orgError?.message || "Failed to create organization");
+        console.error("[org/create]", orgError); throw new RouteError("Failed to create organization", 400);
       }
 
       const { error: profileError } = await supabase
@@ -62,7 +66,7 @@ export async function POST(req: NextRequest) {
         .eq("id", user.id);
 
       if (profileError) {
-        throw new Error(profileError.message);
+        console.error("[org/create] profile", profileError); throw new RouteError("Failed to attach profile to organization", 400);
       }
 
       await logAudit({

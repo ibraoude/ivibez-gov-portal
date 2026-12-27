@@ -1,5 +1,6 @@
 //app/api/invitations/revoke/route.ts
-import { secureRoute } from "@/lib/security/secure-route";
+import { secureRoute, RouteError } from "@/lib/security/secure-route";
+import { isUuid } from "@/lib/security/validate";
 import { logAudit } from "@/lib/audit/log-audit";
 import { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -34,9 +35,10 @@ export async function POST(req: NextRequest) {
       const { supabase, user, profile, body, captcha } = ctx;
 
       const inviteId = String(body?.inviteId || "").trim();
+      if (inviteId && !isUuid(inviteId)) throw new RouteError("Invalid invite ID", 400);
 
       if (!inviteId) {
-        throw new Error("Invite ID required");
+        throw new RouteError("Invite ID required", 400);
       }
 
       /* ===============================
@@ -62,7 +64,7 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (fetchErr || !invite) {
-        throw new Error("Invitation not found");
+        throw new RouteError("Invitation not found", 404);
       }
 
       /* ===============================
@@ -72,17 +74,17 @@ export async function POST(req: NextRequest) {
       if (!isSuperAdmin) {
 
         if (!profile.org_id) {
-          throw new Error("User not attached to organization");
+          throw new RouteError("User not attached to organization", 403);
         }
 
         const userRole = profile.role ?? "";
 
         if (!["owner", "admin", "manager"].includes(userRole)) {
-          throw new Error("Insufficient role privileges");
+          throw new RouteError("Insufficient role privileges", 403);
         }
 
         if (invite.org_id !== profile.org_id) {
-          throw new Error("Unauthorized organization access");
+          throw new RouteError("Unauthorized organization access", 403);
         }
       }
 
@@ -91,18 +93,20 @@ export async function POST(req: NextRequest) {
       =============================== */
 
       if (invite.accepted_at) {
-        throw new Error("Cannot revoke accepted invitation");
+        throw new RouteError("Cannot revoke accepted invitation", 409);
       }
 
       /* ===============================
          🗑 DELETE INVITE
       =============================== */
 
-      const { error: deleteErr } = await supabase
+      // Soft-revoke (was hard DELETE, destroying the audit trail) + org scope.
+      let revokeQuery = supabase
         .from("invitations")
-        .delete()
-        .eq("id", inviteId)
-        .limit(1);
+        .update({ revoked_at: new Date().toISOString(), token: null })
+        .eq("id", inviteId);
+      if (!isSuperAdmin) revokeQuery = revokeQuery.eq("org_id", profile.org_id);
+      const { error: deleteErr } = await revokeQuery;
 
       if (deleteErr) {
         throw deleteErr;

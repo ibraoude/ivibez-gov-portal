@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
-import { rateLimiter, redis } from "@/lib/security/rate-limit";
+import { rateLimiter, redis, getClientIp } from "@/lib/security/rate-limit";
+
+/** Throw this for user-facing errors; any other throw becomes a generic 500. */
+export class RouteError extends Error {
+  status: number;
+  constructor(message: string, status = 400) { super(message); this.status = status; }
+}
 
 export type SecureRouteOptions = {
   expectedAction?: string;
@@ -47,13 +53,6 @@ function firstNonEmpty(...vals: (string | null | undefined)[]) {
   return "";
 }
 
-function getClientIp(req: Request) {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "unknown"
-  );
-}
 
 async function parseBody(req: Request): Promise<{
   body: any;
@@ -61,6 +60,9 @@ async function parseBody(req: Request): Promise<{
   contentType: string;
 }> {
   const contentType = (req.headers.get("content-type") || "").toLowerCase();
+  const declared = Number(req.headers.get("content-length") || 0);
+  const cap = contentType.includes("multipart/form-data") ? 25_000_000 : 1_000_000;
+  if (declared > cap) throw new RouteError("Request body too large", 413);
 
   if (contentType.includes("application/json")) {
     try {
@@ -110,7 +112,24 @@ export async function secureRoute(
 
     const { body, formData, contentType } = await parseBody(req);
 
-    // 1) Captcha
+    // 1) Rate limit (before captcha/auth so abuse is shed cheaply)
+    if (enableRateLimit) {
+      const ip = getClientIp(req);
+      const method = req.method.toUpperCase();
+      const pathname = new URL(req.url).pathname;
+
+      const { success } = await rateLimiter.limit(`${method}:${pathname}:${ip}`);
+
+      if (!success) {
+        return NextResponse.json(
+          { error: "Too many requests. Please try again later." },
+          { status: 429 }
+        );
+      }
+    }
+
+
+    // 2) Captcha
     let captchaResult: Awaited<ReturnType<typeof verifyRecaptchaV3>> | undefined;
 
     if (requireCaptcha) {
@@ -154,22 +173,6 @@ export async function secureRoute(
 
       if (!allOk) {
         return NextResponse.json({ error: "reCAPTCHA failed" }, { status: 403 });
-      }
-    }
-
-    // 2) Rate limit
-    if (enableRateLimit) {
-      const ip = getClientIp(req);
-      const method = req.method.toUpperCase();
-      const pathname = new URL(req.url).pathname;
-
-      const { success } = await rateLimiter.limit(`${method}:${pathname}:${ip}`);
-
-      if (!success) {
-        return NextResponse.json(
-          { error: "Too many requests. Please try again later." },
-          { status: 429 }
-        );
       }
     }
 
@@ -312,9 +315,10 @@ export async function secureRoute(
     if (result instanceof Response) return result;
     return NextResponse.json(result ?? { ok: true });
   } catch (e: any) {
-    return NextResponse.json(
-      { error: e?.message || "Server error" },
-      { status: 500 }
-    );
+    if (e instanceof RouteError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
+    console.error("[secureRoute] unhandled error:", e);
+    return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

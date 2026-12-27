@@ -220,16 +220,16 @@ export default function NewOrganizationPage() {
       require_admin_approval: true,
       updated_at: new Date().toISOString(),
       legal_name: form.legal_name?.trim() || null,
-      email: form.email?.trim() || null,
+      email: form.email?.trim() || '',
       agency_type: form.agency_type?.trim() || null,
-      gov_domain: form.gov_domain?.trim() || null,
-      website: form.website?.trim() || null,
+      gov_domain: form.gov_domain?.trim() || '',
+      website: form.website?.trim() || '',
       address_line1: form.address_line1?.trim() || null,
       address_line2: form.address_line2?.trim() || null,
-      city: form.city?.trim() || null,
+      city: form.city?.trim() || '',
       state: form.state?.trim() || null,
       postal_code: form.postal_code?.trim() || null,
-      country: form.country?.trim() || null,
+      country: form.country?.trim() || '',
     };
 
     const { data: org, error } = await supabase

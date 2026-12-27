@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { NextRequest } from "next/server";
 import { secureRoute } from "@/lib/security/secure-route";
+import { isUuid, isEmail, escapeFilterValue } from "@/lib/security/validate";
 
 export const runtime = "nodejs";
 
@@ -43,18 +44,19 @@ async function handle(req: NextRequest) {
         .order("created_at", { ascending: false });
 
       if (actor) {
-        query = query.or(
-          `user_id.eq.${actor},metadata->>requester_email.eq.${actor}`,
-        );
+        // Never interpolate raw input into a PostgREST or() filter string.
+        if (isUuid(actor)) query = query.eq("user_id", actor);
+        else if (isEmail(actor)) query = query.eq("metadata->>requester_email", actor.toLowerCase());
+        else return NextResponse.json({ error: "Invalid actor filter" }, { status: 400 });
       }
-      if (action) query = query.ilike("action", `%${action}%`);
-      if (entityType) query = query.ilike("entity_type", `%${entityType}%`);
+      if (action) query = query.ilike("action", `%${escapeFilterValue(action.slice(0, 100))}%`);
+      if (entityType) query = query.ilike("entity_type", `%${escapeFilterValue(entityType.slice(0, 100))}%`);
 
       query = query.range(offset, offset + limit - 1);
 
       const { data, error, count } = await query;
       if (error) {
-        return NextResponse.json({ error: error.message }, { status: 400 });
+        return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
       return NextResponse.json({
