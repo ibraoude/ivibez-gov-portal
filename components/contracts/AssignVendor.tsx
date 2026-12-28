@@ -79,7 +79,7 @@ export default function AssignVendor({
       {loading ? (
         <div className="text-sm text-gray-500">Loading vendors...</div>
       ) : (
-        <select
+        <select aria-label="Selected"
           value={selected}
           onChange={(e) => setSelected(e.target.value)}
           className="border rounded p-2 w-full dark:bg-black"

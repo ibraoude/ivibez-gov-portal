@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
 
@@ -29,8 +30,6 @@ function OrganizationOnboardingContent({
   const [selectedOrg, setSelectedOrg] = useState("");
   const [loadingOrgs, setLoadingOrgs] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [newOrgName, setNewOrgName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,59 +98,16 @@ function OrganizationOnboardingContent({
     setMessage("Request sent. The organization owner must approve your membership.");
   }
 
-  async function createOrganization() {
-    const name = newOrgName.trim();
-
-    if (!name) {
-      setError("Organization name is required.");
-      return;
-    }
-
-    setCreating(true);
-    setError(null);
-    setMessage(null);
-
-    const { data: org, error: orgError } = await supabase
-      .from("organizations")
-      .insert({
-        name,
-        created_by: user.id,
-      })
-      .select("id, name")
-      .single();
-
-    if (orgError || !org) {
-      setCreating(false);
-      setError(orgError?.message || "Failed to create organization.");
-      return;
-    }
-
-    const { error: profileError } = await supabase
-      .from("profiles")
-      .update({
-        org_id: org.id,
-        role: "owner",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", user.id);
-
-    setCreating(false);
-
-    if (profileError) {
-      setError(profileError.message);
-      return;
-    }
-
-    window.location.reload();
-  }
-
   return (
     <div className="max-w-2xl mx-auto mt-12 bg-white dark:bg-white/5 rounded-xl border border-gray-200 dark:border-white/10 shadow-sm p-8">
       <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-        Join or Create an Organization
+        Join an Organization
       </h2>
       <p className="text-sm text-gray-600 dark:text-gray-300 mb-8">
         Your account is active, but it is not attached to an organization yet.
+        Organizations are created by the platform admin only — request to join
+        an existing organization below, or accept an invitation if one was
+        sent to your email.
       </p>
 
       {error && (
@@ -167,14 +123,14 @@ function OrganizationOnboardingContent({
       )}
 
       <div className="mb-8">
-        <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
+        <label htmlFor="select-an-existing-organization" className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
           Select an existing organization
         </label>
 
-        <select
+        <select id="select-an-existing-organization"
           value={selectedOrg}
           onChange={(e) => setSelectedOrg(e.target.value)}
-          className="w-full rounded-lg border px-3 py-2 text-sm bg-white dark:bg-black/20"
+          className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm bg-white dark:bg-black/20"
           disabled={loadingOrgs || submitting}
         >
           <option value="">Choose organization</option>
@@ -194,27 +150,29 @@ function OrganizationOnboardingContent({
         </button>
       </div>
 
-      <div className="border-t pt-8 border-gray-200 dark:border-white/10">
-        <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-          Or create a new organization
-        </label>
-
-        <input
-          type="text"
-          value={newOrgName}
-          onChange={(e) => setNewOrgName(e.target.value)}
-          placeholder="Organization name"
-          className="w-full rounded-lg border px-3 py-2 text-sm bg-white dark:bg-black/20"
-          disabled={creating}
-        />
-
-        <button
-          onClick={createOrganization}
-          disabled={creating}
-          className="mt-3 w-full rounded-lg border px-4 py-2 hover:bg-gray-50 dark:hover:bg-white/10 disabled:opacity-60"
-        >
-          {creating ? "Creating Organization..." : "Create Organization"}
-        </button>
+      <div className="border-t pt-8 border-gray-200 dark:border-white/10 space-y-3 text-sm text-gray-600 dark:text-gray-300">
+        <p>
+          <span className="font-medium text-gray-700 dark:text-gray-200">
+            Contractors / vendors:
+          </span>{" "}
+          you don&apos;t need an organization of your own —{" "}
+          <Link href="/contractor-apply" className="text-blue-600 hover:underline">
+            apply to work with us as a contractor
+          </Link>{" "}
+          and we&apos;ll review your application.
+        </p>
+        <p>
+          <span className="font-medium text-gray-700 dark:text-gray-200">
+            Clients:
+          </span>{" "}
+          your account is set up by our team — if you were expecting access,
+          check your email for an invitation, or request to join above and
+          we&apos;ll approve you as a client.
+        </p>
+        <p>
+          Need a new organization created? Only the platform admin can create
+          organizations — contact us and we&apos;ll set it up for you.
+        </p>
       </div>
     </div>
   );

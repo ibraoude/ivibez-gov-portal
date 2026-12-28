@@ -89,15 +89,18 @@ export default function AcceptInviteClient() {
   }, [inviteToken, router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100">
-      <div className="bg-white p-8 rounded-lg shadow-md w-96 text-center">
+    <div className="min-h-screen flex items-center justify-center bg-gray-100 px-4 py-10 text-gray-900">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
+      <main id="main-content" tabIndex={-1} className="w-full max-w-sm">
+      <div className="bg-white p-8 rounded-lg shadow-md w-full text-center">
+        <h1 className="text-xl font-bold mb-4">Accept Invitation</h1>
         {status === "loading" && (
-          <p className="text-gray-600">Processing invitation...</p>
+          <p role="status" className="text-gray-600">Processing invitation...</p>
         )}
 
         {status === "success" && (
-          <div>
-            <h2 className="text-lg font-semibold mb-2 text-green-600">
+          <div role="status">
+            <h2 className="text-lg font-semibold mb-2 text-green-700">
               Success
             </h2>
             <p>{message}</p>
@@ -105,14 +108,19 @@ export default function AcceptInviteClient() {
         )}
 
         {status === "error" && (
-          <div>
-            <h2 className="text-lg font-semibold mb-2 text-red-600">
+          <div role="alert">
+            <h2 className="text-lg font-semibold mb-2 text-red-700">
               Error
             </h2>
             <p>{message}</p>
           </div>
         )}
+        <p className="mt-4 text-sm text-gray-600">
+          Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
+          or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+        </p>
       </div>
+      </main>
     </div>
   );
 }

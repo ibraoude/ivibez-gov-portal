@@ -9,6 +9,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from "recharts";
+import ChartDataTable from "./ChartDataTable";
 
 export default function RevenueChart({ data }: { data: any[] }) {
 
@@ -20,6 +21,7 @@ export default function RevenueChart({ data }: { data: any[] }) {
         Monthly Revenue
       </h2>
 
+      <div aria-hidden="true">
       <ResponsiveContainer width="100%" height={300}>
 
         <LineChart data={data}>
@@ -42,6 +44,9 @@ export default function RevenueChart({ data }: { data: any[] }) {
         </LineChart>
 
       </ResponsiveContainer>
+      </div>
+      <ChartDataTable caption="Monthly revenue data" columns={["Month", "Revenue"]}
+        rows={data.map((d: any) => [String(d.month ?? ""), `$${Number(d.revenue ?? 0).toLocaleString()}`])} />
 
     </div>
 

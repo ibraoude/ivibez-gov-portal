@@ -654,8 +654,8 @@ export default function OrganizationsDirectoryPage() {
             <div className="text-sm font-semibold">Organizations</div>
             <div className="flex items-center gap-2">
               <div className="relative w-56">
-                <Search className="absolute left-2 top-2.5 h-4 w-4 text-gray-400" />
-                <input
+                <Search className="absolute left-2 top-2.5 h-4 w-4 text-gray-500" />
+                <input aria-label="Search name, domain, city, state"
                   className="w-full rounded-lg border pl-8 pr-3 py-2 text-sm"
                   placeholder="Search name, domain, city, state"
                   value={search}
@@ -671,7 +671,7 @@ export default function OrganizationsDirectoryPage() {
                     setDraft(null);
                     setMessage(null);
                   }}
-                  className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
+                  className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
                 >
                   <Plus className="h-4 w-4" /> New
                 </button>
@@ -680,13 +680,13 @@ export default function OrganizationsDirectoryPage() {
           </div>
 
           <div className="overflow-hidden rounded-xl border">
-            <table className="min-w-full divide-y divide-gray-200">
+            <table className="min-w-full divide-y divide-gray-200"><caption className="sr-only">Organizations table</caption>
               <thead className="bg-gray-50">
                 <tr>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Name</th>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Website / Domain</th>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">City</th>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">State</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Name</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Website / Domain</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">City</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">State</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 bg-white">
@@ -789,7 +789,7 @@ export default function OrganizationsDirectoryPage() {
                 </button>
                 <button
                   onClick={() => setCreating(false)}
-                  className="rounded-lg border px-4 py-2 shadow-sm hover:bg-gray-50"
+                  className="rounded-lg border border-gray-500 px-4 py-2 shadow-sm hover:bg-gray-50"
                 >
                   Cancel
                 </button>
@@ -809,7 +809,7 @@ export default function OrganizationsDirectoryPage() {
                         // eslint-disable-next-line @next/next/no-img-element
                         <img src={draft.logo_url} alt="Logo" className="h-full w-full object-cover" />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center text-gray-400">
+                        <div className="flex h-full w-full items-center justify-center text-gray-500">
                           <ImageIcon className="h-8 w-8" />
                         </div>
                       )}
@@ -818,7 +818,7 @@ export default function OrganizationsDirectoryPage() {
                       <div className="flex gap-2">
                         <button
                           onClick={() => fileInputRef.current?.click()}
-                          className="rounded-lg border px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                          className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
                         >
                           <Upload className="mr-2 inline h-4 w-4" /> Upload Logo
                         </button>
@@ -953,16 +953,16 @@ export default function OrganizationsDirectoryPage() {
               {/* INVITE CLIENTS */}
               <SectionCard title="Invite Clients" description="Share a signup link to let clients join this organization.">
                 <div className="grid gap-3 md:grid-cols-[1fr,auto,auto] items-center">
-                  <input
+                  <input aria-label="Client email (optional)"
                     type="email"
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
                     placeholder="client@example.com (optional)"
-                    className="w-full rounded-lg border px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+                    className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
                   />
                   <button
                     onClick={copyInviteLink}
-                    className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
                   >
                     <Copy className="h-4 w-4" /> Copy Invite Link
                   </button>
@@ -974,7 +974,7 @@ export default function OrganizationsDirectoryPage() {
                         organization.id
                       )}\n`
                     )}`}
-                    className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
                   >
                     <Send className="h-4 w-4" /> Email Link
                   </a>
@@ -1064,7 +1064,7 @@ function Field({
         placeholder={placeholder}
         readOnly={readOnly}
         autoComplete="off"
-        className={`w-full rounded-lg border px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-200 ${
+        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600 ${
           readOnly ? 'bg-gray-50 text-gray-500' : ''
         }`}
       />

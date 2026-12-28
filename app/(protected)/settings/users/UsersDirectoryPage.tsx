@@ -335,8 +335,8 @@ export default function UsersDirectoryPage() {
           <div className="flex items-center justify-between mb-3">
             <div className="text-sm font-semibold">Users</div>
             <div className="relative w-48">
-              <Search className="absolute left-2 top-2.5 h-4 w-4 text-gray-400" />
-              <input
+              <Search className="absolute left-2 top-2.5 h-4 w-4 text-gray-500" />
+              <input aria-label="Search name, email, role"
                 className="w-full rounded-lg border pl-8 pr-3 py-2 text-sm"
                 placeholder="Search name, email, role"
                 value={search}
@@ -346,12 +346,12 @@ export default function UsersDirectoryPage() {
           </div>
 
           <div className="overflow-hidden rounded-xl border">
-            <table className="min-w-full divide-y divide-gray-200">
+            <table className="min-w-full divide-y divide-gray-200"><caption className="sr-only">Users table</caption>
               <thead className="bg-gray-50">
                 <tr>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Name</th>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Email</th>
-                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Role</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Name</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Email</th>
+                  <th scope="col" className="px-4 py-2 text-left text-xs font-semibold text-gray-600">Role</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 bg-white">
@@ -547,7 +547,7 @@ function Field({
         onChange={onChange ? (e) => onChange(e.target.value) : undefined}
         placeholder={placeholder}
         readOnly={readOnly}
-        className={`w-full rounded-lg border px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-200 ${
+        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600 ${
           readOnly ? 'bg-gray-50 text-gray-500' : ''
         }`}
       />
@@ -577,12 +577,12 @@ function PasswordField({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full rounded-lg border px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+          className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
         />
         <button
           type="button"
           onClick={() => setVisible((v) => !v)}
-          className="rounded-md border px-2 py-1 text-xs hover:bg-gray-50"
+          className="rounded-md border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
           aria-label="Toggle password visibility"
         >
           {visible ? 'Hide' : 'Show'}

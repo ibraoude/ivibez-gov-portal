@@ -5,10 +5,14 @@ export const SITE_URL = "https://www.ivibezsolutions.com";
 export const COMPANY_NAME = "iVIbeZ Solutions LLC";
 export const PHONE_DISPLAY = "302-468-7119";
 export const PHONE_HREF = "tel:+13024687119";
-export const EMAIL = "iedou@ivibezsolutions.com";
+export const EMAIL = "Contact@ivibezsolutions.com";
 export const UEI = "FBS8CKY5EDS5";
 export const CAGE = "19VS8";
-export const LOCATION = "Glen Burnie, MD";
+export const LOCATION = "Maryland";
+export const ARMY_RESERVE_FOOTER_LINE =
+  "Army Reserve–owned · Maryland / DC / Virginia";
+export const ARMY_RESERVE_DISCLAIMER =
+  "iVIbeZ Solutions LLC is a private company. Not endorsed by the U.S. Army or Department of Defense.";
 export const FOOTPRINT_SHORT = "MD · DE · VA · DC · PA · NJ";
 export const FOOTPRINT_LONG =
   "Maryland, Delaware, Virginia, Washington, D.C., Pennsylvania, and New Jersey";
@@ -16,10 +20,72 @@ export const FOOTPRINT_LONG =
 export const NAV_LINKS = [
   { href: "/", label: "Home" },
   { href: "/services", label: "Services" },
-  { href: "/#clients", label: "Who We Serve" },
-  { href: "/about", label: "About Us" },
-  { href: "/faq", label: "Resources" },
+  { href: "/#who-we-serve", label: "Who We Serve" },
+  { href: "/about", label: "About" },
+  { href: "/faq", label: "Resources / FAQ" },
   { href: "/contact", label: "Contact" },
+] as const;
+
+/** Services mega-menu entries (header + footer). */
+export const SERVICE_MENU = [
+  {
+    href: "/property-solutions",
+    label: "Property Solutions",
+    description: "Buying, selling, investment, and property support",
+  },
+  {
+    href: "/facility-solutions",
+    label: "Facility Solutions",
+    description: "Janitorial, grounds, environmental, and site support",
+  },
+  {
+    href: "/government-contracting",
+    label: "Government Contracting",
+    description: "SAM.gov-registered prime and subcontracting support",
+  },
+  {
+    href: "/services#professional",
+    label: "Professional Services",
+    description: "Project, program, consulting, and data services",
+  },
+  {
+    href: "/services#technology",
+    label: "Technology / IT",
+    description: "IT support and secure data destruction coordination",
+  },
+  {
+    href: "/real-estate-services",
+    label: "Real Estate Services",
+    description: "For sellers, realtors, and investors",
+  },
+  {
+    href: "/seller",
+    label: "Seller",
+    description: "Sell your property as-is, in any condition",
+  },
+] as const;
+
+/** NAICS capability pages, in menu order. */
+export const NAICS_PAGES = [
+  { code: "561210", description: "Facilities Support Services" },
+  { code: "561720", description: "Janitorial Services" },
+  {
+    code: "424130",
+    description: "Industrial and Personal Service Paper Merchant Wholesalers",
+  },
+  { code: "561790", description: "Other Services to Buildings and Dwellings" },
+  { code: "561730", description: "Landscaping Services" },
+  { code: "562111", description: "Solid Waste Collection" },
+  { code: "562119", description: "Other Waste Collection" },
+  { code: "531390", description: "Other Activities Related to Real Estate" },
+  {
+    code: "236220",
+    description: "Commercial and Institutional Building Construction",
+  },
+  {
+    code: "562999",
+    description: "All Other Miscellaneous Waste Management Services",
+  },
 ] as const;
 
 export const FOOTER_LINKS = [
@@ -101,9 +167,9 @@ export const ORGANIZATION_JSON_LD = {
   url: `${SITE_URL}/`,
   email: EMAIL,
   telephone: "+1-302-468-7119",
+  // No addressLocality: the public site names Maryland only, not a city.
   address: {
     "@type": "PostalAddress",
-    addressLocality: "Glen Burnie",
     addressRegion: "MD",
     addressCountry: "US",
   },

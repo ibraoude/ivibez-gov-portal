@@ -1,26 +1,18 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import PublicShell, {
-  btnGhost,
-  btnPrimary,
-  eyebrow,
-  heroSection,
-  sectionHeading,
-  sectionSub,
-  wrap,
-} from "../components/public/PublicShell";
+import PublicShell from "../components/public/PublicShell";
 import CompanyPanel, {
   CheckList,
   registrationRows,
 } from "../components/public/CompanyPanel";
 import {
   EMAIL,
-  NAICS_CODES,
+  NAICS_PAGES,
   ORGANIZATION_JSON_LD,
 } from "../components/public/content";
 
 const DESCRIPTION =
-  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. NAICS 561210, 561720, 424130, 561790, 561990, 562111. Download our capability statement.";
+  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. NAICS 561210, 561720, 424130, 561790, 561730, 562111, 562119, 531390, 236220, 562999. Download our capability statement.";
 
 export const metadata: Metadata = {
   title: "Government Contracting",
@@ -43,100 +35,92 @@ export default function GovernmentContractingPage() {
         }}
       />
 
-      <section className={`${heroSection} pb-11 pt-14`}>
-        <div className={wrap}>
-          <div className={eyebrow}>Government Contracting</div>
-          <h1 className="mb-4 mt-3 max-w-3xl text-4xl font-bold leading-[1.12] sm:text-5xl">
-            Ready to support your mission.
-          </h1>
-          <p className="max-w-3xl text-lg text-[#d6e6f2]">
+      <section className="page-hero">
+        <div className="container">
+          <div className="section-label on-dark">Government Contracting</div>
+          <h1>Ready to support your mission.</h1>
+          <p className="lead">
             iVIbeZ Solutions LLC is registered in SAM.gov and pursues federal,
             state, and local requirements across the Mid-Atlantic as prime
             contractor with subcontractor partners.
           </p>
-          <div className="mt-7 flex flex-wrap gap-3.5">
-            <a href="/capability-statement.pdf" className={btnPrimary}>
+          <div className="hero-buttons">
+            <a href="/capability-statement.pdf" className="btn btn-primary">
               Download Capability Statement (PDF)
             </a>
-            <Link href="/contact" className={btnGhost}>
-              Contact Us
+            <Link href="/contact-us-gov" className="btn btn-outline-white">
+              Contracting Inquiries
             </Link>
           </div>
         </div>
       </section>
 
-      <section className="py-14">
-        <div className={`${wrap} grid items-start gap-9 lg:grid-cols-[1.2fr_0.8fr]`}>
+      <section className="page-body">
+        <div className="container grid items-start gap-14 lg:grid-cols-[1.25fr_0.75fr]">
           <div>
-            <h2 className={sectionHeading}>Core competencies</h2>
-            <CheckList
-              items={[
-                "Janitorial and custodial services for government facilities",
-                "Facility support and operations assistance",
-                "Paper and janitorial supply delivery",
-                "Secure data destruction coordination",
-                "Waste collection support",
-                "Professional, financial management, and data services",
-              ]}
-            />
-
-            <h2 className={`${sectionHeading} mt-9`}>Differentiators</h2>
-            <CheckList
-              items={[
-                "Prime-contractor accountability: contract management, scheduling, QA, and reporting handled by iVIbeZ",
-                "OSHA 30–trained leadership",
-                "Responsive, direct communication with decision-makers",
-                "Mid-Atlantic footprint: MD, DE, VA, DC, PA, and NJ",
-              ]}
-            />
+            <div className="prose-block">
+              <h2>Core competencies</h2>
+              <CheckList
+                items={[
+                  "Janitorial and custodial services for government facilities",
+                  "Facility support and operations assistance",
+                  "Paper and janitorial supply delivery",
+                  "Secure data destruction coordination",
+                  "Waste collection support",
+                  "Professional, financial management, and data services",
+                ]}
+              />
+            </div>
+            <div className="prose-block">
+              <h2>Differentiators</h2>
+              <CheckList
+                items={[
+                  "Prime-contractor accountability: contract management, scheduling, QA, and reporting handled by iVIbeZ",
+                  "OSHA 30–trained leadership",
+                  "Responsive, direct communication with decision-makers",
+                  "Mid-Atlantic footprint: MD, DE, VA, DC, PA, and NJ",
+                ]}
+              />
+            </div>
           </div>
 
           <CompanyPanel title="Registration data" rows={registrationRows} />
         </div>
       </section>
 
-      <section className="pb-14">
-        <div className={wrap}>
-          <h2 className={sectionHeading}>NAICS codes</h2>
-          <p className={sectionSub}>
-            Primary and additional codes under which iVIbeZ pursues work.
-          </p>
-
-          <div className="mt-6 overflow-x-auto rounded-[14px] border border-[#dbe5ec] dark:border-white/10">
-            <table className="w-full border-collapse bg-white dark:bg-white/5">
-              <thead>
-                <tr className="bg-[#123A8F] text-left text-white">
-                  <th className="px-4 py-3.5 font-bold">NAICS</th>
-                  <th className="px-4 py-3.5 font-bold">Description</th>
-                </tr>
-              </thead>
-              <tbody>
-                {NAICS_CODES.map((row) => (
-                  <tr
-                    key={row.code}
-                    className="border-t border-[#dbe5ec] dark:border-white/10"
-                  >
-                    <td className="px-4 py-3.5 font-semibold">{row.code}</td>
-                    <td className="px-4 py-3.5">{row.description}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <section className="section section-soft" style={{ paddingTop: 72 }}>
+        <div className="container">
+          <div className="section-head">
+            <div className="section-label">NAICS Codes</div>
+            <h2 className="section-title">Capabilities by NAICS code.</h2>
+            <p className="section-subtitle">
+              Select a code for detail on how we deliver that requirement.
+            </p>
           </div>
-
-          <p className="mt-4 text-sm text-[#5b6b7a] dark:text-gray-400">
+          <div className="naics-grid">
+            {NAICS_PAGES.map((row) => (
+              <Link key={row.code} href={`/naics-${row.code}`} className="naics-card">
+                <div className="naics-code">NAICS {row.code}</div>
+                <h3
+                  style={{
+                    fontSize: 18,
+                    fontWeight: 700,
+                    color: "#0A1F44",
+                    margin: "8px 0 0",
+                  }}
+                >
+                  {row.description}
+                </h3>
+              </Link>
+            ))}
+          </div>
+          <p style={{ marginTop: 40, fontSize: 15, color: "#3d4a63" }}>
             For our full capability statement,{" "}
-            <a
-              href="/capability-statement.pdf"
-              className="font-semibold text-[#2E7D32] hover:underline dark:text-[#A5D6A7]"
-            >
+            <a href="/capability-statement.pdf" className="text-link">
               download the PDF
             </a>{" "}
             or email{" "}
-            <a
-              href={`mailto:${EMAIL}`}
-              className="font-semibold text-[#2E7D32] hover:underline dark:text-[#A5D6A7]"
-            >
+            <a href={`mailto:${EMAIL}`} className="text-link">
               {EMAIL}
             </a>
             .

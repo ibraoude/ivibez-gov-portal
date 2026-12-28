@@ -174,7 +174,7 @@ export function StateForm({ value, onChange, onCaptchaChange }: Props) {
                 setCaptchaBusy(false);
               }
             }}
-            className="rounded-lg border px-3 py-2 text-sm hover:bg-gray-50"
+            className="rounded-lg border border-gray-500 px-3 py-2 text-sm hover:bg-gray-50"
             disabled={captchaBusy}
           >
             {captchaBusy ? "Requesting token..." : (captchaToken ? "Refresh security token" : "Verify security")}
@@ -221,13 +221,13 @@ type InputProps = {
 function Input({ label, value, onChange, type="text", required=false }: InputProps) {
   return (
     <label className="block">
-      <span className="text-sm font-medium text-gray-900">{label}</span>
+      <span className="text-sm font-medium text-gray-900">{label} {required && <><span aria-hidden="true">*</span><span className="sr-only">(required)</span></>}</span>
       <input
         type={type}
         required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
       />
     </label>
   );
@@ -243,12 +243,12 @@ type TextareaProps = {
 function Textarea({ label, value, onChange, required=false }: TextareaProps) {
   return (
     <label className="mt-4 block">
-      <span className="text-sm font-medium text-gray-900">{label}</span>
+      <span className="text-sm font-medium text-gray-900">{label} {required && <><span aria-hidden="true">*</span><span className="sr-only">(required)</span></>}</span>
       <textarea
         required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full min-h-[120px] rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+        className="mt-1 w-full min-h-[120px] rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
       />
     </label>
   );
@@ -259,16 +259,18 @@ type SelectProps = {
   value: string;
   onChange: (value: string) => void;
   options: string[];
+  required?: boolean;
 };
 
-function Select({ label, value, onChange, options }: SelectProps) {
+function Select({ label, value, onChange, options, required=false }: SelectProps) {
   return (
     <label className="block">
-      <span className="text-sm font-medium text-gray-900">{label}</span>
+      <span className="text-sm font-medium text-gray-900">{label} {required && <><span aria-hidden="true">*</span><span className="sr-only">(required)</span></>}</span>
       <select
+        required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
       >
         <option value="">Select...</option>
         {options.map(o => (

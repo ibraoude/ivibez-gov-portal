@@ -180,10 +180,6 @@ function MembersPageContent() {
           .eq('id', authUser.id)
           .single();
 
-console.log("PROFILE QUERY RESULT:", p);
-console.log("PROFILE QUERY ERROR:", error);
-console.log("SUPABASE URL:", process.env.NEXT_PUBLIC_SUPABASE_URL)
-console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 
         const orgId = p?.org_id ?? null;
 
@@ -242,7 +238,6 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
         const from = (currentPage - 1) * effPageSize
         const to = from + effPageSize - 1
 
-        console.log("Loading members for org:", orgId)
 
         let query = supabase
           .from('profiles')
@@ -498,7 +493,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
       </header>
 
       {/* Filters */}
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+      <div className="mx-auto max-w-7xl space-y-6 px-6 py-6">
         <section className="rounded-xl border bg-white p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center gap-3 text-sm font-medium text-gray-700">
             <span className="inline-flex items-center gap-2">
@@ -524,7 +519,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
           <div className="grid gap-3 md:grid-cols-4">
             <div className="inline-flex h-9 items-center overflow-hidden rounded-lg border border-gray-200 bg-white px-3 text-sm">
               <Search className="mr-2 h-4 w-4 text-gray-500" />
-              <input
+              <input aria-label="Search name or email"
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
@@ -532,17 +527,17 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                   debouncedLoadRef.current?.(true);
                 }}
                 placeholder="Search name or email…"
-                className="w-full bg-transparent outline-none"
+                className="w-full bg-transparent"
               />
             </div>
-            <select
+            <select aria-label="Role Filter"
               value={roleFilter}
               onChange={(e) => {
                 setRoleFilter(e.target.value as Role | '');
                 setPage(1);
                 loadMembers(true);
               }}
-              className="h-9 rounded-lg border px-3 text-sm"
+              className="h-9 rounded-lg border border-gray-500 px-3 text-sm"
             >
               <option value="">All roles</option>
               {ASSIGNABLE_ROLES.map((r) => (
@@ -551,14 +546,14 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                 </option>
               ))}
             </select>
-            <select
+            <select aria-label="Page Size"
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));
                 setPage(1);
                 loadMembers(true);
               }}
-              className="h-9 rounded-lg border px-3 text-sm"
+              className="h-9 rounded-lg border border-gray-500 px-3 text-sm"
             >
               {[10, 20, 50, 100].map((n) => (
                 <option key={n} value={n}>
@@ -569,7 +564,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
             <div className="flex items-center">
               <button
                 onClick={() => loadMembers(true)}
-                className="h-9 w-full rounded-lg border px-3 text-sm hover:bg-gray-50"
+                className="h-9 w-full rounded-lg border border-gray-500 px-3 text-sm hover:bg-gray-50"
               >
                 Apply
               </button>
@@ -579,8 +574,8 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 
         {/* Table */}
         <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <div tabIndex={0} role="region" aria-label="Scrollable table" className="overflow-x-auto">
+            <table className="w-full text-sm"><caption className="sr-only">Members table</caption>
               <thead className="bg-gray-50 text-gray-600">
                 <tr>
                   <Th className="w-10">
@@ -651,14 +646,14 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                             {(r.role === 'owner' || r.role === 'admin' || r.role === 'manager') ? (
                               <Shield className="h-3.5 w-3.5 text-blue-600" />
                             ) : (
-                              <ShieldOff className="h-3.5 w-3.5 text-gray-400" />
+                              <ShieldOff className="h-3.5 w-3.5 text-gray-500" />
                             )}
                             {canAdmin ? (
                               <select
                                 disabled={busyId === r.id}
                                 value={r.role}
                                 onChange={(e) => changeRole(r.id, e.target.value as Role)}
-                                className="rounded-md border px-2 py-1 text-xs"
+                                className="rounded-md border border-gray-500 px-2 py-1 text-xs"
                               >
                                 {ASSIGNABLE_ROLES.map((opt) => (
                                   <option key={opt} value={opt}>
@@ -684,7 +679,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                                 : /* outOfOrg ? 'Member is in a different organization' : */ undefined
                             }
                             onClick={() => removeMember(r.id)}
-                            className="inline-flex items-center gap-2 rounded-md border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-md border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
                           >
                             {busyId === r.id ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -711,7 +706,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
               <button
                 onClick={bulkRemove}
                 disabled={!selected.length || bulkBusy || !canAdmin}
-                className="inline-flex items-center gap-2 rounded-md border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-md border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
               >
                 {bulkBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserMinus className="h-3.5 w-3.5" />}
                 Remove Selected
@@ -725,7 +720,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                     void loadMembers(false);
                   }}
                   disabled={page <= 1}
-                  className="rounded-md border px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
+                  className="rounded-md border border-gray-500 px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
                 >
                   Prev
                 </button>
@@ -736,7 +731,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
                     void loadMembers(false);
                   }}
                   disabled={page >= totalPages}
-                  className="rounded-md border px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
+                  className="rounded-md border border-gray-500 px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
                 >
                   Next
                 </button>
@@ -744,7 +739,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
             </div>
           </div>
         </section>
-      </main>
+      </div>
     </div>
   );
 }
@@ -752,7 +747,7 @@ console.log("SUPABASE KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 /* ===================== Small components ===================== */
 
 function Th({ children, className = '' }: any) {
-  return <th className={`px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide ${className}`}>{children}</th>;
+  return <th scope="col" className={`px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide ${className}`}>{children}</th>;
 }
 function Td({
   children,

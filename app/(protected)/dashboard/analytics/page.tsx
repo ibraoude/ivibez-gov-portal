@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import ChartDataTable from "@/components/charts/ChartDataTable";
 
 import {
   ResponsiveContainer,
@@ -242,7 +243,7 @@ function AnalyticsPageContent() {
           <div className="text-sm text-gray-500">Add contracts to see analytics.</div>
           <button
             onClick={loadContracts}
-            className="mt-3 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50"
+            className="mt-3 rounded-md border border-gray-500 px-3 py-1.5 text-sm hover:bg-gray-50"
           >
             Refresh
           </button>
@@ -264,7 +265,7 @@ function AnalyticsPageContent() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-md border px-3 py-2 text-sm shadow-sm"
+            className="rounded-md border border-gray-500 px-3 py-2 text-sm shadow-sm"
             aria-label="Filter by Status"
           >
             {distinctStatuses.map((s) => (
@@ -277,7 +278,7 @@ function AnalyticsPageContent() {
           <select
             value={govTypeFilter}
             onChange={(e) => setGovTypeFilter(e.target.value)}
-            className="rounded-md border px-3 py-2 text-sm shadow-sm"
+            className="rounded-md border border-gray-500 px-3 py-2 text-sm shadow-sm"
             aria-label="Filter by Government Type"
           >
             {distinctGovTypes.map((g) => (
@@ -293,7 +294,7 @@ function AnalyticsPageContent() {
                 setStatusFilter('all');
                 setGovTypeFilter('all');
               }}
-              className="rounded-md border px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
+              className="rounded-md border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
             >
               Reset
             </button>
@@ -311,6 +312,7 @@ function AnalyticsPageContent() {
 
       {/* ================= REVENUE TREND ================= */}
       <Panel title="Revenue Trend (Monthly)">
+        <div aria-hidden="true">
         <ResponsiveContainer width="100%" height={320}>
           <LineChart data={revenueData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
             <CartesianGrid stroke="#eee" />
@@ -320,11 +322,15 @@ function AnalyticsPageContent() {
             <Line type="monotone" dataKey="revenue" stroke="#3b82f6" strokeWidth={3} dot={{ r: 2 }} />
           </LineChart>
         </ResponsiveContainer>
+        </div>
+        <ChartDataTable caption="Revenue trend by month" columns={["Month", "Revenue"]}
+          rows={revenueData.map((d: any) => [String(d.month ?? ""), currency.format(d.revenue ?? 0)])} />
       </Panel>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* ================= STATUS DONUT ================= */}
         <Panel title="Contract Status Distribution">
+          <div aria-hidden="true">
           <ResponsiveContainer width="100%" height={320}>
             <PieChart>
               <Pie
@@ -343,10 +349,14 @@ function AnalyticsPageContent() {
               <Legend />
             </PieChart>
           </ResponsiveContainer>
+          </div>
+          <ChartDataTable caption="Contract status distribution" columns={["Status", "Contracts"]}
+            rows={statusData.map((d: any) => [String(d.name ?? ""), String(d.value ?? 0)])} />
         </Panel>
 
         {/* ================= GOV TYPE BAR ================= */}
         <Panel title="Revenue by Gov Type">
+          <div aria-hidden="true">
           <ResponsiveContainer width="100%" height={320}>
             <BarChart data={govData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
               <CartesianGrid stroke="#eee" />
@@ -357,20 +367,23 @@ function AnalyticsPageContent() {
               <Bar dataKey="value" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+          </div>
+          <ChartDataTable caption="Revenue by government type" columns={["Government type", "Revenue"]}
+            rows={govData.map((d: any) => [String(d.name ?? ""), currency.format(d.value ?? 0)])} />
         </Panel>
       </div>
 
       {/* ================= RECENT CONTRACTS ================= */}
       <Panel title="Recent Contracts">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div tabIndex={0} role="region" aria-label="Scrollable table" className="overflow-x-auto">
+          <table className="w-full text-sm"><caption className="sr-only">Analytics table</caption>
             <thead>
               <tr className="border-b text-left">
-                <th className="py-2 pr-2">Title</th>
-                <th className="py-2 pr-2">Status</th>
-                <th className="py-2 pr-2">Gov Type</th>
-                <th className="py-2 pr-2">Amount</th>
-                <th className="py-2 pr-2">Updated</th>
+                <th scope="col" className="py-2 pr-2">Title</th>
+                <th scope="col" className="py-2 pr-2">Status</th>
+                <th scope="col" className="py-2 pr-2">Gov Type</th>
+                <th scope="col" className="py-2 pr-2">Amount</th>
+                <th scope="col" className="py-2 pr-2">Updated</th>
               </tr>
             </thead>
             <tbody>

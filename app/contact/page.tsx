@@ -17,7 +17,7 @@ import {
 } from "../components/public/content";
 
 const DESCRIPTION =
-  "Contact iVIbeZ Solutions LLC in Glen Burnie, MD. Call 302-468-7119 or email iedou@ivibezsolutions.com.";
+  "Contact Army Reserve–owned iVIbeZ Solutions LLC in Maryland. Call 302-468-7119 or email Contact@ivibezsolutions.com.";
 
 export const metadata: Metadata = {
   title: "Contact",
@@ -33,30 +33,30 @@ export const metadata: Metadata = {
 export default function ContactPage() {
   return (
     <PublicShell>
-      <section className={`${heroSection} pb-11 pt-14`}>
+      <section className={heroSection}>
         <div className={wrap}>
           <div className={eyebrow}>Contact</div>
-          <h1 className="mb-4 mt-3 max-w-3xl text-4xl font-bold leading-[1.12] sm:text-5xl">
+          <h1 >
             Let&apos;s discuss your requirement.
           </h1>
-          <p className="max-w-3xl text-lg text-[#d6e6f2]">
+          <p className="lead">
             Call{" "}
-            <a href={PHONE_HREF} className="font-semibold text-[#A5D6A7] hover:underline">
+            <a href={PHONE_HREF} className="font-semibold text-white underline decoration-[#16A34A] decoration-2 underline-offset-4 hover:text-[#7ee2a8]">
               {PHONE_DISPLAY}
             </a>{" "}
             or email{" "}
             <a
               href={`mailto:${EMAIL}`}
-              className="font-semibold text-[#A5D6A7] hover:underline"
+              className="font-semibold text-white underline decoration-[#16A34A] decoration-2 underline-offset-4 hover:text-[#7ee2a8]"
             >
               {EMAIL}
             </a>
-            . Based in Glen Burnie, MD, serving MD, DE, VA, DC, PA, and NJ.
+            . Based in Maryland, serving MD, DE, VA, DC, PA, and NJ.
           </p>
         </div>
       </section>
 
-      <section className="py-14">
+      <section className="page-body">
         <div className={`${wrap} grid items-start gap-9 lg:grid-cols-[1.2fr_0.8fr]`}>
           <ContactForm />
 
@@ -66,7 +66,7 @@ export default function ContactPage() {
               {
                 label: "Phone",
                 value: (
-                  <a href={PHONE_HREF} className="text-[#A5D6A7] hover:underline">
+                  <a href={PHONE_HREF} className="text-white underline decoration-[#16A34A] decoration-2 underline-offset-4 hover:text-[#7ee2a8]">
                     {PHONE_DISPLAY}
                   </a>
                 ),
@@ -74,7 +74,7 @@ export default function ContactPage() {
               {
                 label: "Email",
                 value: (
-                  <a href={`mailto:${EMAIL}`} className="text-[#A5D6A7] hover:underline">
+                  <a href={`mailto:${EMAIL}`} className="text-white underline decoration-[#16A34A] decoration-2 underline-offset-4 hover:text-[#7ee2a8]">
                     {EMAIL}
                   </a>
                 ),

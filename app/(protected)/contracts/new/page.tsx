@@ -191,7 +191,7 @@ function NewContractContent() {
 
           {/* Files */}
           <Section title="Attachments" icon={<Upload className="h-5 w-5" />}>
-            <div className="rounded-lg border border-dashed border-gray-300 p-4 dark:border-white/10">
+            <div className="rounded-lg border border-dashed border-gray-500 p-4 dark:border-white/10">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -202,7 +202,7 @@ function NewContractContent() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
+                className="rounded-lg border border-gray-500 bg-white px-3 py-2 text-sm hover:bg-gray-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
               >
                 Select files
               </button>
@@ -255,10 +255,10 @@ function Field(
   const { label, ...rest } = props;
   return (
     <div className="flex flex-col gap-1">
-      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <input
+      <label htmlFor="field" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <input id="field"
         {...rest}
-        className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
+        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
       />
     </div>
   );
@@ -270,10 +270,10 @@ function FieldArea(
   const { label, ...rest } = props;
   return (
     <div className="flex flex-col gap-1">
-      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <textarea
+      <label htmlFor="field-2" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <textarea id="field-2"
         {...rest}
-        className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
+        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
       />
     </div>
   );
@@ -294,12 +294,12 @@ function Select({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <select
+      <label htmlFor="field-3" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <select id="field-3"
         name={name}
         value={value}
         onChange={onChange}
-        className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
+        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>

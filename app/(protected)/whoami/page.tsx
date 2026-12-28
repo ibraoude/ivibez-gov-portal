@@ -2,6 +2,11 @@
 // app/whoami/page.tsx
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
+import type { Metadata } from "next";
+
+// IV-10: distinct page title (was inheriting the homepage title).
+export const metadata: Metadata = { title: "My Account" };
+
 
 export default async function WhoAmI() {
   const cookieStore = await cookies();

@@ -269,11 +269,11 @@ function SubmitCompletionPage() {
     (alreadySubmitted && contract?.completion_status !== "needs_revision");
 
   if (loading) {
-    return <main className="p-6">Loading contract...</main>;
+    return <div className="p-6">Loading contract...</div>;
   }
 
   return (
-    <main className="max-w-3xl p-6 space-y-6">
+    <div className="max-w-3xl p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Submit Completion</h1>
         <p className="text-sm text-gray-600">
@@ -295,93 +295,93 @@ function SubmitCompletionPage() {
 
       <section className="space-y-4 rounded-xl border bg-white p-6 shadow-sm">
         <div>
-          <label className="text-sm font-medium">Completion Notes</label>
-          <textarea
+          <label htmlFor="completion-notes" className="text-sm font-medium">Completion Notes</label>
+          <textarea id="completion-notes"
             value={form.completion_notes}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, completion_notes: e.target.value }))
             }
             rows={4}
             disabled={formDisabled}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
           />
         </div>
 
         <div>
-          <label className="text-sm font-medium">Work Summary</label>
-          <textarea
+          <label htmlFor="work-summary" className="text-sm font-medium">Work Summary</label>
+          <textarea id="work-summary"
             value={form.work_summary}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, work_summary: e.target.value }))
             }
             rows={4}
             disabled={formDisabled}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
           />
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="text-sm font-medium">Start Date</label>
-            <input
+            <label htmlFor="start-date" className="text-sm font-medium">Start Date</label>
+            <input id="start-date"
               type="date"
               value={form.start_date}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, start_date: e.target.value }))
               }
               disabled={formDisabled}
-              className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+              className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
             />
           </div>
 
           <div>
-            <label className="text-sm font-medium">End Date</label>
-            <input
+            <label htmlFor="end-date" className="text-sm font-medium">End Date</label>
+            <input id="end-date"
               type="date"
               value={form.end_date}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, end_date: e.target.value }))
               }
               disabled={formDisabled}
-              className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+              className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
             />
           </div>
         </div>
 
         <div>
-          <label className="text-sm font-medium">Total Hours</label>
-          <input
+          <label htmlFor="total-hours" className="text-sm font-medium">Total Hours</label>
+          <input id="total-hours"
             type="number"
             value={form.total_hours}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, total_hours: e.target.value }))
             }
             disabled={formDisabled}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
           />
         </div>
 
         <div>
-          <label className="text-sm font-medium">Materials Used</label>
-          <textarea
+          <label htmlFor="materials-used" className="text-sm font-medium">Materials Used</label>
+          <textarea id="materials-used"
             value={form.materials_used}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, materials_used: e.target.value }))
             }
             rows={3}
             disabled={formDisabled}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
           />
         </div>
 
         <div>
-          <label className="text-sm font-medium">Upload Supporting Document</label>
-          <input
+          <label htmlFor="upload-supporting-document" className="text-sm font-medium">Upload Supporting Document</label>
+          <input id="upload-supporting-document"
             type="file"
             accept=".pdf,.png,.jpg,.jpeg"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
             disabled={formDisabled}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:bg-gray-100"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm disabled:bg-gray-100"
           />
           {file && (
             <p className="text-xs text-gray-500 mt-1">
@@ -403,6 +403,6 @@ function SubmitCompletionPage() {
           </button>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

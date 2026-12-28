@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { motion, AnimatePresence } from "framer-motion";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useDialog } from "@/app/components/backoffice/shared";
 import {
   Award as AwardIcon,
   CheckCircle2,
@@ -461,6 +462,7 @@ function AwardsPageContent() {
     setDrawerId(null);
     setHistory([]);
   }
+  const drawerRef = useDialog(Boolean(drawerId), closeDrawer);
 
   /* ===================== CSV Export ===================== */
 
@@ -520,12 +522,12 @@ function AwardsPageContent() {
             {/* Filter */}
             <div className="inline-flex h-9 items-center rounded-lg border border-gray-200 bg-white px-3 text-sm dark:border-white/10 dark:bg-white/5">
               <Filter className="mr-2 h-4 w-4 text-gray-500 dark:text-gray-400" />
-              <select
+              <select aria-label="Status Filter"
                 value={statusFilter}
                 onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
                   setStatusFilter(e.target.value as "all" | ServiceStatus)
                 }
-                className="bg-transparent outline-none"
+                className="bg-transparent"
               >
                 <option value="all">All Statuses</option>
                 <option value="pending">Pending</option>
@@ -538,11 +540,11 @@ function AwardsPageContent() {
             {/* Search */}
             <div className="inline-flex h-9 items-center overflow-hidden rounded-lg border border-gray-200 bg-white px-3 text-sm dark:border-white/10 dark:bg-white/5">
               <Search className="mr-2 h-4 w-4 text-gray-500 dark:text-gray-400" />
-              <input
+              <input aria-label="Search tracking, title, requester"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search tracking, title, requester…"
-                className="w-64 bg-transparent outline-none"
+                className="w-64 bg-transparent"
               />
             </div>
 
@@ -570,7 +572,7 @@ function AwardsPageContent() {
               <button
                 onClick={bulkAward}
                 disabled={!selected.length || bulkBusy}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
               >
                 {bulkBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <AwardIcon className="h-3.5 w-3.5" />}
                 Award
@@ -586,10 +588,10 @@ function AwardsPageContent() {
               {/* Page size */}
               <div className="ml-2 inline-flex h-8 items-center rounded-md border border-gray-200 bg-white px-2 text-xs dark:border-white/10 dark:bg-white/5">
                 <span className="mr-1 text-gray-500">Rows</span>
-                <select
+                <select aria-label="Page Size"
                   value={pageSize}
                   onChange={(e) => setPageSize(Number(e.target.value))}
-                  className="bg-transparent outline-none"
+                  className="bg-transparent"
                 >
                   {[10, 20, 50, 100].map((s) => (
                     <option key={s} value={s}>
@@ -613,12 +615,12 @@ function AwardsPageContent() {
                 )}
 
                 {/* Table */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                <div tabIndex={0} role="region" aria-label="Scrollable table" className="overflow-x-auto">
+                  <table className="w-full text-sm"><caption className="sr-only">Awards table</caption>
                     <thead className="bg-gray-50 text-gray-600 dark:bg-white/5 dark:text-gray-300">
                       <tr>
                         <Th className="w-10">
-                          <input
+                          <input aria-label="Select all requests on this page"
                             type="checkbox"
                             checked={pageRows.length > 0 && pageRows.every((r) => selected.includes(r.id))}
                             onChange={(e) => toggleSelectAll(e.currentTarget.checked, pageRows)}
@@ -660,7 +662,7 @@ function AwardsPageContent() {
                               className="bg-white dark:bg-transparent"
                             >
                               <Td className="w-10">
-                                <input
+                                <input aria-label={`Select request ${r.tracking_id}`}
                                   type="checkbox"
                                   checked={selected.includes(r.id)}
                                   onChange={(e) => toggleRow(r.id, e.currentTarget.checked)}
@@ -691,6 +693,7 @@ function AwardsPageContent() {
                                     {labelize(r.status)}
                                   </span>
                                     <SelectSmall
+                                      ariaLabel={`Status for request ${r.tracking_id}`}
                                       disabled={busyIds.includes(r.id)}
                                       value={r.status}
                                       onChange={(val) => updateStatus(r.id, val as ServiceStatus)}
@@ -709,6 +712,7 @@ function AwardsPageContent() {
                                     {labelize(r.admin_status || "submitted")}
                                   </span>
                                     <SelectSmall
+                                      ariaLabel={`Admin stage for request ${r.tracking_id}`}
                                       disabled={busyIds.includes(r.id)}
                                       value={r.admin_status || "submitted"}
                                       onChange={(val) => updateAdminStatus(r.id, val as AdminStatus)}
@@ -727,7 +731,7 @@ function AwardsPageContent() {
 
                               <Td align="right">
                                {r.awarded ? (
-                                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                                   <CheckCircle2 className="h-4 w-4" />
                                   Awarded
                                 </span>
@@ -780,7 +784,7 @@ function AwardsPageContent() {
                                       setBusyIds((b) => b.filter((x) => x !== r.id));
                                     }
                                   }}
-                                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
                                 >
                                   {busyIds.includes(r.id) ? (
                                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -808,6 +812,7 @@ function AwardsPageContent() {
                   </span>
                   <div className="flex items-center gap-1">
                     <button
+                      aria-label="Previous page"
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       disabled={currentPage <= 1}
                       className="inline-flex items-center rounded-md border border-gray-200 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
@@ -816,6 +821,7 @@ function AwardsPageContent() {
                     </button>
                     <span className="px-2">{currentPage} / {totalPages || 1}</span>
                     <button
+                      aria-label="Next page"
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                       disabled={currentPage >= totalPages}
                       className="inline-flex items-center rounded-md border border-gray-200 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
@@ -837,6 +843,11 @@ function AwardsPageContent() {
                   >
                     <div className="absolute inset-0 bg-black/40" onClick={closeDrawer} />
                     <motion.aside
+                      ref={drawerRef}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="awards-drawer-title"
+                      tabIndex={-1}
                       initial={{ x: 420 }}
                       animate={{ x: 0 }}
                       exit={{ x: 420 }}
@@ -846,10 +857,10 @@ function AwardsPageContent() {
                       <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-white/10">
                         <div className="flex items-center gap-2">
                           <Info className="h-4 w-4 text-gray-500" />
-                          <h3 className="text-sm font-semibold">Request Details</h3>
+                          <h3 id="awards-drawer-title" className="text-sm font-semibold">Request Details</h3>
                         </div>
-                        <button onClick={closeDrawer} className="rounded-md p-1 hover:bg-gray-100 dark:hover:bg-white/10">
-                          <X className="h-5 w-5" />
+                        <button onClick={closeDrawer} aria-label="Close request details" className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-gray-100 dark:hover:bg-white/10">
+                          <X className="h-5 w-5" aria-hidden />
                         </button>
                       </div>
 
@@ -942,8 +953,8 @@ function AwardsPageContent() {
 
 /* ===================== Small Components ===================== */
 
-function Th({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <th className={`px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide ${className}`}>{children}</th>;
+function Th({ children, className = "", ariaSort }: { children: React.ReactNode; className?: string; ariaSort?: "ascending" | "descending" }) {
+  return <th scope="col" aria-sort={ariaSort} className={`px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide ${className}`}>{children}</th>;
 }
 
 function Td({
@@ -974,8 +985,9 @@ function SortableTh({
   onClick: () => void;
 }) {
   return (
-    <Th>
-      <button onClick={onClick} className="inline-flex items-center gap-1 hover:underline">
+    <Th ariaSort={active ? (dir === "asc" ? "ascending" : "descending") : undefined}>
+      <button onClick={onClick} aria-label={`Sort by ${label}${active ? `, currently ${dir === "asc" ? "ascending" : "descending"}` : ""}`}
+        className="inline-flex min-h-6 items-center gap-1 px-1 py-1 hover:underline">
         {label}
         {active ? (dir === "asc" ? <SortAsc className="h-3.5 w-3.5" /> : <SortDesc className="h-3.5 w-3.5" />) : null}
       </button>
@@ -988,19 +1000,21 @@ function SelectSmall({
   onChange,
   options,
   disabled,
+  ariaLabel,
 }: {
   value: string;
   onChange: (val: string) => void;
   options: string[];
   disabled?: boolean;
+  ariaLabel: string;
 }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-200 dark:hover:bg-white/10">
-      <select
+    <span className="inline-flex items-center gap-1 rounded-md border border-gray-500 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-200 dark:hover:bg-white/10">
+      <select aria-label={ariaLabel}
         disabled={disabled}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="cursor-pointer bg-transparent outline-none"
+        className="cursor-pointer bg-transparent"
       >
         {options.map((o) => (
           <option key={o} value={o}>

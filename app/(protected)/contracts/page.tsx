@@ -212,7 +212,7 @@ function ContractsPageContent() {
 
 
   return (
-    <main className="p-6">
+    <div className="p-6">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Contract Management</h1>
@@ -242,28 +242,28 @@ function ContractsPageContent() {
 
       {/* Controls */}
       <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <input
+        <input aria-label="Search by contract #, tracking id, title, status..."
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search by contract #, tracking id, title, status..."
-          className="w-full md:w-[420px] rounded-lg border px-3 py-2 text-sm"
+          className="w-full md:w-[420px] rounded-lg border border-gray-500 px-3 py-2 text-sm"
         />
 
         <div className="flex gap-2">
-          <select
+          <select aria-label="Sort Key"
             value={sortKey}
             onChange={(e) => setSortKey(e.target.value as typeof sortKey)}
-            className="rounded-lg border px-3 py-2 text-sm"
+            className="rounded-lg border border-gray-500 px-3 py-2 text-sm"
           >
             <option value="created_at">Sort: Created</option>
             <option value="contract_number">Sort: Contract #</option>
             <option value="status">Sort: Status</option>
           </select>
 
-          <select
+          <select aria-label="Sort Dir"
             value={sortDir}
             onChange={(e) => setSortDir(e.target.value as typeof sortDir)}
-            className="rounded-lg border px-3 py-2 text-sm"
+            className="rounded-lg border border-gray-500 px-3 py-2 text-sm"
           >
             <option value="desc">Desc</option>
             <option value="asc">Asc</option>
@@ -294,18 +294,18 @@ function ContractsPageContent() {
           ) : filtered.length === 0 ? (
             <div className="p-4 text-sm text-gray-600">No contracts found.</div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+            <div tabIndex={0} role="region" aria-label="Scrollable table" className="overflow-x-auto">
+              <table className="w-full text-sm"><caption className="sr-only">Contracts table</caption>
                 <thead className="bg-gray-50 text-left">
                   <tr>
-                    <th className="px-4 py-2">Contract #</th>
-                    <th className="px-4 py-2">Title</th>
-                    <th className="px-4 py-2">Status</th>
-                    <th className="px-4 py-2">Completion</th>
-                    <th className="px-4 py-2">Payment</th>
-                    <th className="px-4 py-2">Progress</th>
-                    <th className="px-4 py-2">Amount</th>
-                    <th className="px-4 py-2 text-right">Actions</th>
+                    <th scope="col" className="px-4 py-2">Contract #</th>
+                    <th scope="col" className="px-4 py-2">Title</th>
+                    <th scope="col" className="px-4 py-2">Status</th>
+                    <th scope="col" className="px-4 py-2">Completion</th>
+                    <th scope="col" className="px-4 py-2">Payment</th>
+                    <th scope="col" className="px-4 py-2">Progress</th>
+                    <th scope="col" className="px-4 py-2">Amount</th>
+                    <th scope="col" className="px-4 py-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -320,18 +320,18 @@ function ContractsPageContent() {
                         <div className="text-xs text-gray-500 line-clamp-1">{c.gov_type || "—"}</div>
                       </td>
                       <td className="px-4 py-2">
-                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${statusClasses(c.status)}`}>
+                        <span className={`inline-flex items-center rounded-full border border-gray-500 px-2 py-0.5 text-xs ${statusClasses(c.status)}`}>
                           {(c.status || "—").toUpperCase()}
                         </span>
                       </td>
                       <td className="px-4 py-2">
-                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${statusClasses(c.completion_status)}`}>
+                        <span className={`inline-flex items-center rounded-full border border-gray-500 px-2 py-0.5 text-xs ${statusClasses(c.completion_status)}`}>
                           {(c.completion_status || "not_submitted").toUpperCase()}
                         </span>
                       </td>
 
                       <td className="px-4 py-2">
-                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${statusClasses(c.payment_status)}`}>
+                        <span className={`inline-flex items-center rounded-full border border-gray-500 px-2 py-0.5 text-xs ${statusClasses(c.payment_status)}`}>
                           {(c.payment_status || "unpaid").toUpperCase()}
                         </span>
                       </td>
@@ -352,21 +352,21 @@ function ContractsPageContent() {
 
                           <a
                             href={`/contracts/${c.id}`}
-                            className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50"
+                            className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
                           >
                             View
                           </a>
 
                           <a
                             href={`/contracts/completion-review`}
-                            className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50"
+                            className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
                           >
                             Reviews
                           </a>
 
                           <a
                             href={`/contracts/payment-approval`}
-                            className="rounded-lg border px-2 py-1 text-xs hover:bg-gray-50"
+                            className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
                           >
                             Payment
                           </a>
@@ -387,7 +387,7 @@ function ContractsPageContent() {
           )}
         </section>
           </div>
-          </main>
+          </div>
           );
 }
 

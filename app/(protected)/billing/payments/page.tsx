@@ -64,7 +64,7 @@ function PaymentsPage() {
   }
 
   return (
-    <main className="p-6 space-y-6">
+    <div className="p-6 space-y-6">
 
       <h1 className="text-2xl font-semibold">
         Payments
@@ -87,14 +87,14 @@ function PaymentsPage() {
             No payments found.
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full text-sm"><caption className="sr-only">Payments table</caption>
 
             <thead className="bg-gray-50 text-left">
               <tr>
-                <th className="px-4 py-3">Contract</th>
-                <th className="px-4 py-3">Amount</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Paid At</th>
+                <th scope="col" className="px-4 py-3">Contract</th>
+                <th scope="col" className="px-4 py-3">Amount</th>
+                <th scope="col" className="px-4 py-3">Status</th>
+                <th scope="col" className="px-4 py-3">Paid At</th>
               </tr>
             </thead>
 
@@ -129,7 +129,7 @@ function PaymentsPage() {
 
       </div>
 
-    </main>
+    </div>
   );
 }
 

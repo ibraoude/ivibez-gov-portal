@@ -1,67 +1,416 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import PublicShell from "./components/public/PublicShell";
-import { ORGANIZATION_JSON_LD } from "./components/public/content";
-export const metadata: Metadata = { title:{absolute:"iVIbeZ Solutions | Empowering Businesses. Closing Deals. Delivering Results."}, description:"iVIbeZ Solutions is a professional services firm specializing in Real Estate, Government Contracting, and Private Sector Business Consulting.", alternates:{canonical:"/"} };
-const badges=[["Property","Supporting homeowners, investors, commercial clients, and property owners with dependable real estate and property solutions."],["Facility","Delivering janitorial, custodial, landscaping, environmental, maintenance, and operational support services for government and commercial facilities."],["Government","Providing prime contract performance, subcontracting support, project delivery, compliance, and operational services for public-sector clients."],["Professional","Delivering project management, program management, business consulting, administrative support, compliance, and data analytics solutions."],["Technology","Providing IT support, secure data destruction, IT asset disposition, technology consulting, and managed technology solutions."]];
-const pillars=[["card-blue","Property Solutions","Real Estate, Property Support & Investment Solutions",["Residential Buying & Selling Support","Commercial Property Solutions","Investment Property Support","Property Management Coordination","Homeowner & Seller Solutions","Relocation & Property Support Services"],"/property-solutions"],["card-green","Facility Solutions","Reliable Facility, Environmental & Operational Support",["Janitorial & Custodial Services","Landscaping & Grounds Maintenance","Facility Support Services","Environmental & Waste Management Services","General Maintenance Support","Government & Commercial Site Support"],"/facility-solutions"],["card-black","Professional Solutions","Project, Program, Business & Operational Support",["Project & Program Management","Business Consulting & Strategy","Data Analytics & Reporting","Administrative & Operational Support","Vendor & Contract Management","Process Improvement & Documentation"],"/contact"],["card-blue","Technology Solutions","IT Support, Secure Data Services & Technology Consulting",["IT Support & Technology Services","Secure Data Wiping & Media Sanitization","Hard Drive & SSD Destruction Coordination","IT Asset Disposition Support","Technology Inventory & Asset Tracking","Chain-of-Custody Documentation"],"/services"],["card-green","Government Solutions","Prime Contracting, Subcontracting & Federal Support",["Prime Contract Performance","Subcontracting & Teaming Support","Government Facility & Operational Services","Proposal, RFQ & RFP Response Support","Contract Compliance & Documentation","SAM.gov & Contractor Readiness Support"],"/government-contracting"]] as const;
-const clients=[["Homeowners","Personalized solutions to help you make informed decisions with confidence.","Helping you move forward with confidence."],["Investors & Property Owners","Reliable property, operational, and project solutions that maximize long-term value.","Building value through trusted partnerships."],["Businesses","Improve operations, manage projects, implement technology, and achieve sustainable growth.","Solutions that grow with your business."],["Government Agencies","Prime contract performance, subcontracting, facility services, technology, and operational support.","Reliable performance. Trusted partnerships."],["Commercial Organizations","Facility management, technology, project management, and professional services.","Supporting operations that keep business moving."],["Prime Contractors & Industry Partners","Collaborating to deliver successful projects across government and commercial markets.","Better together."]];
-const steps=[["01","Discover","Understand your objectives, requirements, timeline, and expectations."],["02","Plan","Customized strategy, resources, and a clear roadmap for delivery."],["03","Execute","Execute with precision, quality, and accountability."],["04","Deliver","Clear communication, measurable results, and long-term partnerships."]];
-const why=[["Integrated Expertise","Comprehensive solutions under one trusted partner."],["Execution You Can Count On","We don't just develop strategies—we deliver results."],["Customer-First Approach","Solutions tailored to your needs, priorities, and timeline."],["Quality Without Compromise","Dependable service and high standards on every project."],["Transparent Communication","Honest communication, responsive support, clear updates."],["Built for Long-Term Partnerships","A trusted partner as your needs evolve and grow."]];
-export default function HomePage(){return(<PublicShell>
-<script type="application/ld+json" dangerouslySetInnerHTML={{__html:JSON.stringify(ORGANIZATION_JSON_LD)}}/>
-<section className="hero"><div className="container"><div className="hero-content">
-<div className="hero-label">Your Partner in</div>
-<h1 className="hero-title">Property.<br/><span>Projects.</span><br/>Professional Services.</h1>
-<p className="hero-subtitle">Serving homeowners, businesses, commercial organizations, and government agencies through integrated property, facility, professional, technology, and government solutions. Whether you need strategic expertise or a trusted contractor to perform the work, iVIbeZ Solutions delivers with professionalism, integrity, and results.</p>
-<div className="hero-buttons"><Link href="/property-solutions" className="btn btn-primary btn-lg">Property</Link><Link href="/facility-solutions" className="btn btn-primary btn-lg">Facility</Link><Link href="/government-contracting" className="btn btn-primary btn-lg">Government</Link><Link href="/services" className="btn btn-outline-white btn-lg">Professional</Link><Link href="/services" className="btn btn-outline-white btn-lg">Technology</Link></div>
-<div className="hero-trust"><span>Serving Maryland, Delaware, Virginia, Washington, D.C. &amp; Beyond</span><span>|</span><span>SAM.gov Registered</span></div></div>
-<div className="hero-badges">{badges.map(([t,d])=><div key={t} className="hero-badge"><div className="hero-badge-number">{t}</div><div className="hero-badge-label">{d}</div></div>)}</div>
-</div></section>
-<section className="intro"><div className="container">
-<div><div className="client-image">{/* eslint-disable-next-line @next/next/no-img-element */}<img src="/trusted-partner.webp" alt="iVIbeZ Solutions - Who we are"/></div><div className="intro-accent-box"><div className="accent-number">100%</div><div>Committed to Client Success</div></div></div>
-<div><span className="section-label">Who We Are</span><h2 className="section-title">Your Trusted Partner in<br/>Property, Projects &amp; Professional Services.</h2><div className="title-underline"/>
-<p className="intro-body"><strong>iVIbeZ Solutions</strong> is a diversified professional services company committed to delivering dependable solutions for homeowners, businesses, commercial organizations, and government agencies.</p>
-<p className="intro-body">From property services and project execution to government contracting, technology solutions, and professional support services, we partner with our clients to deliver quality work, responsive service, and reliable results.</p>
-<div className="intro-features">{["Property & Real Estate Services","Government Contracting & Project Delivery","Professional & Business Services","Technology & Secure Data Solutions","Serving Government, Commercial & Private Clients","Integrity, Excellence & Customer Commitment"].map(f=><div key={f} className="intro-feature"><span>{f}</span></div>)}</div>
-<Link href="/about" className="btn btn-primary">Learn More About Us</Link></div></div></section>
-<section className="services"><div className="container">
-<div className="services-header"><span className="section-label">What We Do</span><h2 className="section-title">Property, Facility, Professional &amp; Technology Solutions</h2><div className="title-underline-center"/><p className="section-subtitle">Integrated services designed to support properties, projects, operations, technology, and long-term growth.</p></div>
-<div className="services-grid">{pillars.map(([cls,title,sub,list,href])=><div key={title} className={`service-card ${cls}`}><h3 className="service-card-title">{title}</h3><p className="service-card-subtitle">{sub}</p><ul className="service-list">{list.map(i=><li key={i}>{i}</li>)}</ul><Link href={href} className="btn btn-primary btn-sm">Explore {title}</Link></div>)}</div>
-</div></section>
-<section className="clients" id="clients"><div className="container">
-<div className="clients-header"><span className="section-label">Who We Serve</span><h2 className="section-title">Partnering with Clients Across Industries</h2><div className="title-underline-center"/></div>
-<div className="clients-grid">{clients.map(([t,b,q])=><div key={t} className="client-card"><h3 className="client-card-title">{t}</h3><p className="client-card-body">{b}</p><p className="client-card-quote">&ldquo;{q}&rdquo;</p></div>)}</div>
-</div></section>
-<section className="process"><div className="container">
-<div className="process-header"><span className="section-label">How We Work</span><h2 className="section-title-white">From Vision to Execution.</h2><div className="title-underline-center"/></div>
-<div className="process-grid">{steps.map(([n,t,b])=><div key={n} className="process-step"><div className="process-number">{n}</div><h3 className="process-step-title">{t}</h3><p className="process-step-body">{b}</p></div>)}</div>
-</div></section>
-<section className="why-us"><div className="container">
-<div className="why-us-header"><span className="section-label">Why Choose iVIbeZ Solutions</span><h2 className="section-title">A Trusted Partner for Every Project.</h2><div className="title-underline-center"/></div>
-<div className="why-grid">{why.map(([t,b])=><div key={t} className="why-card"><h3 className="why-card-title">{t}</h3><p className="why-card-body">{b}</p></div>)}</div>
-</div></section>
-<section className="testimonials"><div className="container">
-<div className="clients-header"><span className="section-label">Our Commitment</span><h2 className="section-title">Built on Trust, Service &amp; Accountability</h2><div className="title-underline-center"/></div>
-<div className="testimonials-grid">{[["Partnership First","Every engagement as a partnership, with care."],["Reliable Execution","Professionalism, accountability, and attention to detail."],["Integrity in Every Step","Transparency and doing what we say we will do."]].map(([t,b])=><div key={t} className="testimonial-card"><h3 className="why-card-title">{t}</h3><p>{b}</p></div>)}</div>
-<p style={{textAlign:"center",marginTop:32}}><Link href="/contact" className="btn btn-primary">Partner With Us</Link></p>
-</div></section>
-<section className="case-studies"><div className="container">
-<div className="clients-header"><span className="section-label">Our Capabilities</span><h2 className="section-title">Solutions Designed for Real-World Needs</h2><div className="title-underline-center"/></div>
-<div className="case-grid">
-<div className="case-card"><div className="case-card-top"/><div className="case-card-body"><h3 className="case-title">Facility &amp; Operational Support</h3><div className="case-result">Janitorial &amp; custodial services</div><div className="case-result">Landscaping &amp; grounds maintenance</div><div className="case-result">Environmental &amp; waste support</div><Link href="/facility-solutions" className="btn btn-secondary btn-sm">Request Facility Support</Link></div></div>
-<div className="case-card case-green"><div className="case-card-top"/><div className="case-card-body"><h3 className="case-title">Prime Contracting &amp; Government Support</h3><div className="case-result">Prime contract performance</div><div className="case-result">Subcontracting &amp; teaming support</div><div className="case-result">RFQ, RFP, compliance &amp; documentation</div><Link href="/government-contracting" className="btn btn-primary btn-sm">Discuss Government Needs</Link></div></div>
-<div className="case-card case-black"><div className="case-card-top"/><div className="case-card-body"><h3 className="case-title">IT Support &amp; Secure Data Services</h3><div className="case-result">Secure data wiping &amp; sanitization</div><div className="case-result">IT asset disposition support</div><div className="case-result">Asset tracking &amp; chain-of-custody</div><Link href="/services" className="btn btn-primary btn-sm">Explore Technology Support</Link></div></div>
-</div><p style={{textAlign:"center",marginTop:32}}><a href="/capability-statement.pdf" className="btn btn-primary">Download Capability Statement</a></p>
-</div></section>
-<section className="final-cta"><div className="container">
-<h2 className="section-title-white">Ready to Partner With iVIbeZ Solutions?</h2>
-<p style={{color:"rgba(255,255,255,.85)",fontSize:18,maxWidth:700,margin:"0 auto 40px"}}>Property, facility, government, professional, or technology support — we are ready to help move your project forward.</p>
-<div className="cta-cards-grid">{[["Property Solutions","Real estate, property coordination, investment properties, homeowner solutions.","/property-solutions"],["Facility & Government Services","Janitorial, landscaping, environmental, operational, or government support.","/government-contracting"],["Professional & IT Solutions","Project management, data analytics, IT support, secure data destruction.","/contact"]].map(([t,b,h])=><div key={t} className="cta-card"><h3 className="cta-card-title">{t}</h3><p className="cta-card-body">{b}</p><Link href={h} className="btn btn-primary btn-sm">Start a Conversation</Link></div>)}</div>
-</div></section>
-<section className="contact"><div className="container" style={{textAlign:"center"}}>
-<span className="section-label">Contact Us</span><h2 className="section-title">Let&apos;s Build the Right Solution Together</h2>
-<p className="section-subtitle">Tell us what you need, and our team will follow up.</p>
-<p style={{marginTop:28,display:"flex",gap:14,justifyContent:"center",flexWrap:"wrap"}}><a href="mailto:iedou@ivibezsolutions.com" className="btn btn-primary">Email Us</a><a href="tel:+13024687119" className="btn btn-secondary">Call 302-468-7119</a><Link href="/contact" className="btn btn-primary">Contact Form</Link></p>
-</div></section>
-</PublicShell>);}
+import { ArmyReserveTrustStrip } from "./components/public/ArmyReserveTrust";
+import {
+  CAGE,
+  EMAIL,
+  FOOTPRINT_LONG,
+  LOCATION,
+  NAICS_PAGES,
+  ORGANIZATION_JSON_LD,
+  PHONE_DISPLAY,
+  PHONE_HREF,
+  UEI,
+} from "./components/public/content";
+
+export const metadata: Metadata = {
+  title: {
+    absolute:
+      "iVIbeZ Solutions | Property. Projects. Professional Services.",
+  },
+  description:
+    "Army Reserve–owned iVIbeZ Solutions LLC provides property, facility, professional, technology, and government contracting services across Maryland, Delaware, Virginia, Washington, D.C., Pennsylvania, and New Jersey. SAM.gov registered — UEI FBS8CKY5EDS5, CAGE 19VS8.",
+  alternates: { canonical: "/" },
+};
+
+const PILLARS = [
+  {
+    title: "Property Solutions",
+    body: "Real estate, property support, and investment solutions for homeowners, investors, and commercial clients.",
+    items: [
+      "Residential buying & selling support",
+      "Commercial property solutions",
+      "Investment property support",
+      "Homeowner & seller solutions",
+    ],
+    href: "/property-solutions",
+    cta: "Explore Property Solutions",
+  },
+  {
+    title: "Facility Solutions",
+    body: "Janitorial, grounds, environmental, and operational support for government and commercial facilities.",
+    items: [
+      "Janitorial & custodial services",
+      "Landscaping & grounds maintenance",
+      "Environmental & waste support",
+      "Facility support & site services",
+    ],
+    href: "/facility-solutions",
+    cta: "Explore Facility Solutions",
+  },
+  {
+    title: "Government Contracting",
+    body: "Prime contract performance and subcontracting support, managed with documented quality assurance and reporting.",
+    items: [
+      "Prime contract performance",
+      "Subcontracting & teaming support",
+      "Proposal, RFQ & RFP response support",
+      "Contract compliance & documentation",
+    ],
+    href: "/government-contracting",
+    cta: "Explore Government Contracting",
+  },
+  {
+    title: "Professional Services",
+    body: "Project, program, business, and operational support that keeps initiatives on schedule and accountable.",
+    items: [
+      "Project & program management",
+      "Business consulting & strategy",
+      "Data analytics & reporting",
+      "Administrative & operational support",
+    ],
+    href: "/services#professional",
+    cta: "Explore Professional Services",
+  },
+  {
+    title: "Technology / IT",
+    body: "IT support and secure data services, coordinated with chain-of-custody discipline.",
+    items: [
+      "IT support & technology services",
+      "Secure data wiping & media sanitization",
+      "IT asset disposition support",
+      "Asset tracking & chain-of-custody documentation",
+    ],
+    href: "/services#technology",
+    cta: "Explore Technology Services",
+  },
+] as const;
+
+const AUDIENCES = [
+  [
+    "Government Agencies",
+    "Prime contract performance, subcontracting, facility services, and operational support for federal, state, and local requirements.",
+  ],
+  [
+    "Prime Contractors & Partners",
+    "A managed subcontracting and teaming partner for facility, environmental, supply, and professional service requirements.",
+  ],
+  [
+    "Commercial Organizations",
+    "Facility, technology, project management, and professional services that support day-to-day operations.",
+  ],
+  [
+    "Businesses",
+    "Operational, project, and technology support to improve processes and support sustainable growth.",
+  ],
+  [
+    "Investors & Property Owners",
+    "Property, operational, and project solutions focused on long-term value.",
+  ],
+  [
+    "Homeowners & Sellers",
+    "Clear, no-obligation options for selling or managing a property, in any condition.",
+  ],
+] as const;
+
+const STEPS = [
+  ["01", "Discover", "We start with your objectives, requirements, site, and timeline — before proposing an approach."],
+  ["02", "Plan", "A defined scope, schedule, and delivery plan, with responsibilities and reporting agreed up front."],
+  ["03", "Execute", "Work delivered as prime contractor with qualified partners, managed and quality-checked by iVIbeZ."],
+  ["04", "Deliver", "Clear communication, documented completion, and follow-up through close-out."],
+] as const;
+
+const RESOURCES = [
+  {
+    kicker: "Capability Statement",
+    title: "Our capabilities, on one document",
+    body: "Registration data, core competencies, and NAICS codes for contracting officers and teaming partners.",
+    href: "/capability-statement.pdf",
+    cta: "Download the PDF",
+  },
+  {
+    kicker: "NAICS Guide",
+    title: "Facility services by NAICS code",
+    body: "How our registered NAICS capabilities map to janitorial, facility, environmental, and supply requirements.",
+    href: "/facility-services",
+    cta: "View NAICS capabilities",
+  },
+  {
+    kicker: "Resources / FAQ",
+    title: "Answers before you reach out",
+    body: "Common questions about selling a property, partnering with iVIbeZ, timelines, and how engagements work.",
+    href: "/faq",
+    cta: "Read the FAQ",
+  },
+] as const;
+
+export default function HomePage() {
+  return (
+    <PublicShell>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(ORGANIZATION_JSON_LD) }}
+      />
+
+      {/* Hero */}
+      <section className="hero">
+        <div className="hero-grid">
+          <div className="hero-copy">
+            <div className="section-label on-dark">
+              iVIbeZ Solutions LLC — {LOCATION}
+            </div>
+            <h1 className="hero-title">
+              Property. Projects.
+              <br />
+              Professional Services.
+            </h1>
+            <p className="hero-subtitle">
+              Integrated property, facility, professional, technology, and
+              government solutions for homeowners, businesses, commercial
+              organizations, and government agencies across {FOOTPRINT_LONG}.
+            </p>
+            <div className="hero-buttons">
+              <Link href="/contact" className="btn btn-primary btn-lg">
+                Start a Conversation
+              </Link>
+              <Link href="/services" className="btn btn-outline-white btn-lg">
+                Explore Services
+              </Link>
+            </div>
+            <div className="hero-reg">
+              <b>SAM.gov Registered</b> · UEI {UEI} · CAGE {CAGE}
+            </div>
+          </div>
+          <div className="hero-media">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/hero-gov-consulting.webp"
+              alt="iVIbeZ Solutions professionals supporting a government client"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Army Reserve owner trust */}
+      <ArmyReserveTrustStrip />
+
+      {/* Services — five pillars */}
+      <section className="section">
+        <div className="container">
+          <div className="section-head">
+            <div className="section-label">What We Do</div>
+            <h2 className="section-title">Five service lines, one accountable partner.</h2>
+            <p className="section-subtitle">
+              From a single property to a multi-site facility requirement,
+              iVIbeZ manages the work end to end — scope, scheduling, quality
+              assurance, and reporting.
+            </p>
+          </div>
+          <div className="pillars">
+            {PILLARS.map((p, i) => (
+              <article key={p.title} className="pillar">
+                <div className="num">{String(i + 1).padStart(2, "0")}</div>
+                <h3>{p.title}</h3>
+                <p>{p.body}</p>
+                <ul>
+                  {p.items.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <Link href={p.href} className="text-link">
+                  {p.cta} →
+                </Link>
+              </article>
+            ))}
+            <article className="pillar pillar-cta">
+              <div className="num">—</div>
+              <h3>Not sure where to start?</h3>
+              <p>
+                Tell us the requirement — property, facility, or contract —
+                and we will point you to the right service line and next step.
+              </p>
+              <Link href="/contact" className="btn btn-secondary">
+                Start a Conversation
+              </Link>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      {/* Who we serve */}
+      <section className="section section-soft" id="who-we-serve">
+        <div className="container">
+          <div className="section-head">
+            <div className="section-label">Who We Serve</div>
+            <h2 className="section-title">Built for public and private clients alike.</h2>
+          </div>
+          <div className="serve-grid">
+            <div className="serve-media">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/who-we-serve.webp"
+                alt="iVIbeZ Solutions working with clients"
+              />
+            </div>
+            <div className="serve-list">
+              {AUDIENCES.map(([title, body]) => (
+                <div key={title} className="serve-row">
+                  <h3>{title}</h3>
+                  <p>{body}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* How we work */}
+      <section className="section">
+        <div className="container">
+          <div className="section-head">
+            <div className="section-label">How We Work</div>
+            <h2 className="section-title">A disciplined path from requirement to delivery.</h2>
+          </div>
+          <div className="process-grid">
+            {STEPS.map(([num, title, body]) => (
+              <div key={num} className="process-step">
+                <div className="process-number">{num}</div>
+                <h3 className="process-step-title">{title}</h3>
+                <p className="process-step-body">{body}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Government panel */}
+      <section className="section section-navy">
+        <div className="container">
+          <div className="gov-panel">
+            <div>
+              <div className="section-label on-dark">Government Contracting</div>
+              <h2 className="section-title-white">
+                Registered, ready, and accountable as prime.
+              </h2>
+              <p className="lead">
+                iVIbeZ Solutions LLC is registered in SAM.gov and pursues
+                federal, state, and local requirements as prime contractor —
+                managing the contract, scheduling, quality assurance, and
+                reporting, with qualified subcontractor partners performing
+                on-site work.
+              </p>
+              <div className="gov-actions">
+                <a href="/capability-statement.pdf" className="btn btn-primary">
+                  Download Capability Statement
+                </a>
+                <Link href="/government-contracting" className="btn btn-outline-white">
+                  Government Contracting
+                </Link>
+              </div>
+            </div>
+            <div>
+              <table className="reg-table"><caption className="sr-only">Government registration details</caption>
+                <tbody>
+                  <tr>
+                    <th scope="row">Legal name</th>
+                    <td>iVIbeZ Solutions LLC</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">SAM.gov</th>
+                    <td>Registered</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">UEI</th>
+                    <td>{UEI}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">CAGE</th>
+                    <td>{CAGE}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Location</th>
+                    <td>{LOCATION}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div className="naics-links">
+                {NAICS_PAGES.map((n) => (
+                  <Link key={n.code} href={`/naics-${n.code}`}>
+                    <b>{n.code}</b>
+                    <span>{n.description}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Resources */}
+      <section className="section">
+        <div className="container">
+          <div className="section-head">
+            <div className="section-label">Insights &amp; Resources</div>
+            <h2 className="section-title">Start with the essentials.</h2>
+          </div>
+          <div className="resource-grid">
+            {RESOURCES.map((r) => (
+              <article key={r.title} className="resource-card">
+                <div className="kicker">{r.kicker}</div>
+                <h3>{r.title}</h3>
+                <p>{r.body}</p>
+                {r.href.endsWith(".pdf") ? (
+                  <a href={r.href} className="text-link">
+                    {r.cta} →
+                  </a>
+                ) : (
+                  <Link href={r.href} className="text-link">
+                    {r.cta} →
+                  </Link>
+                )}
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* CTA band */}
+      <section className="cta-band">
+        <div className="container cta-band-inner">
+          <div>
+            <h2>Ready to discuss your property, project, or requirement?</h2>
+            <p>
+              Share the scope, site, and timeline — we will respond with clear
+              next steps.
+            </p>
+          </div>
+          <Link href="/contact" className="btn btn-primary btn-lg">
+            Start a Conversation
+          </Link>
+        </div>
+      </section>
+
+      {/* Contact strip */}
+      <section className="contact-strip">
+        <div className="container contact-cols">
+          <div className="contact-col">
+            <h3>Call</h3>
+            <a href={PHONE_HREF}>{PHONE_DISPLAY}</a>
+            <p className="sub">Monday–Friday, 8 AM–6 PM EST</p>
+          </div>
+          <div className="contact-col">
+            <h3>Email</h3>
+            <a href={`mailto:${EMAIL}`}>{EMAIL}</a>
+            <p className="sub">Contracting and general inquiries</p>
+          </div>
+          <div className="contact-col">
+            <h3>Location</h3>
+            <p>{LOCATION}</p>
+            <p className="sub">Serving MD · DE · VA · DC · PA · NJ</p>
+          </div>
+        </div>
+      </section>
+    </PublicShell>
+  );
+}

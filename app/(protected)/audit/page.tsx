@@ -235,7 +235,7 @@ function AuditPageContent() {
 
         {/* FILTERS */}
         <div className="flex flex-wrap gap-4 mb-6">
-          <input
+          <input aria-label="Search action, user, metadata..."
             type="text"
             placeholder="Search action, user, metadata..."
             value={search}
@@ -246,7 +246,7 @@ function AuditPageContent() {
             className="px-4 py-2 border rounded w-64"
           />
 
-          <select
+          <select aria-label="Tab"
             value={tab}
             onChange={(e) => {
               setPage(1);
@@ -260,7 +260,7 @@ function AuditPageContent() {
             <option value="delete">Deletes</option>
           </select>
 
-          <input
+          <input aria-label="Filter by org_id"
             type="text"
             placeholder="Filter by org_id"
             value={orgFilter}
@@ -271,29 +271,29 @@ function AuditPageContent() {
             className="px-4 py-2 border rounded"
           />
 
-          <button onClick={exportCSV} className="px-4 py-2 bg-green-600 text-white rounded">
+          <button onClick={exportCSV} className="px-4 py-2 bg-green-700 text-white rounded">
             Export CSV
           </button>
         </div>
 
         {/* TABLE */}
-        <div
+        <div tabIndex={0} role="region" aria-label="Scrollable table"
           className={`${
             dark ? "bg-gray-900 border border-gray-800" : "bg-white"
           } rounded-xl shadow-lg overflow-x-auto transition-colors`}
         >
-          <table className="w-full text-sm">
+          <table className="w-full text-sm"><caption className="sr-only">Audit table</caption>
             <thead
               className={`${
                 dark ? "bg-gray-800 text-gray-200" : "bg-gray-100 text-gray-700"
               } text-left`}
             >
               <tr>
-                <th className="p-3">Date</th>
-                <th className="p-3">Action</th>
-                <th className="p-3">Entity</th>
-                <th className="p-3">User</th>
-                <th className="p-3">IP</th>
+                <th scope="col" className="p-3">Date</th>
+                <th scope="col" className="p-3">Action</th>
+                <th scope="col" className="p-3">Entity</th>
+                <th scope="col" className="p-3">User</th>
+                <th scope="col" className="p-3">IP</th>
               </tr>
             </thead>
             <tbody>

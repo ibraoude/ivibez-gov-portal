@@ -82,7 +82,9 @@ export default function VendorSubmissions({
             <a
               href={s.file_url}
               target="_blank"
-              className="text-blue-600 text-sm"
+              rel="noopener noreferrer"
+              aria-label={`View file for ${s.description ?? "completion submission"} (opens in new tab)`}
+              className="inline-flex min-h-6 items-center text-blue-700 text-sm underline"
             >
               View File
             </a>

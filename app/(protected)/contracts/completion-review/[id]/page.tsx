@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useParams, useRouter } from "next/navigation";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useDialog } from "@/app/components/backoffice/shared";
 import {
   approveSubmission,
   requestRevision
@@ -59,6 +60,7 @@ function VendorContractsPage() {
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewName, setPreviewName] = useState<string | null>(null);
+  const previewRef = useDialog(Boolean(previewUrl), () => { setPreviewUrl(null); setPreviewName(null); });
   const [riskFlags, setRiskFlags] = useState<string[]>([]);
   const [submissionHistory, setSubmissionHistory] = useState<SubmissionHistoryRow[]>([]);
   
@@ -207,11 +209,11 @@ function VendorContractsPage() {
 }
 
   if (loading) {
-    return <main className="p-6">Loading submission...</main>;
+    return <div className="p-6">Loading submission...</div>;
   }
 
   return (
-    <main className="max-w-4xl p-6 space-y-6">
+    <div className="max-w-4xl p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Completion Review</h1>
         <p className="text-sm text-gray-600">Review submitted contract closeout package.</p>
@@ -305,7 +307,8 @@ function VendorContractsPage() {
                             setPreviewUrl(fileUrl);
                             setPreviewName(doc.file_name);
                           }}
-                          className="text-blue-600 hover:underline"
+                          aria-label={`Preview ${doc.file_name}`}
+                          className="min-h-6 text-blue-700 hover:underline"
                         >
                           Preview
                         </button>
@@ -313,7 +316,8 @@ function VendorContractsPage() {
                         <a
                           href={fileUrl}
                           download
-                          className="text-gray-600 hover:underline"
+                          aria-label={`Download ${doc.file_name}`}
+                          className="inline-flex min-h-6 items-center text-gray-600 hover:underline"
                         >
                           Download
                         </a>
@@ -328,12 +332,12 @@ function VendorContractsPage() {
         </div>
 
         <div>
-          <label className="text-sm font-medium">Review Note</label>
-          <textarea
+          <label htmlFor="review-note" className="text-sm font-medium">Review Note</label>
+          <textarea id="review-note"
             value={reviewNote}
             onChange={(e) => setReviewNote(e.target.value)}
             rows={4}
-            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm"
             placeholder="Add review comments or revision instructions..."
           />
         </div>
@@ -350,7 +354,7 @@ function VendorContractsPage() {
         <button
           onClick={() => updateSubmission("approved")}
           disabled={saving}
-          className="rounded-lg bg-green-600 px-4 py-2 text-white hover:bg-green-700 disabled:opacity-60"
+          className="rounded-lg bg-green-700 px-4 py-2 text-white hover:bg-green-800 disabled:opacity-60"
         >
           {saving ? "Processing..." : "Approve Submission"}
         </button>
@@ -358,18 +362,20 @@ function VendorContractsPage() {
       </section>
       {previewUrl && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          
-          <div className="bg-white rounded-xl shadow-xl w-[90%] max-w-4xl h-[80%] flex flex-col">
+
+          <div ref={previewRef} role="dialog" aria-modal="true" aria-labelledby="document-preview-title" tabIndex={-1}
+            className="bg-white rounded-xl shadow-xl w-[90%] max-w-4xl h-[80%] flex flex-col">
 
             <div className="flex items-center justify-between border-b p-4">
-              <div className="font-medium">{previewName}</div>
+              <h2 id="document-preview-title" className="font-medium">{previewName}</h2>
 
               <button
                 onClick={() => {
                   setPreviewUrl(null);
                   setPreviewName(null);
                 }}
-                className="text-gray-500 hover:text-black"
+                aria-label="Close document preview"
+                className="min-h-11 px-3 text-gray-600 hover:text-black"
               >
                 Close
               </button>
@@ -379,7 +385,7 @@ function VendorContractsPage() {
               <iframe
                 src={previewUrl}
                 className="w-full h-full"
-                title="Document Preview"
+                title={previewName ? `Document preview: ${previewName}` : "Document preview"}
               />
             </div>
 
@@ -387,6 +393,6 @@ function VendorContractsPage() {
 
         </div>
       )}
-    </main>
+    </div>
   );
 }

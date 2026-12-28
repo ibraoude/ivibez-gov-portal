@@ -1,6 +1,5 @@
-// Content migrated from iVIbeZ Squarespace site (34 sitemap URLs), cleaned:
-// no veteran-owned / Licensed & Certified / NAICS Certified claims, no
-// invented stats or certifications; licensed trades via partners only.
+// Public page content (34 sitemap URLs). No invented stats, testimonials,
+// or certifications; licensed trades are provided through partners only.
 import type { LeadField } from "./LeadForm";
 
 export type PublicPageData = {
@@ -44,7 +43,7 @@ export const PAGES: Record<string, PublicPageData> = {
     sections: [
       { heading: "Our mission", body: "Deliver dependable, well-managed services with clear communication from first contact through completion." },
       { heading: "Core values", bullets: ["Integrity", "Excellence", "Customer commitment", "Reliability", "Innovation", "Community impact"] },
-      { heading: "Company snapshot", bullets: ["SAM.gov Registered", "UEI: FBS8CKY5EDS5 · CAGE: 19VS8", "Based in Glen Burnie, Maryland", "OSHA 30–trained leadership"] },
+      { heading: "Company snapshot", bullets: ["SAM.gov Registered", "UEI: FBS8CKY5EDS5 · CAGE: 19VS8", "Based in Maryland", "Army Reserve–owned", "OSHA 30–trained leadership"] },
     ], cta: { label: "Download Capability Statement", href: "/capability-statement.pdf" } },
   "contact-us": { slug: "contact-us", title: "Contact Us", eyebrow: "Contact", heading: "Let's talk about your property or project.",
     intro: "Reach out for a consultation — selling a property, partnering as a realtor or investor, or a facility requirement.",
