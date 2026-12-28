@@ -1,14 +1,10 @@
 import type { Metadata } from "next";
+import { seoMetadata } from "@/lib/seo";
 import Link from "next/link";
 import PublicShell from "../components/public/PublicShell";
 import { ArmyReserveTrustSection } from "../components/public/ArmyReserveTrust";
 
-export const metadata: Metadata = {
-  title: "About Us",
-  description: "Army Reserve–owned iVIbeZ Solutions LLC — your trusted partner in property, projects, and professional services for government, commercial, and private clients in Maryland, Washington DC, and Virginia.",
-  alternates: { canonical: "/about" },
-  openGraph: { title: "About Us | iVIbeZ Solutions LLC", description: "Our story, mission, vision, and core values.", url: "/about" },
-};
+export const metadata: Metadata = seoMetadata({title:"About iVIbeZ Solutions — Army Reserve–Owned Maryland Company",description:"Army Reserve–owned iVIbeZ Solutions LLC: property, facility, professional, technology, and government contracting services from Maryland across six states.",path:"/about",keywords:["sell my house fast Maryland","iVIbeZ Solutions","Maryland services"]});
 
 const VALUES: [string, string][] = [
   ["Integrity", "We conduct business with honesty, transparency, and ethical principles. Trust is the foundation of every relationship we build."],
@@ -26,7 +22,7 @@ export default function AboutPage() {
           <div className="section-label">About iVIbeZ</div>
           <h1>About Us</h1>
           <div className="about-img">{/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/trusted-partner.webp" alt="iVIbeZ Solutions team partnering with a client" /></div>
+            <img src="/trusted-partner.webp" alt="iVIbeZ Solutions Maryland team partnering with a property and facility services client" width={1200} height={800} loading="lazy" decoding="async" /></div>
           <p style={{ marginTop: 24 }}>Serving Maryland, Delaware, Virginia, Washington, D.C., Pennsylvania, and New Jersey.</p>
           <Link href="/contact" className="btn btn-primary">Start a Conversation</Link>
         </div>
@@ -43,7 +39,7 @@ export default function AboutPage() {
           <p>Our vision is to become a trusted leader in property, project, and professional services by building lasting partnerships and delivering solutions that strengthen businesses, support communities, and drive long-term success.</p>
           <p>We aspire to be recognized for our professionalism, reliability, and commitment to excellence across every industry we serve.</p>
           <h2>Our Core Values</h2>
-          {VALUES.map(([t, b]) => (<div key={t}><h3>{t}</h3><p>{b}</p></div>))}
+          <div className="about-values">{VALUES.map(([t, b]) => (<div key={t} className="about-value"><h3>{t}</h3><p>{b}</p></div>))}</div>
         </div>
       </div>
       <ArmyReserveTrustSection />

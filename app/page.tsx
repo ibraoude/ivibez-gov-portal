@@ -17,11 +17,13 @@ import {
 export const metadata: Metadata = {
   title: {
     absolute:
-      "iVIbeZ Solutions | Property. Projects. Professional Services.",
+      "Sell Your House Fast in Maryland | Property, Facility & Government Services",
   },
-  description:
-    "Army Reserve–owned iVIbeZ Solutions LLC provides property, facility, professional, technology, and government contracting services across Maryland, Delaware, Virginia, Washington, D.C., Pennsylvania, and New Jersey. SAM.gov registered — UEI FBS8CKY5EDS5, CAGE 19VS8.",
+  description: "Sell your Maryland house fast and as-is for a fair cash offer — no repairs or obligation. Army Reserve–owned iVIbeZ also provides facility, professional, technology, and SAM.gov-registered government services across MD, DC, VA, DE, PA, and NJ.",
+  keywords: ["sell my house fast Maryland","cash offer for house","sell house as-is","property solutions Maryland","janitorial services Maryland","government contracting"],
   alternates: { canonical: "/" },
+  openGraph: { type:"website", siteName:"iVIbeZ Solutions LLC", locale:"en_US", url:"/", title:"Sell Your House Fast in Maryland | iVIbeZ Solutions LLC", description:"Fair cash offer for your Maryland home, as-is and no-obligation — plus facility and government services.", images:[{url:"/images/og-ivibez-solutions-maryland-property-facility-services.webp",width:1200,height:630,alt:"iVIbeZ Solutions LLC — sell your Maryland house fast, facility and government services"}] },
+  twitter: { card:"summary_large_image", images:["/images/og-ivibez-solutions-maryland-property-facility-services.webp"] },
 };
 
 const PILLARS = [
@@ -33,6 +35,8 @@ const PILLARS = [
       "Commercial property solutions",
       "Investment property support",
       "Homeowner & seller solutions",
+      "Property management coordination",
+      "Relocation & property support services",
     ],
     href: "/property-solutions",
     cta: "Explore Property Solutions",
@@ -45,6 +49,8 @@ const PILLARS = [
       "Landscaping & grounds maintenance",
       "Environmental & waste support",
       "Facility support & site services",
+      "General maintenance support",
+      "Government & commercial site support",
     ],
     href: "/facility-solutions",
     cta: "Explore Facility Solutions",
@@ -57,6 +63,8 @@ const PILLARS = [
       "Subcontracting & teaming support",
       "Proposal, RFQ & RFP response support",
       "Contract compliance & documentation",
+      "SAM.gov & contractor readiness support",
+      "Government facility & operational services",
     ],
     href: "/government-contracting",
     cta: "Explore Government Contracting",
@@ -69,6 +77,8 @@ const PILLARS = [
       "Business consulting & strategy",
       "Data analytics & reporting",
       "Administrative & operational support",
+      "Vendor & contract management",
+      "Process improvement & documentation",
     ],
     href: "/services#professional",
     cta: "Explore Professional Services",
@@ -81,6 +91,8 @@ const PILLARS = [
       "Secure data wiping & media sanitization",
       "IT asset disposition support",
       "Asset tracking & chain-of-custody documentation",
+      "Hard drive & SSD destruction coordination",
+      "Technology inventory & asset tracking",
     ],
     href: "/services#technology",
     cta: "Explore Technology Services",
@@ -145,6 +157,8 @@ const RESOURCES = [
   },
 ] as const;
 
+
+
 export default function HomePage() {
   return (
     <PublicShell>
@@ -153,42 +167,26 @@ export default function HomePage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(ORGANIZATION_JSON_LD) }}
       />
 
-      {/* Hero */}
+      {/* Hero — full-width image, overlay copy */}
       <section className="hero">
-        <div className="hero-grid">
-          <div className="hero-copy">
-            <div className="section-label on-dark">
-              iVIbeZ Solutions LLC — {LOCATION}
-            </div>
-            <h1 className="hero-title">
-              Property. Projects.
-              <br />
-              Professional Services.
-            </h1>
-            <p className="hero-subtitle">
-              Integrated property, facility, professional, technology, and
-              government solutions for homeowners, businesses, commercial
-              organizations, and government agencies across {FOOTPRINT_LONG}.
-            </p>
-            <div className="hero-buttons">
-              <Link href="/contact" className="btn btn-primary btn-lg">
-                Start a Conversation
-              </Link>
-              <Link href="/services" className="btn btn-outline-white btn-lg">
-                Explore Services
-              </Link>
-            </div>
-            <div className="hero-reg">
-              <b>SAM.gov Registered</b> · UEI {UEI} · CAGE {CAGE}
-            </div>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="hero-banner" src="/images/ivibez-solutions-maryland-office-hero.webp" alt="iVIbeZ Solutions LLC Maryland office — sell your house fast, property, facility and government services" width={1450} height={322} fetchPriority="high" decoding="async" />
+        <div className="hero-inner">
+          <div className="section-label on-dark">iVIbeZ Solutions LLC — {LOCATION}</div>
+          <h1 className="hero-title">Property. Projects.<br />Professional Services.</h1>
+          <p className="hero-subtitle">
+            Integrated property, facility, professional, technology, and government
+            solutions for homeowners, businesses, commercial organizations, and
+            government agencies across {FOOTPRINT_LONG}.
+          </p>
+          <div className="hero-buttons">
+            <Link href="/contact" className="btn btn-primary btn-lg">Start a Conversation</Link>
+            <Link href="/seller" className="btn btn-outline-white btn-lg">Sell Your House Fast</Link>
+            <Link href="/services" className="btn btn-outline-white btn-lg">Explore Services</Link>
           </div>
-          <div className="hero-media">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/hero-gov-consulting.webp"
-              alt="iVIbeZ Solutions professionals supporting a government client"
-            />
-          </div>
+        </div>
+        <div className="hero-reg-strip">
+          <div className="container"><b>SAM.gov Registered</b> · UEI {UEI} · CAGE {CAGE}</div>
         </div>
       </section>
 
@@ -196,7 +194,7 @@ export default function HomePage() {
       <ArmyReserveTrustStrip />
 
       {/* Services — five pillars */}
-      <section className="section">
+      <section className="section section-services">
         <div className="container">
           <div className="section-head">
             <div className="section-label">What We Do</div>
@@ -209,29 +207,27 @@ export default function HomePage() {
           </div>
           <div className="pillars">
             {PILLARS.map((p, i) => (
-              <article key={p.title} className="pillar">
-                <div className="num">{String(i + 1).padStart(2, "0")}</div>
+              <article key={p.title} className={`pillar ${i % 2 ? "pillar-green" : "pillar-blue"}`}>
                 <h3>{p.title}</h3>
-                <p>{p.body}</p>
+                <p className="pillar-subtitle">{p.body}</p>
                 <ul>
                   {p.items.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
-                <Link href={p.href} className="text-link">
-                  {p.cta} →
+                <Link href={p.href} className="btn btn-primary pillar-btn">
+                  → {p.cta}
                 </Link>
               </article>
             ))}
-            <article className="pillar pillar-cta">
-              <div className="num">—</div>
+            <article className="pillar pillar-green pillar-cta">
               <h3>Not sure where to start?</h3>
               <p>
                 Tell us the requirement — property, facility, or contract —
                 and we will point you to the right service line and next step.
               </p>
-              <Link href="/contact" className="btn btn-secondary">
-                Start a Conversation
+              <Link href="/contact" className="btn btn-primary pillar-btn">
+                → Start a Conversation
               </Link>
             </article>
           </div>
@@ -249,8 +245,12 @@ export default function HomePage() {
             <div className="serve-media">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src="/who-we-serve.webp"
-                alt="iVIbeZ Solutions working with clients"
+                src="/images/who-we-serve.webp"
+                alt="Maryland homeowners selling a house, property managers, government facilities officers, and business owners served by iVIbeZ Solutions"
+                width={1600}
+                height={900}
+                loading="lazy"
+                decoding="async"
               />
             </div>
             <div className="serve-list">

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { seoMetadata } from "@/lib/seo";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import PublicShell from "../components/public/PublicShell";
@@ -7,16 +8,7 @@ import ServiceCards from "../components/public/ServiceCards";
 const DESCRIPTION =
   "Property, facility, professional, technology, and government contracting services from iVIbeZ Solutions LLC — SAM.gov registered, UEI FBS8CKY5EDS5, CAGE 19VS8, serving MD, DE, VA, DC, PA, and NJ.";
 
-export const metadata: Metadata = {
-  title: "Our Services",
-  description: DESCRIPTION,
-  alternates: { canonical: "/services" },
-  openGraph: {
-    title: "Our Services | iVIbeZ Solutions LLC",
-    description: DESCRIPTION,
-    url: "/services",
-  },
-};
+export const metadata: Metadata = seoMetadata({title:"Property, Facility, Professional & Government Services in Maryland",description:"Sell your house fast, facility and janitorial services, professional and technology support, and SAM.gov-registered government contracting across MD, DC, VA, DE, PA, and NJ.",path:"/services",keywords:["sell my house fast Maryland","iVIbeZ Solutions","Maryland services"]});
 
 const PROPERTY: [string, string, string][] = [
   ["Property Solutions", "Property Acquisition & Sales Support", "Sourcing, evaluation, and coordination support for residential and commercial property transactions."],

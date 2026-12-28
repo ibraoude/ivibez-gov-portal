@@ -79,7 +79,7 @@ export default function PublicHeader() {
         <Link href="/" className="nav-logo" aria-label="iVIbeZ Solutions LLC — Home">
           <span className="nav-logo-crop">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo.png" alt="iVIbeZ Solutions" />
+            <img src="/logo.png" alt="iVIbeZ Solutions LLC logo — Maryland property, facility and government services" width={220} height={64} />
           </span>
         </Link>
 
