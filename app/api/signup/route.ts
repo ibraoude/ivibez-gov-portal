@@ -5,10 +5,14 @@ import { isEmail, capString } from "@/lib/security/validate";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { logAudit } from "@/lib/audit/log-audit";
 
+function fail(error: string, status: number, field?: string, code?: string) {
+  return NextResponse.json({ error, field, code }, { status });
+}
+
 export async function POST(req: Request) {
   try {
     if (!(await checkRateLimit(req, "POST:/api/signup", 5))) {
-      return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+      return fail("Too many signup attempts. Please wait a few minutes and try again.", 429, undefined, "rate_limited");
     }
     const body = await req.json().catch(() => ({}));
 
@@ -32,18 +36,27 @@ export async function POST(req: Request) {
        BASIC VALIDATION
     ================================= */
     if (!recaptchaToken) {
-      return NextResponse.json(
-        { error: "Missing captcha token" },
-        { status: 400 }
-      );
+return fail("Security verification did not complete. Refresh the page and try again.", 400, undefined, "captcha_missing");
     }
 
-    if (!isEmail(email) || typeof password !== "string" || password.length < 10 || password.length > 200) {
-      return NextResponse.json(
-        { error: "A valid email and a password of at least 10 characters are required" },
-        { status: 400 }
-      );
+    if (!isEmail(email)) return fail("Enter a valid email address.", 400, "email", "invalid_email");
+    if (typeof password !== "string" || password.length < 10 || password.length > 200) {
+      return fail("Password must be at least 10 characters.", 400, "password", "weak_password");
     }
+    const required: Array<[string, unknown, string]> = [
+      ["first_name", first_name, "First name is required."],
+      ["last_name", last_name, "Last name is required."],
+      ["phone", phone, "Phone number is required."],
+      ["address_line1", address_line1, "Address is required."],
+      ["city", city, "City is required."],
+      ["state", state, "State is required."],
+      ["postal_code", postal_code, "ZIP code is required."],
+    ];
+    for (const [field, value, message] of required) {
+      if (typeof value !== "string" || !value.trim()) return fail(message, 400, field, "required");
+    }
+    const phoneDigits = String(phone).replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+    if (phoneDigits.length !== 10) return fail("Enter a valid 10-digit US phone number.", 400, "phone", "invalid_phone");
 
     /* ===============================
        CAPTCHA CHECK
@@ -54,10 +67,8 @@ export async function POST(req: Request) {
     });
 
     if (!captcha.ok || (captcha.score ?? 0) < 0.7) {
-      return NextResponse.json(
-        { error: "Security verification failed" },
-        { status: 403 }
-      );
+      console.error("SIGNUP CAPTCHA FAILED", captcha.errorCodes, "score", captcha.score);
+      return fail("Security verification failed. Refresh the page and try again.", 403, undefined, "captcha_failed");
     }
 
     /* ===============================
@@ -72,11 +83,19 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     if (existing) {
-      // Generic message: do not confirm whether an email is registered.
-      return NextResponse.json(
-        { error: "Unable to complete signup. If you already have an account, please sign in." },
-        { status: 400 }
-      );
+      return fail("An account with this email already exists. Please sign in instead, or use a different email.", 409, "email", "email_exists");
+    }
+
+    const { data: phoneRows } = await supabase
+      .from("profiles")
+      .select("phone")
+      .ilike("phone", `%${phoneDigits.slice(-4)}%`)
+      .limit(50);
+    const phoneTaken = (phoneRows ?? []).some((row: any) =>
+      String(row.phone ?? "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "") === phoneDigits
+    );
+    if (phoneTaken) {
+      return fail("This phone number is already used by another account. Sign in, or use a different phone number.", 409, "phone", "phone_exists");
     }
 
     /* ===============================
@@ -107,10 +126,13 @@ export async function POST(req: Request) {
 
     if (createErr || !created?.user) {
       console.error("AUTH CREATE ERROR:", createErr);
-      return NextResponse.json(
-        { error: "Unable to complete signup. If you already have an account, please sign in." },
-        { status: 400 }
-      );
+      const msg = String((createErr as any)?.message ?? "").toLowerCase();
+      if (msg.includes("already") || msg.includes("registered") || msg.includes("exists")) {
+        return fail("An account with this email already exists. Please sign in instead, or use a different email.", 409, "email", "email_exists");
+      }
+      if (msg.includes("password")) return fail("Password does not meet the requirements. Use at least 10 characters.", 400, "password", "weak_password");
+      if (msg.includes("email")) return fail("Enter a valid email address.", 400, "email", "invalid_email");
+      return fail("Unable to create your account right now. Please try again in a few minutes.", 500, undefined, "auth_create_failed");
     }
 
     const userId = created.user.id;
@@ -140,10 +162,7 @@ export async function POST(req: Request) {
     if (profileErr) {
       console.error("PROFILE CREATE ERROR:", profileErr);
       await supabase.auth.admin.deleteUser(userId).catch(() => {});
-      return NextResponse.json(
-        { error: "Unable to complete signup. Please try again." },
-        { status: 500 }
-      );
+return fail("Your account could not be finished. Please try again.", 500, undefined, "profile_failed");
     }
 
     /* ===============================
@@ -169,9 +188,6 @@ export async function POST(req: Request) {
 
   } catch (err: any) {
     console.error("signup route error", err);
-    return NextResponse.json(
-      { error: "Request failed" },
-      { status: 500 }
-    );
+return fail("Signup server error. Please try again in a few minutes.", 500, undefined, "server_error");
   }
 }
