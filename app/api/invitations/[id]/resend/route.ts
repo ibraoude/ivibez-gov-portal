@@ -75,6 +75,11 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
           await sendRenderedEmail({
             to: inv.email,
             email: teamInviteEmail({ inviteUrl, role: inv.role ?? null, kind: inv.role === 'vendor' ? 'contractor' : inv.role === 'client' ? 'client' : 'team', expiresDays: 7 }),
+            template: 'team_invite_resend',
+            organizationId: profile.org_id,
+            sentBy: user.id,
+            // Invite token must never land in email_logs (0011).
+            redactValues: [inv.token, inviteUrl].filter(Boolean),
           });
       } catch (e) {
           // soft-fail email send

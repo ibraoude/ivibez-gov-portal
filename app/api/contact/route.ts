@@ -115,6 +115,8 @@ export async function POST(req: Request) {
     const adminStatus: EmailStatus = await sendRenderedEmail({
       to: ADMIN_EMAIL,
       replyTo: email,
+      template: "admin_lead_alert",
+      organizationId: orgId,
       email: adminLeadAlertEmail({
         name, email, phone, company, service: service || null,
         subject: `New website inquiry: ${service || subject || "General"}`,
@@ -125,6 +127,8 @@ export async function POST(req: Request) {
     const clientStatus: EmailStatus = await sendRenderedEmail({
       to: email,
       email: contactConfirmationEmail({ name, service: service || null }),
+      template: "contact_confirmation",
+      organizationId: orgId,
     });
 
     await supabase

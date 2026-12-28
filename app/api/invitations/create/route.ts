@@ -138,6 +138,11 @@ export async function POST(req: NextRequest) {
       const emailStatus = await sendRenderedEmail({
         to: email,
         email: teamInviteEmail({ inviteUrl, role, kind, expiresDays: 7 }),
+        template: "team_invite",
+        organizationId: orgId,
+        sentBy: user.id,
+        // Invite token must never land in email_logs (0011).
+        redactValues: [token, inviteUrl],
       });
       if (emailStatus !== "sent") console.error("Invite email not sent:", emailStatus);
 

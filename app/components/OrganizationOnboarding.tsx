@@ -66,6 +66,7 @@ function OrganizationOnboardingContent({
     setError(null);
     setMessage(null);
 
+    let notifyRes: Response | undefined;
     const { error } = await supabase
       .from("membership_requests")
       .insert({
@@ -75,10 +76,12 @@ function OrganizationOnboardingContent({
 
       if (!error) {
 
-        await fetch("/api/membership-request/notify",{
+        const { data: { session } } = await supabase.auth.getSession();
+        notifyRes = await fetch("/api/membership-request/notify",{
           method:"POST",
           headers:{
-            "Content-Type":"application/json"
+            "Content-Type":"application/json",
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
           },
           body: JSON.stringify({
             org_id:selectedOrg,
@@ -95,7 +98,10 @@ function OrganizationOnboardingContent({
       return;
     }
 
-    setMessage("Request sent. The organization owner must approve your membership.");
+    const notifyBody = await notifyRes?.json().catch(() => null);
+    setMessage(notifyBody?.emailStatus === "sent"
+      ? "Request sent. The organization owner has been notified by email and must approve your membership."
+      : "Request saved. The organization owner must approve your membership. (Email notification status: " + (notifyBody?.emailStatus ?? "unknown") + ")");
   }
 
   return (

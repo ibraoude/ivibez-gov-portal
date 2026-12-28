@@ -95,16 +95,18 @@ function OnboardingPageContent() {
       return;
     }
 
-    await fetch("/api/membership-request/notify", {
+    const { data: { session } } = await supabase.auth.getSession();
+    const notifyRes = await fetch("/api/membership-request/notify", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
       body: JSON.stringify({
         org_id: selectedOrg,
         user_id: user.id,
       }),
     });
 
-    alert("Request sent to organization owner.");
+    const notifyBody = await notifyRes.json().catch(() => null);
+    alert(notifyBody?.emailStatus === "sent" ? "Request sent. Organization owner notified by email." : "Request saved, but email notification status: " + (notifyBody?.emailStatus ?? "unknown"));
 
     setSelectedOrg(null);
     setSearch("");

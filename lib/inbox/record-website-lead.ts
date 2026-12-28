@@ -133,7 +133,16 @@ export async function recordWebsiteLead(
     };
     result.adminEmailStatus = await sendRenderedEmail({
       to: ADMIN_EMAIL, replyTo: email, email: adminLeadAlertEmail(lead),
+      template: "admin_lead_alert", organizationId: orgId,
     });
+    const confirmationTemplate =
+      input.crmSource === "seller-lead-sheet"
+        ? "seller_lead_confirmation"
+        : input.crmSource === "service-request"
+          ? "service_request_confirmation"
+          : input.crmSource === "contractor-application"
+            ? "contractor_application_confirmation"
+            : "contact_confirmation";
     const confirmation =
       input.crmSource === "seller-lead-sheet"
         ? sellerLeadConfirmationEmail({ name, property: input.serviceInterest ?? null })
@@ -142,7 +151,10 @@ export async function recordWebsiteLead(
           : input.crmSource === "contractor-application"
             ? contractorApplicationConfirmationEmail({ name, trade: input.serviceInterest ?? null })
             : contactConfirmationEmail({ name, service: input.service ?? null });
-    result.clientEmailStatus = await sendRenderedEmail({ to: email, email: confirmation });
+    result.clientEmailStatus = await sendRenderedEmail({
+      to: email, email: confirmation,
+      template: confirmationTemplate, organizationId: orgId,
+    });
 
     await supabase
       .from("inbox_messages")
