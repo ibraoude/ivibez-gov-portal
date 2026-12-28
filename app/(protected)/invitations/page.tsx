@@ -16,6 +16,7 @@ import {
   Download,
 } from 'lucide-react';
 import { getPermissions } from '@/lib/permissions/roles';
+import { useDialog } from '@/app/components/backoffice/shared';
 
 type Role = 'owner' | 'admin' | 'manager' | 'auditor' | 'client' | 'member' | 'viewer';
 type AllowedRole = Extract<Role, 'owner' | 'admin' | 'manager' | 'auditor' | 'client' | 'member' | 'viewer'>;
@@ -123,6 +124,7 @@ function InvitationManagementPageContent() {
 
   // create modal
   const [modalOpen, setModalOpen] = useState(false);
+  const modalRef = useDialog(modalOpen, () => setModalOpen(false));
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<AllowedRole>('viewer');
   const [targetOrg, setTargetOrg] = useState<string>(''); // optional for platform admins
@@ -426,7 +428,7 @@ function InvitationManagementPageContent() {
       </header>
 
       {/* Filters */}
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+      <div className="mx-auto max-w-7xl space-y-6 px-6 py-6">
         <section className="rounded-xl border bg-white p-4 shadow-sm">
           <div className="mb-3 flex items-center gap-2 text-sm font-medium text-gray-700">
             <Filter className="h-4 w-4" />
@@ -435,17 +437,17 @@ function InvitationManagementPageContent() {
           <div className="grid gap-3 md:grid-cols-4">
             <div className="inline-flex h-9 items-center overflow-hidden rounded-lg border border-gray-200 bg-white px-3 text-sm">
               <Search className="mr-2 h-4 w-4 text-gray-500" />
-              <input
+              <input aria-label="Search by email"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search by email…"
-                className="w-full bg-transparent outline-none"
+                className="w-full bg-transparent"
               />
             </div>
-            <select
+            <select aria-label="Status Filter"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as InviteStatus | '')}
-              className="h-9 rounded-lg border px-3 text-sm"
+              className="h-9 rounded-lg border border-gray-500 px-3 text-sm"
             >
               <option value="">All statuses</option>
               <option value="pending">Pending</option>
@@ -453,7 +455,7 @@ function InvitationManagementPageContent() {
               <option value="revoked">Revoked</option>
               <option value="expired">Expired</option>
             </select>
-            <select
+            <select aria-label="Page Size"
               value={pageSize}
               onChange={(e) => {
                 const size = Number(e.target.value);
@@ -461,7 +463,7 @@ function InvitationManagementPageContent() {
                 setPage(1);
                 void fetchInvitations(true, 1);
               }}
-              className="h-9 rounded-lg border px-3 text-sm"
+              className="h-9 rounded-lg border border-gray-500 px-3 text-sm"
             >
               {PAGE_SIZE_OPTIONS.map((n) => (
                 <option key={n} value={n}>
@@ -472,7 +474,7 @@ function InvitationManagementPageContent() {
             <div className="flex items-center">
               <button
                 onClick={() => fetchInvitations(true, 1)}
-                className="h-9 w-full rounded-lg border px-3 text-sm hover:bg-gray-50"
+                className="h-9 w-full rounded-lg border border-gray-500 px-3 text-sm hover:bg-gray-50"
               >
                 Apply
               </button>
@@ -482,17 +484,17 @@ function InvitationManagementPageContent() {
 
         {/* Table */}
         <section className="overflow-hidden rounded-xl border bg-white shadow-sm">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <div tabIndex={0} role="region" aria-label="Scrollable table" className="overflow-x-auto">
+            <table className="w-full text-sm"><caption className="sr-only">Invitations table</caption>
               <thead className="bg-gray-50 text-gray-600">
                 <tr>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Email</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Role</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Invited By</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Created</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Expires</th>
-                  <th className="px-4 py-3 text-right text-xs font-semibold uppercase">Actions</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Email</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Role</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Invited By</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Created</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Expires</th>
+                  <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -529,7 +531,7 @@ function InvitationManagementPageContent() {
                             <button
                               disabled={!canAdmin || !canResend(r) || resendingId === r.id}
                               onClick={() => handleResend(r.id)}
-                              className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
                             >
                               {resendingId === r.id ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -541,7 +543,7 @@ function InvitationManagementPageContent() {
                             <button
                               disabled={!canAdmin || !canRevoke(r) || revokingId === r.id}
                               onClick={() => handleRevoke(r.id)}
-                              className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
                             >
                               {revokingId === r.id ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -575,7 +577,7 @@ function InvitationManagementPageContent() {
                   void fetchInvitations(false, next);
                 }}
                                 disabled={page <= 1}
-                className="rounded-md border px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
+                className="rounded-md border border-gray-500 px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
               >
                 Prev
               </button>
@@ -587,37 +589,38 @@ function InvitationManagementPageContent() {
                   void fetchInvitations(false, next);
                 }}
                 disabled={page >= totalPages}
-                className="rounded-md border px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
+                className="rounded-md border border-gray-500 px-2 py-1 hover:bg-gray-50 disabled:opacity-50"
               >
                 Next
               </button>
             </div>
           </div>
         </section>
-      </main>
+      </div>
 
       {/* Create modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-4 shadow-xl">
-            <h3 className="mb-3 text-sm font-semibold">Create Invitation</h3>
+          <div ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="create-invitation-title" tabIndex={-1}
+            className="w-full max-w-md rounded-xl bg-white p-4 shadow-xl">
+            <h3 id="create-invitation-title" className="mb-3 text-sm font-semibold">Create Invitation</h3>
             <div className="space-y-3">
               <div className="text-sm">
-                <label className="mb-1 block text-gray-600">Email</label>
-                <input
+                <label htmlFor="email" className="mb-1 block text-gray-600">Email</label>
+                <input id="email"
                   type="email"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  className="w-full rounded-md border px-3 py-2"
+                  className="w-full rounded-md border border-gray-500 px-3 py-2"
                   placeholder="user@example.com"
                 />
               </div>
               <div className="text-sm">
-                <label className="mb-1 block text-gray-600">Role</label>
-                <select
+                <label htmlFor="role" className="mb-1 block text-gray-600">Role</label>
+                <select id="role"
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value as AllowedRole)}
-                  className="w-full rounded-md border px-3 py-2"
+                  className="w-full rounded-md border border-gray-500 px-3 py-2"
                 >
                   {['viewer', 'member', 'manager', 'admin', 'owner', 'auditor', 'client'].map((r) => (
                     <option key={r} value={r}>
@@ -629,12 +632,12 @@ function InvitationManagementPageContent() {
 
               {/* Optional org box for platform admins; harmless otherwise */}
               <div className="text-sm">
-                <label className="mb-1 block text-gray-600">Target Org (platform admin only)</label>
-                <input
+                <label htmlFor="target-org-platform-admin-only" className="mb-1 block text-gray-600">Target Org (platform admin only)</label>
+                <input id="target-org-platform-admin-only"
                   type="text"
                   value={targetOrg}
                   onChange={(e) => setTargetOrg(e.target.value)}
-                  className="w-full rounded-md border px-3 py-2"
+                  className="w-full rounded-md border border-gray-500 px-3 py-2"
                   placeholder="org UUID (optional)"
                 />
               </div>
@@ -643,7 +646,7 @@ function InvitationManagementPageContent() {
             <div className="mt-4 flex items-center justify-end gap-2">
               <button
                 onClick={() => setModalOpen(false)}
-                className="rounded-md border px-3 py-2 text-sm hover:bg-gray-50"
+                className="rounded-md border border-gray-500 px-3 py-2 text-sm hover:bg-gray-50"
               >
                 Cancel
               </button>

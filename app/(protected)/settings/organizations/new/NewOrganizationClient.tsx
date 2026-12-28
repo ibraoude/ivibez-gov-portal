@@ -42,6 +42,9 @@ export default function NewOrganizationPage() {
 
   const [loading, setLoading] = useState(false);
   const [me, setMe] = useState<{ id: string } | null>(null);
+  // null = still checking. Organization creation is platform-admin only
+  // (RLS + trigger in 0006 enforce it; this gate is the friendly message).
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState<boolean | null>(null);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [form, setForm] = useState<
@@ -88,6 +91,9 @@ export default function NewOrganizationPage() {
         return;
       }
       setMe({ id: data.user.id });
+      const { data: platformAdmin, error: platformAdminError } =
+        await supabase.rpc('is_platform_admin');
+      setIsPlatformAdmin(!platformAdminError && platformAdmin === true);
     })();
   }, [router, supabase]);
 
@@ -179,7 +185,7 @@ export default function NewOrganizationPage() {
     (form.country?.trim().length ?? 0) > 0;
 
   async function createOrg() {
-    if (!me) return;
+    if (!me || isPlatformAdmin !== true) return;
 
     if (!form.name.trim()) {
       setMsg({ type: 'error', text: 'Organization name is required.' });
@@ -226,10 +232,10 @@ export default function NewOrganizationPage() {
       website: form.website?.trim() || '',
       address_line1: form.address_line1?.trim() || null,
       address_line2: form.address_line2?.trim() || null,
-      city: form.city?.trim() || '',
-      state: form.state?.trim() || null,
+      city: form.city?.trim() || 'Glen Burnie',
+      state: form.state?.trim() || 'MD',
       postal_code: form.postal_code?.trim() || null,
-      country: form.country?.trim() || '',
+      country: form.country?.trim() || 'US',
     };
 
     const { data: org, error } = await supabase
@@ -298,6 +304,39 @@ export default function NewOrganizationPage() {
     router.replace(returnTo.startsWith('/') ? returnTo : '/dashboard');
   }
 
+  if (isPlatformAdmin === null) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8">
+          <p className="text-sm text-gray-600">Checking access…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isPlatformAdmin) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8 space-y-4">
+          <h1 className="text-2xl font-semibold">Create Organization</h1>
+          <p className="text-sm text-gray-600">
+            Only the platform admin can create organizations. If you need a
+            new organization, contact the platform admin to set it up.
+            Contractors can apply to work with an existing organization, and
+            clients are invited by our team.
+          </p>
+          <button
+            onClick={() => router.back()}
+            className="px-4 py-2 rounded-lg border hover:bg-gray-50"
+            type="button"
+          >
+            Go Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
       <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8 space-y-6">
@@ -326,7 +365,7 @@ export default function NewOrganizationPage() {
                     className="h-full w-full object-cover"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center text-gray-400 text-xs">
+                  <div className="flex h-full w-full items-center justify-center text-gray-500 text-xs">
                     No Logo
                   </div>
                 )}
@@ -334,7 +373,7 @@ export default function NewOrganizationPage() {
               <div className="flex gap-2">
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="rounded-lg border px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                  className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
                   type="button"
                 >
                   Upload Logo
@@ -342,7 +381,7 @@ export default function NewOrganizationPage() {
                 {logoPreview && (
                   <button
                     onClick={() => onSelectLogo(null)}
-                    className="rounded-lg border px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                    className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
                     type="button"
                   >
                     Remove
@@ -482,7 +521,7 @@ function Field({
         onChange={(e) => onChange?.(e.target.value)}
         placeholder={placeholder}
         autoComplete="off"
-        className="w-full rounded-lg border px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+        className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
       />
     </label>
   );

@@ -50,8 +50,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       {/* Global light/dark surfaces + font vars */}
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen
-                    bg-gray-50 text-gray-900
-                    dark:bg-black dark:text-gray-100`}
+                    bg-gray-50 text-gray-900`}
       >
         <Providers>
           <div className="min-h-screen">{children}</div>

@@ -73,10 +73,10 @@ export default function ContractTimeline({
                   className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-xs font-semibold
                   ${
                     completed
-                      ? "bg-green-500 border-green-500 text-white"
+                      ? "bg-green-700 border-green-700 text-white"
                       : current
                       ? "bg-blue-600 border-blue-600 text-white"
-                      : "bg-gray-200 border-gray-300 text-gray-500 dark:bg-white/10 dark:border-white/20"
+                      : "bg-gray-200 border-gray-500 text-gray-500 dark:bg-white/10 dark:border-white/20"
                   }`}
                 >
                   {index + 1}
@@ -89,7 +89,7 @@ export default function ContractTimeline({
                       ? "text-green-700 dark:text-green-400"
                       : current
                       ? "text-blue-700 dark:text-blue-400"
-                      : "text-gray-400"
+                      : "text-gray-500"
                   }`}
                 >
                   {LABELS[step]}

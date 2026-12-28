@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import ChartDataTable from "@/components/charts/ChartDataTable";
 import { createClient } from "@/lib/supabase/client";
 
 import {
@@ -303,7 +304,7 @@ export default function VendorDashboard() {
 
   return (
     <ProtectedPage permission="viewDashboard">
-      <main className="p-6 space-y-10">
+      <div className="p-6 space-y-10">
         <h1 className="text-2xl font-semibold">Vendor Dashboard</h1>
 
         {pageError && (
@@ -335,6 +336,7 @@ export default function VendorDashboard() {
 
           <ChartCard title="Monthly Revenue">
 
+            <div aria-hidden="true">
             <ResponsiveContainer width="100%" height={300}>
 
               <LineChart data={monthlyRevenue}>
@@ -358,6 +360,8 @@ export default function VendorDashboard() {
               </LineChart>
 
             </ResponsiveContainer>
+            </div>
+            <ChartDataTable caption="Monthly Revenue data" columns={["Month", "Revenue"]} rows={monthlyRevenue.map((d: any) => [String(d.month ?? ""), currency(Number(d.revenue ?? 0))])} />
 
           </ChartCard>
 
@@ -366,6 +370,7 @@ export default function VendorDashboard() {
 
           <ChartCard title="Contract Status">
 
+            <div aria-hidden="true">
             <ResponsiveContainer width="100%" height={300}>
 
               <PieChart>
@@ -383,6 +388,8 @@ export default function VendorDashboard() {
               </PieChart>
 
             </ResponsiveContainer>
+            </div>
+            <ChartDataTable caption="Contract Status data" columns={["Name", "Value"]} rows={contractStatus.map((d: any) => [String(d.name ?? ""), String(d.value ?? 0)])} />
 
           </ChartCard>
 
@@ -391,6 +398,7 @@ export default function VendorDashboard() {
 
           <ChartCard title="Contracts by Government Type">
 
+            <div aria-hidden="true">
             <ResponsiveContainer width="100%" height={300}>
 
               <PieChart>
@@ -409,6 +417,8 @@ export default function VendorDashboard() {
               </PieChart>
 
             </ResponsiveContainer>
+            </div>
+            <ChartDataTable caption="Contracts by Government Type data" columns={["Name", "Value"]} rows={contractsByGov.map((d: any) => [String(d.name ?? ""), String(d.value ?? 0)])} />
 
           </ChartCard>
 
@@ -417,6 +427,7 @@ export default function VendorDashboard() {
 
           <ChartCard title="Revenue by Government Type">
 
+            <div aria-hidden="true">
             <ResponsiveContainer width="100%" height={300}>
 
               <BarChart data={revenueByGov}>
@@ -434,6 +445,8 @@ export default function VendorDashboard() {
               </BarChart>
 
             </ResponsiveContainer>
+            </div>
+            <ChartDataTable caption="Revenue by Government Type data" columns={["Name", "Value"]} rows={revenueByGov.map((d: any) => [String(d.name ?? ""), currency(Number(d.value ?? 0))])} />
 
           </ChartCard>
 
@@ -465,7 +478,7 @@ export default function VendorDashboard() {
 
         </div>
 
-      </main>
+      </div>
     </ProtectedPage>
   );
 }
@@ -509,14 +522,14 @@ function DataTable({title,headers,rows}:{title:string,headers:string[],rows:any[
 
       <div className="p-4 border-b font-semibold">{title}</div>
 
-      <table className="w-full text-sm">
+      <table className="w-full text-sm"><caption className="sr-only">Dashboard table</caption>
 
         <thead className="bg-gray-50">
 
           <tr>
 
             {headers.map(h=>(
-              <th key={h} className="p-3 text-left">{h}</th>
+              <th scope="col" key={h} className="p-3 text-left">{h}</th>
             ))}
 
           </tr>

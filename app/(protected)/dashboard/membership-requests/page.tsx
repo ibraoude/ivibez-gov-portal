@@ -166,7 +166,7 @@ function MembershipRequestsPageContent() {
                 <button
                   disabled={busyId === r.id}
                   onClick={() => approve(r)}
-                  className="bg-green-600 text-white px-3 py-1 rounded"
+                  className="bg-green-700 text-white px-3 py-1 rounded"
                 >
                   Approve
                 </button>
@@ -174,7 +174,7 @@ function MembershipRequestsPageContent() {
                 <button
                   disabled={busyId === r.id}
                   onClick={() => reject(r)}
-                  className="border px-3 py-1 rounded"
+                  className="border border-gray-500 px-3 py-1 rounded"
                 >
                   Reject
                 </button>

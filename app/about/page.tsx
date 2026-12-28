@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import PublicShell from "../components/public/PublicShell";
-import "../seller-lead-sheet/seller-lead.css";
+import { ArmyReserveTrustSection } from "../components/public/ArmyReserveTrust";
 
 export const metadata: Metadata = {
   title: "About Us",
-  description: "iVIbeZ Solutions LLC — your trusted partner in property, projects, and professional services for government, commercial, and private clients.",
+  description: "Army Reserve–owned iVIbeZ Solutions LLC — your trusted partner in property, projects, and professional services for government, commercial, and private clients in Maryland, Washington DC, and Virginia.",
   alternates: { canonical: "/about" },
   openGraph: { title: "About Us | iVIbeZ Solutions LLC", description: "Our story, mission, vision, and core values.", url: "/about" },
 };
@@ -23,11 +23,12 @@ export default function AboutPage() {
     <PublicShell>
       <div className="about-wrap">
         <div>
+          <div className="section-label">About iVIbeZ</div>
           <h1>About Us</h1>
           <div className="about-img">{/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/trusted-partner.webp" alt="iVIbeZ Solutions team partnering with a client" /></div>
           <p style={{ marginTop: 24 }}>Serving Maryland, Delaware, Virginia, Washington, D.C., Pennsylvania, and New Jersey.</p>
-          <Link href="/contact" className="btn btn-primary btn-sm">Start a Conversation</Link>
+          <Link href="/contact" className="btn btn-primary">Start a Conversation</Link>
         </div>
         <div>
           <h2>Our Story</h2>
@@ -45,6 +46,7 @@ export default function AboutPage() {
           {VALUES.map(([t, b]) => (<div key={t}><h3>{t}</h3><p>{b}</p></div>))}
         </div>
       </div>
+      <ArmyReserveTrustSection />
     </PublicShell>
   );
 }

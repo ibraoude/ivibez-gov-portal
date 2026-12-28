@@ -1,0 +1,255 @@
+"use client";
+
+// Team: org members + pending invitations.
+// Owner/admin/manager can invite (direct invitations insert) and revoke;
+// everyone else in the org gets a read-only list. RLS enforces the same.
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  supabase, useProfile, input, label, btnPrimary, btnGhost, card,
+  PageHeader, Badge, Empty, ErrorNote, fmtDate,
+} from "@/app/components/backoffice/shared";
+
+type Member = {
+  id: string; full_name: string | null; email: string | null; role: string | null;
+};
+type Invite = {
+  id: string; email: string; role: string; token: string | null;
+  created_at: string | null; expires_at: string | null;
+  accepted_at: string | null; revoked_at: string | null;
+};
+
+const INVITE_ROLES = ["member", "manager", "client", "vendor"] as const;
+
+function inviteStatus(r: Invite) {
+  if (r.revoked_at) return "revoked";
+  if (r.accepted_at) return "accepted";
+  if (r.expires_at && new Date(r.expires_at).getTime() < Date.now()) return "expired";
+  return "pending";
+}
+
+export default function TeamPage() {
+  const { profile, loading } = useProfile();
+  const [members, setMembers] = useState<Member[]>([]);
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<(typeof INVITE_ROLES)[number]>("member");
+  const [inviting, setInviting] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [lastLink, setLastLink] = useState("");
+  const [loaded, setLoaded] = useState(false);
+
+  const canManage = Boolean(profile?.isManager);
+
+  const load = useCallback(async () => {
+    if (!profile?.org_id) { setLoaded(true); return; }
+    const { data, error: err } = await supabase
+      .from("profiles")
+      .select("id,full_name,email,role")
+      .eq("org_id", profile.org_id)
+      .order("full_name", { ascending: true });
+    if (err) setError(err.message);
+    else setMembers(data ?? []);
+
+    if (profile.isManager) {
+      const { data: inv, error: invErr } = await supabase
+        .from("invitations")
+        .select("id,email,role,token,created_at,expires_at,accepted_at,revoked_at")
+        .eq("org_id", profile.org_id)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (invErr) setError(invErr.message);
+      else setInvites(inv ?? []);
+    }
+    setLoaded(true);
+  }, [profile]);
+
+  useEffect(() => {
+    if (profile) load();
+  }, [profile, load]);
+
+  async function invite(e: React.FormEvent) {
+    e.preventDefault();
+    if (!profile?.org_id || !canManage) return;
+    const normalized = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    setInviting(true);
+    setError("");
+    setNotice("");
+    setLastLink("");
+    const token =
+      crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+    const { data, error: err } = await supabase
+      .from("invitations")
+      .insert({
+        org_id: profile.org_id,
+        email: normalized,
+        role,
+        token,
+        invited_by: profile.id,
+        expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      })
+      .select("id,email,role,token,created_at,expires_at,accepted_at,revoked_at")
+      .single();
+    setInviting(false);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    setInvites((prev) => [data as Invite, ...prev]);
+    setEmail("");
+    setNotice(`Invitation created for ${normalized} (${role}). No email is sent automatically — share the accept link below.`);
+    if (data?.token) {
+      setLastLink(`${window.location.origin}/invite/accept?token=${data.token}`);
+    }
+  }
+
+  async function revoke(inv: Invite) {
+    setRevokingId(inv.id);
+    setError("");
+    const { error: err } = await supabase
+      .from("invitations")
+      .update({ revoked_at: new Date().toISOString() })
+      .eq("id", inv.id);
+    setRevokingId(null);
+    if (err) { setError(err.message); return; }
+    setInvites((prev) =>
+      prev.map((x) => (x.id === inv.id ? { ...x, revoked_at: new Date().toISOString() } : x))
+    );
+  }
+
+  if (loading || !loaded) return <p className="p-8 text-slate-500">Loading…</p>;
+
+  if (!profile?.org_id) {
+    return (
+      <div className="mx-auto max-w-4xl">
+        <PageHeader title="Team" />
+        <div className={card}>
+          <p className="text-sm text-slate-600">
+            Your account is not attached to an organization yet, so there is no
+            team to show. Join an organization first, then come back here.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-4xl">
+      <PageHeader
+        title="Team"
+        sub={canManage ? "Invite people and manage pending invitations." : "People in your organization."}
+      />
+      <ErrorNote error={error} />
+      {notice && (
+        <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {notice}
+        </p>
+      )}
+      {lastLink && (
+        <p className="mb-4 break-all rounded border border-slate-200 bg-white px-4 py-3 text-sm">
+          Accept link:{" "}
+          <a href={lastLink} className="font-medium text-emerald-700 underline">{lastLink}</a>
+        </p>
+      )}
+
+      {canManage && (
+        <form onSubmit={invite} className={`${card} mb-6`}>
+          <h2 className="text-lg font-bold text-[#0a1f44]">Invite a team member</h2>
+          <div className="grid gap-4 sm:grid-cols-[1fr_180px_auto] sm:items-end">
+            <div>
+              <label htmlFor="team-invite-email" className={label}>Email</label>
+              <input
+                id="team-invite-email" name="email" type="email" required
+                autoComplete="email" className={input} value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="person@example.com"
+              />
+            </div>
+            <div>
+              <label htmlFor="team-invite-role" className={label}>Role</label>
+              <select
+                id="team-invite-role" name="role" className={input} value={role}
+                onChange={(e) => setRole(e.target.value as (typeof INVITE_ROLES)[number])}
+              >
+                {INVITE_ROLES.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </div>
+            <button type="submit" disabled={inviting} className={`${btnPrimary} min-h-11`}>
+              {inviting ? "Inviting…" : "Send invitation"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <section aria-labelledby="team-members" className={`${card} mb-6 p-0`}>
+        <h2 id="team-members" className="px-5 pt-5 text-lg font-bold text-[#0a1f44]">
+          Members ({members.length})
+        </h2>
+        {members.length === 0 ? (
+          <Empty text="No members found in your organization." />
+        ) : (
+          <ul className="mt-3 divide-y">
+            {members.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center gap-2 px-5 py-4">
+                <span className="font-semibold text-[#0a1f44]">
+                  {m.full_name || m.email || "Unnamed member"}
+                </span>
+                {m.role && <Badge text={m.role} />}
+                {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
+                {m.full_name && m.email && (
+                  <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {canManage && (
+        <section aria-labelledby="team-invites" className={`${card} p-0`}>
+          <h2 id="team-invites" className="px-5 pt-5 text-lg font-bold text-[#0a1f44]">
+            Invitations
+          </h2>
+          {invites.length === 0 ? (
+            <Empty text="No invitations yet." />
+          ) : (
+            <ul className="mt-3 divide-y">
+              {invites.map((inv) => {
+                const status = inviteStatus(inv);
+                return (
+                  <li key={inv.id} className="flex flex-wrap items-center gap-2 px-5 py-4">
+                    <span className="font-semibold text-[#0a1f44]">{inv.email}</span>
+                    <Badge text={inv.role} />
+                    <Badge text={status} />
+                    <span className="text-xs text-slate-500">
+                      {fmtDate(inv.created_at)}
+                      {inv.expires_at ? ` · expires ${fmtDate(inv.expires_at)}` : ""}
+                    </span>
+                    {status === "pending" && (
+                      <button
+                        type="button"
+                        onClick={() => revoke(inv)}
+                        disabled={revokingId === inv.id}
+                        className={`${btnGhost} ml-auto min-h-11`}
+                      >
+                        {revokingId === inv.id ? "Revoking…" : "Revoke"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

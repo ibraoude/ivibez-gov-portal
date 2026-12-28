@@ -3,6 +3,11 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createServerClient } from "@supabase/ssr";
 import LoginForm from "./LoginForm";
+import type { Metadata } from "next";
+
+// IV-10: distinct page title (was inheriting the homepage title).
+export const metadata: Metadata = { title: "Portal Login" };
+
 
 type LoginSearchParams = {
   inviteToken?: string;

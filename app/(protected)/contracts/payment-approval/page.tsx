@@ -108,7 +108,7 @@ function PaymentApprovalList() {
   });
 
   return (
-    <main className="p-6 space-y-8">
+    <div className="p-6 space-y-8">
 
       <h1 className="text-2xl font-semibold">
         Payment Approvals
@@ -147,15 +147,15 @@ function PaymentApprovalList() {
           Pending Payment Approvals
         </div>
 
-        <table className="w-full text-sm">
+        <table className="w-full text-sm"><caption className="sr-only">Payment Approval table</caption>
 
           <thead className="bg-gray-50 text-left">
             <tr>
-              <th className="px-4 py-3">Contract</th>
-              <th className="px-4 py-3">Vendor</th>
-              <th className="px-4 py-3">Amount</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3 text-right"></th>
+              <th scope="col" className="px-4 py-3">Contract</th>
+              <th scope="col" className="px-4 py-3">Vendor</th>
+              <th scope="col" className="px-4 py-3">Amount</th>
+              <th scope="col" className="px-4 py-3">Status</th>
+              <th scope="col" className="px-4 py-3 text-right"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
 
@@ -241,7 +241,7 @@ function PaymentApprovalList() {
             Recently Paid
           </h2>
 
-          <input
+          <input aria-label="Search paid contracts..."
             type="text"
             placeholder="Search paid contracts..."
             value={search}
@@ -253,15 +253,15 @@ function PaymentApprovalList() {
 
         <div className="rounded-xl border bg-white overflow-hidden">
 
-          <table className="w-full text-sm">
+          <table className="w-full text-sm"><caption className="sr-only">Payment Approval table</caption>
 
             <thead className="bg-gray-50 text-left">
 
               <tr>
-                <th className="px-4 py-3">Contract</th>
-                <th className="px-4 py-3">Vendor</th>
-                <th className="px-4 py-3">Amount</th>
-                <th className="px-4 py-3">Status</th>
+                <th scope="col" className="px-4 py-3">Contract</th>
+                <th scope="col" className="px-4 py-3">Vendor</th>
+                <th scope="col" className="px-4 py-3">Amount</th>
+                <th scope="col" className="px-4 py-3">Status</th>
               </tr>
 
             </thead>
@@ -328,7 +328,7 @@ function PaymentApprovalList() {
 
       </div>
 
-    </main>
+    </div>
   );
 }
 

@@ -115,6 +115,37 @@ export async function POST(req: Request) {
 
     const userId = created.user.id;
 
+    // Create the profile row. Without it every org-attach UPDATE hits
+    // 0 rows and the user loops on OrganizationOnboarding forever.
+    // (DB trigger handle_new_user also does this; upsert is belt-and-braces
+    // for projects where the trigger has not been installed yet.)
+    const { error: profileErr } = await supabase.from("profiles").upsert(
+      {
+        id: userId,
+        email: String(email).toLowerCase(),
+        role: "vendor",
+        first_name: capString(first_name, 100),
+        last_name: capString(last_name, 100),
+        phone: capString(phone, 40),
+        address_line1: capString(address_line1, 200),
+        address_line2: capString(address_line2, 200),
+        city: capString(city, 100),
+        state: capString(state, 50),
+        postal_code: capString(postal_code, 20),
+        country: capString(country, 100),
+        country_code: capString(country_code, 10),
+      },
+      { onConflict: "id", ignoreDuplicates: true }
+    );
+    if (profileErr) {
+      console.error("PROFILE CREATE ERROR:", profileErr);
+      await supabase.auth.admin.deleteUser(userId).catch(() => {});
+      return NextResponse.json(
+        { error: "Unable to complete signup. Please try again." },
+        { status: 500 }
+      );
+    }
+
     /* ===============================
        AUDIT LOG
     ================================= */

@@ -1,0 +1,371 @@
+"use client";
+
+// Employees: admin create, role, 1099/W2 toggle, timesheets, pay runs.
+// Pay rates live in employee_pay — RLS owner/admin ONLY. Managers see the
+// roster without rates; employees see only their own record/timesheets.
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
+  PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
+} from "@/app/components/backoffice/shared";
+
+type Employee = {
+  id: string; full_name: string; email: string | null; phone: string | null;
+  job_title: string | null; role: string; employment_type: string; status: string;
+  start_date: string | null; profile_id: string | null;
+};
+type Pay = { employee_id: string; pay_rate: number | null; pay_type: string };
+type Timesheet = {
+  id: string; employee_id: string | null; profile_id?: string | null;
+  work_date: string; hours: number;
+  description: string | null; status: string;
+};
+type Payment = {
+  id: string; employee_id: string; period_start: string | null; period_end: string | null;
+  hours: number | null; gross_amount: number | null; status: string; method: string | null;
+};
+
+export default function EmployeesPage() {
+  const { profile, loading } = useProfile();
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [pay, setPay] = useState<Record<string, Pay>>({});
+  const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ full_name: "", email: "", phone: "", job_title: "", role: "employee", employment_type: "1099", start_date: "", pay_rate: "", pay_type: "hourly" });
+  const [tsForm, setTsForm] = useState({ employee_id: "", work_date: new Date().toISOString().slice(0, 10), hours: "", description: "", status: "submitted" });
+  const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
+
+  const load = useCallback(async () => {
+    const [e, t, p] = await Promise.all([
+      supabase.from("employees").select("*").order("full_name"),
+      supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
+      supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
+    ]);
+    if (e.error) setError(e.error.message); else { setEmployees(e.data ?? []); setError(""); }
+    if (!t.error) setTimesheets(t.data ?? []);
+    if (!p.error) setPayments(p.data ?? []);
+    if (profile?.isAdmin) {
+      const { data } = await supabase.from("employee_pay").select("*");
+      const map: Record<string, Pay> = {};
+      (data ?? []).forEach((r: Pay) => { map[r.employee_id] = r; });
+      setPay(map);
+    }
+  }, [profile?.isAdmin]);
+
+  useEffect(() => { if (profile) load(); }, [profile, load]);
+
+  const nameOf = (id: string | null) => employees.find((e) => e.id === id)?.full_name ?? "—";
+
+  async function addEmployee(ev: React.FormEvent) {
+    ev.preventDefault();
+    if (!profile?.org_id) { setError("Your account has no organization yet."); return; }
+    const { data, error: err } = await supabase.from("employees").insert({
+      org_id: profile.org_id, full_name: form.full_name.trim(), email: form.email || null,
+      phone: form.phone || null, job_title: form.job_title || null, role: form.role,
+      employment_type: form.employment_type, start_date: form.start_date || null,
+      created_by: profile.id,
+    }).select("id").single();
+    if (err) { setError(err.message); return; }
+    if (form.pay_rate) {
+      const { error: payErr } = await supabase.from("employee_pay").insert({
+        employee_id: data.id, org_id: profile.org_id,
+        pay_rate: Number(form.pay_rate), pay_type: form.pay_type, updated_by: profile.id,
+      });
+      if (payErr) setError(`Employee saved, pay rate failed: ${payErr.message}`);
+    }
+    setForm({ full_name: "", email: "", phone: "", job_title: "", role: "employee", employment_type: "1099", start_date: "", pay_rate: "", pay_type: "hourly" });
+    load();
+  }
+
+  async function toggleType(e: Employee) {
+    const next = e.employment_type === "1099" ? "W2" : "1099";
+    const { error: err } = await supabase.from("employees").update({ employment_type: next }).eq("id", e.id);
+    if (err) setError(err.message); else load();
+  }
+
+  async function setPayRate(e: Employee) {
+    const current = pay[e.id]?.pay_rate ?? "";
+    const value = window.prompt(`Pay rate for ${e.full_name} (admin-only, $/hour unless changed in DB pay_type)`, String(current));
+    if (value === null || !profile) return;
+    const { error: err } = await supabase.from("employee_pay").upsert({
+      employee_id: e.id, org_id: profile.org_id,
+      pay_rate: value ? Number(value) : null, pay_type: pay[e.id]?.pay_type ?? "hourly",
+      updated_by: profile.id,
+    });
+    if (err) setError(err.message); else load();
+  }
+
+  async function addTimesheet(ev: React.FormEvent) {
+    ev.preventDefault();
+    if (!profile?.org_id) return;
+    const emp = employees.find((e) => e.id === tsForm.employee_id);
+    const { error: err } = await supabase.from("timesheets").insert({
+      org_id: profile.org_id, employee_id: tsForm.employee_id || null,
+      profile_id: emp?.profile_id ?? profile.id,
+      work_date: tsForm.work_date, hours: Number(tsForm.hours),
+      description: tsForm.description || null, status: tsForm.status,
+      submitted_at: tsForm.status === "submitted" ? new Date().toISOString() : null,
+    });
+    if (err) { setError(err.message); return; }
+    setTsForm({ ...tsForm, hours: "", description: "" });
+    load();
+  }
+
+  async function reviewTimesheet(t: Timesheet, status: string) {
+    if (!profile) return;
+    // No self-approval: another admin/manager must review your own hours.
+    const emp = employees.find((e) => e.id === t.employee_id);
+    if (emp?.profile_id === profile.id || t.profile_id === profile.id) {
+      setError("You cannot approve or reject your own timesheet — another admin must.");
+      return;
+    }
+    const { error: err } = await supabase.from("timesheets").update({
+      status, approved_by: profile.id, approved_at: new Date().toISOString(),
+    }).eq("id", t.id);
+    if (err) setError(err.message); else load();
+  }
+
+  async function addPayment(ev: React.FormEvent) {
+    ev.preventDefault();
+    if (!profile?.org_id) return;
+    const { error: err } = await supabase.from("employee_payments").insert({
+      org_id: profile.org_id, employee_id: payForm.employee_id,
+      period_start: payForm.period_start || null, period_end: payForm.period_end || null,
+      hours: payForm.hours ? Number(payForm.hours) : null,
+      gross_amount: payForm.gross_amount ? Number(payForm.gross_amount) : null,
+      method: payForm.method || null, status: "pending", created_by: profile.id,
+    });
+    if (err) { setError(err.message); return; }
+    setPayForm({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
+    load();
+  }
+
+  async function markPaid(p: Payment) {
+    await supabase.from("employee_payments")
+      .update({ status: "paid", paid_at: new Date().toISOString() }).eq("id", p.id);
+    load();
+  }
+
+  if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
+  const active = employees.filter((e) => e.status === "active");
+  // Approval queue excludes your own entries (no self-approval).
+  const isOwnTs = (t: Timesheet) =>
+    t.profile_id === profile?.id ||
+    employees.find((e) => e.id === t.employee_id)?.profile_id === profile?.id;
+  const pendingTs = timesheets.filter((t) => t.status === "submitted" && !isOwnTs(t));
+
+  return (
+    <div className="mx-auto max-w-7xl p-6">
+      <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Pay rates are visible to owner/admin only." />
+      <p className="mb-6 flex flex-wrap gap-2">
+        <Link href="/my-work" className={btnGhost}>My Work (my timesheet)</Link>
+        <Link href="/expenses" className={btnGhost}>Expenses</Link>
+      </p>
+      <ErrorNote error={error} />
+
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="Active employees" value={active.length} accent />
+        <Stat label="1099" value={active.filter((e) => e.employment_type === "1099").length} />
+        <Stat label="W2" value={active.filter((e) => e.employment_type === "W2").length} />
+        <Stat label="Timesheets to approve" value={pendingTs.length} />
+      </div>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[1fr_360px]">
+        <div className="space-y-6">
+          <div tabIndex={0} role="region" aria-label="Scrollable table" className={`${card} overflow-x-auto p-0`}>
+            {employees.length === 0 ? <Empty text="No employees yet. Admin adds the first one on the right." /> : (
+              <table className="w-full text-left text-sm"><caption className="sr-only">Employee roster</caption>
+                <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Role</th>
+                  <th scope="col" className="px-4 py-3">Type</th>
+                  {profile?.isAdmin && <th scope="col" className="px-4 py-3">Pay rate (admin only)</th>}
+                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                </tr></thead>
+                <tbody>
+                  {employees.map((e) => (
+                    <tr key={e.id} className="border-b">
+                      <td className="px-4 py-3"><span className="font-semibold text-[#0a1f44]">{e.full_name}</span>
+                        <span className="block text-xs text-slate-500">{[e.job_title, e.email, e.phone].filter(Boolean).join(" · ")}</span></td>
+                      <td className="px-4 py-3 capitalize">{e.role}</td>
+                      <td className="px-4 py-3"><Badge text={e.employment_type} /></td>
+                      {profile?.isAdmin && (
+                        <td className="px-4 py-3">
+                          {pay[e.id]?.pay_rate != null ? `${money(pay[e.id].pay_rate)} / ${pay[e.id].pay_type}` : "—"}
+                        </td>
+                      )}
+                      <td className="px-4 py-3"><Badge text={e.status} /></td>
+                      <td className="px-4 py-3 text-right">
+                        {profile?.isAdmin && (
+                          <span className="flex justify-end gap-2">
+                            <button className={btnGhost} aria-label={`Switch ${e.full_name} to ${e.employment_type === "1099" ? "W2" : "1099"}`} onClick={() => toggleType(e)}>
+                              Switch to {e.employment_type === "1099" ? "W2" : "1099"}
+                            </button>
+                            <button className={btnGhost} aria-label={`Set pay rate for ${e.full_name}`} onClick={() => setPayRate(e)}>Pay rate</button>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div tabIndex={0} role="region" aria-label="Scrollable table" className={`${card} overflow-x-auto p-0`}>
+            <h2 id="timesheets" className="scroll-mt-6 px-5 pt-5 font-bold text-[#0a1f44]">Timesheets</h2>
+            {timesheets.length === 0 ? <Empty text="No timesheet entries yet." /> : (
+              <table className="mt-3 w-full text-left text-sm"><caption className="sr-only">Timesheets</caption>
+                <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <th scope="col" className="px-4 py-3">Date</th><th scope="col" className="px-4 py-3">Employee</th>
+                  <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Work</th>
+                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                </tr></thead>
+                <tbody>
+                  {timesheets.map((t) => (
+                    <tr key={t.id} className="border-b">
+                      <td className="px-4 py-3">{fmtDate(t.work_date)}</td>
+                      <td className="px-4 py-3">{nameOf(t.employee_id)}</td>
+                      <td className="px-4 py-3">{t.hours}</td>
+                      <td className="px-4 py-3 text-slate-500">{t.description ?? "—"}</td>
+                      <td className="px-4 py-3"><Badge text={t.status} /></td>
+                      <td className="px-4 py-3 text-right">
+                        {profile?.isManager && t.status === "submitted" && (
+                          isOwnTs(t) ? (
+                            <span className="text-xs text-slate-500">Yours — another admin must approve</span>
+                          ) : (
+                            <span className="flex justify-end gap-2">
+                              <button className={btnGhost} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
+                              <button className={btnGhost} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
+                            </span>
+                          )
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          {profile?.isAdmin && (
+            <div tabIndex={0} role="region" aria-label="Scrollable table" className={`${card} overflow-x-auto p-0`}>
+              <h2 id="pay-runs" className="scroll-mt-6 px-5 pt-5 font-bold text-[#0a1f44]">Pay runs</h2>
+              {payments.length === 0 ? <Empty text="No pay runs yet. Gross only — W2 withholding stays with external payroll." /> : (
+                <table className="mt-3 w-full text-left text-sm"><caption className="sr-only">Pay runs</caption>
+                  <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Period</th>
+                    <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Gross</th>
+                    <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                  </tr></thead>
+                  <tbody>
+                    {payments.map((p) => (
+                      <tr key={p.id} className="border-b">
+                        <td className="px-4 py-3">{nameOf(p.employee_id)}</td>
+                        <td className="px-4 py-3">{fmtDate(p.period_start)} – {fmtDate(p.period_end)}</td>
+                        <td className="px-4 py-3">{p.hours ?? "—"}</td>
+                        <td className="px-4 py-3">{money(p.gross_amount)}</td>
+                        <td className="px-4 py-3"><Badge text={p.status} /></td>
+                        <td className="px-4 py-3 text-right">
+                          {p.status === "pending" && <button className={btnGhost} aria-label={`Mark pay run paid for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`} onClick={() => markPaid(p)}>Mark paid</button>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-6">
+          {profile?.isAdmin ? (
+            <form className={card} onSubmit={addEmployee}>
+              <h2 className="font-bold text-[#0a1f44]">Add employee</h2>
+              <label htmlFor="full-name" className={label}>Full name *</label>
+              <input id="full-name" required className={input} value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
+              <label htmlFor="email" className={label}>Email</label>
+              <input id="email" type="email" className={input} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+              <label htmlFor="phone" className={label}>Phone</label>
+              <input id="phone" className={input} value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+              <label htmlFor="job-title" className={label}>Job title</label>
+              <input id="job-title" className={input} value={form.job_title} onChange={(e) => setForm({ ...form, job_title: e.target.value })} />
+              <div className="grid grid-cols-2 gap-3">
+                <div><label htmlFor="role" className={label}>Role</label>
+                  <select id="role" className={input} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                    <option value="employee">Employee</option><option value="lead">Lead</option>
+                    <option value="manager">Manager</option><option value="admin">Admin</option>
+                  </select></div>
+                <div><label htmlFor="employment-type" className={label}>Employment type</label>
+                  <select id="employment-type" className={input} value={form.employment_type} onChange={(e) => setForm({ ...form, employment_type: e.target.value })}>
+                    <option value="1099">1099</option><option value="W2">W2</option>
+                  </select></div>
+              </div>
+              <label htmlFor="start-date" className={label}>Start date</label>
+              <input id="start-date" type="date" className={input} value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
+              <div className="grid grid-cols-2 gap-3">
+                <div><label htmlFor="pay-rate-admin-only" className={label}>Pay rate ($, admin only)</label>
+                  <input id="pay-rate-admin-only" type="number" min="0" step="0.01" className={input} value={form.pay_rate} onChange={(e) => setForm({ ...form, pay_rate: e.target.value })} /></div>
+                <div><label htmlFor="pay-type" className={label}>Pay type</label>
+                  <select id="pay-type" className={input} value={form.pay_type} onChange={(e) => setForm({ ...form, pay_type: e.target.value })}>
+                    <option value="hourly">Hourly</option><option value="salary">Salary</option><option value="per_job">Per job</option>
+                  </select></div>
+              </div>
+              <button className={`${btnGreen} mt-5 w-full`} type="submit">Add employee</button>
+            </form>
+          ) : (
+            <div className={card}><p className="text-sm text-slate-500">Only owner/admin can add employees or see pay rates.</p></div>
+          )}
+
+          <form className={card} onSubmit={addTimesheet}>
+            <h2 className="font-bold text-[#0a1f44]">Add timesheet entry</h2>
+            <label htmlFor="employee" className={label}>Employee *</label>
+            <select id="employee" required className={input} value={tsForm.employee_id} onChange={(e) => setTsForm({ ...tsForm, employee_id: e.target.value })}>
+              <option value="">Choose employee</option>
+              {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+            </select>
+            <div className="grid grid-cols-2 gap-3">
+              <div><label htmlFor="work-date" className={label}>Work date</label>
+                <input id="work-date" type="date" required className={input} value={tsForm.work_date} onChange={(e) => setTsForm({ ...tsForm, work_date: e.target.value })} /></div>
+              <div><label htmlFor="hours" className={label}>Hours *</label>
+                <input id="hours" type="number" min="0" max="24" step="0.25" required className={input} value={tsForm.hours} onChange={(e) => setTsForm({ ...tsForm, hours: e.target.value })} /></div>
+            </div>
+            <label htmlFor="work-description" className={label}>Work description</label>
+            <input id="work-description" className={input} value={tsForm.description} onChange={(e) => setTsForm({ ...tsForm, description: e.target.value })} />
+            <label htmlFor="status" className={label}>Status</label>
+            <select id="status" className={input} value={tsForm.status} onChange={(e) => setTsForm({ ...tsForm, status: e.target.value })}>
+              <option value="draft">Draft</option><option value="submitted">Submitted for approval</option>
+            </select>
+            <button className={`${btnPrimary} mt-5 w-full`} type="submit">Save entry</button>
+          </form>
+
+          {profile?.isAdmin && (
+            <form className={card} onSubmit={addPayment}>
+              <h2 className="font-bold text-[#0a1f44]">New pay run</h2>
+              <label htmlFor="employee-2" className={label}>Employee *</label>
+              <select id="employee-2" required className={input} value={payForm.employee_id} onChange={(e) => setPayForm({ ...payForm, employee_id: e.target.value })}>
+                <option value="">Choose employee</option>
+                {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.employment_type})</option>)}
+              </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div><label htmlFor="period-start" className={label}>Period start</label>
+                  <input id="period-start" type="date" className={input} value={payForm.period_start} onChange={(e) => setPayForm({ ...payForm, period_start: e.target.value })} /></div>
+                <div><label htmlFor="period-end" className={label}>Period end</label>
+                  <input id="period-end" type="date" className={input} value={payForm.period_end} onChange={(e) => setPayForm({ ...payForm, period_end: e.target.value })} /></div>
+                <div><label htmlFor="hours-2" className={label}>Hours</label>
+                  <input id="hours-2" type="number" min="0" step="0.25" className={input} value={payForm.hours} onChange={(e) => setPayForm({ ...payForm, hours: e.target.value })} /></div>
+                <div><label htmlFor="gross" className={label}>Gross ($)</label>
+                  <input id="gross" type="number" min="0" step="0.01" className={input} value={payForm.gross_amount} onChange={(e) => setPayForm({ ...payForm, gross_amount: e.target.value })} /></div>
+              </div>
+              <label htmlFor="method" className={label}>Method</label>
+              <input id="method" className={input} placeholder="Direct deposit, check, Zelle…" value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value })} />
+              <button className={`${btnPrimary} mt-5 w-full`} type="submit">Create pay run</button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,96 +1,89 @@
 "use client";
 
-import type { FormEvent } from "react";
-import { EMAIL } from "./content";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-const labelClass =
-  "mb-1.5 mt-4 block font-bold text-[#123A8F] dark:text-white";
+const labelClass = "mb-1.5 mt-5 block text-sm font-semibold text-[#0A1F44]";
 const inputClass =
-  "w-full rounded-[10px] border border-[#b9c9d6] bg-white px-3 py-3 text-[#17212b] outline-none transition-shadow focus:border-[#2E7D32] focus:ring-4 focus:ring-[#C8E6C9] dark:border-white/15 dark:bg-neutral-900 dark:text-gray-100 dark:focus:ring-[#2E7D32]/40";
+  "w-full rounded-[2px] border border-[#7c8aa0] bg-white px-3 py-3 text-[#17233b] focus:border-[#15803d] focus:ring-2 focus:ring-[#15803d]/40";
 
 /**
- * Mailto-based inquiry form: submitting opens the visitor's email app
- * with the message pre-filled. Nothing is stored on this website.
+ * Contact form: saves to the dashboard Inbox (and CRM as a lead) via
+ * /api/contact, emails Contact@ivibezsolutions.com, and sends the visitor
+ * a confirmation. No mailto / "Open email to send".
  */
 export default function ContactForm() {
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [error, setError] = useState("");
+  const sentHeadingRef = useRef<HTMLHeadingElement>(null);
+  // IV-13: move focus to the confirmation so it is announced/found.
+  useEffect(() => { if (state === "sent") sentHeadingRef.current?.focus(); }, [state]);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const get = (name: string) => String(data.get(name) ?? "");
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const get = (name: string) => String(data.get(name) ?? "").trim();
+    setState("sending");
+    setError("");
+    try {
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: get("name"),
+          company: get("organization"),
+          email: get("email"),
+          phone: get("phone"),
+          service: get("service"),
+          message: get("message"),
+          website: get("website"),
+          source_page: window.location.pathname,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not send. Please try again.");
+      setState("sent");
+      form.reset();
+    } catch (err) {
+      setState("error");
+      setError(err instanceof Error ? err.message : "Could not send. Please try again.");
+    }
+  }
 
-    const subject = encodeURIComponent(
-      `iVIbeZ inquiry: ${get("service") || "General"}`,
+  if (state === "sent") {
+    return (
+      <div role="status" className="border border-[#d9dfe9] border-t-2 border-t-[#15803d] bg-white p-8">
+        <h2 ref={sentHeadingRef} tabIndex={-1} className="text-[1.4rem] font-bold text-[#0A1F44]">Message sent</h2>
+        <p className="mt-2 text-sm leading-relaxed text-[#5b6a84]">
+          Thank you — your message was received and a confirmation was sent to
+          your email. We will reply shortly. For anything urgent, call 302-468-7119.
+        </p>
+        <p className="mt-5">
+          <button type="button" className="btn btn-primary" onClick={() => setState("idle")}>
+            Send another message
+          </button>
+        </p>
+      </div>
     );
-    const body = encodeURIComponent(
-      [
-        `Name: ${get("name")}`,
-        `Organization: ${get("organization")}`,
-        `Email: ${get("email")}`,
-        `Phone: ${get("phone")}`,
-        `Service needed: ${get("service")}`,
-        "",
-        get("message"),
-      ].join("\n"),
-    );
-
-    window.location.href = `mailto:${EMAIL}?subject=${subject}&body=${body}`;
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="rounded-[14px] border border-[#dbe5ec] bg-white p-7 dark:border-white/10 dark:bg-white/5"
-    >
-      <h2 className="text-[1.4rem] font-bold text-[#123A8F] dark:text-white">
-        Send an inquiry
-      </h2>
-      <p className="mt-1 text-sm text-[#5b6b7a] dark:text-gray-400">
-        This form opens your email app with the message pre-filled to {EMAIL}{" "}
-        — just press send there. Nothing is stored on this website.
+    <form onSubmit={handleSubmit} className="border border-[#d9dfe9] border-t-2 border-t-[#0A1F44] bg-white p-8">
+      <h2 className="text-[1.4rem] font-bold text-[#0A1F44]">Send an inquiry</h2>
+      <p className="mt-1 text-sm leading-relaxed text-[#5b6a84]">
+        Send us a message and we will reply by email. You will receive a confirmation right away.
+        Fields marked <span aria-hidden="true">*</span> are required.
       </p>
-
-      <label htmlFor="name" className={labelClass}>
-        Your name *
-      </label>
-      <input id="name" name="name" required autoComplete="name" className={inputClass} />
-
-      <label htmlFor="organization" className={labelClass}>
-        Organization
-      </label>
-      <input
-        id="organization"
-        name="organization"
-        autoComplete="organization"
-        className={inputClass}
-      />
-
-      <label htmlFor="email" className={labelClass}>
-        Your email *
-      </label>
-      <input
-        id="email"
-        name="email"
-        type="email"
-        required
-        autoComplete="email"
-        className={inputClass}
-      />
-
-      <label htmlFor="phone" className={labelClass}>
-        Phone
-      </label>
-      <input
-        id="phone"
-        name="phone"
-        type="tel"
-        autoComplete="tel"
-        className={inputClass}
-      />
-
-      <label htmlFor="service" className={labelClass}>
-        Service needed
-      </label>
-      <select id="service" name="service" className={inputClass}>
+      <label htmlFor="contact-name" className={labelClass}>Your name <span aria-hidden="true">*</span><span className="sr-only">(required)</span></label>
+      <input id="contact-name" name="name" required autoComplete="name" className={inputClass} />
+      <label htmlFor="contact-organization" className={labelClass}>Organization</label>
+      <input id="contact-organization" name="organization" autoComplete="organization" className={inputClass} />
+      <label htmlFor="contact-email" className={labelClass}>Your email <span aria-hidden="true">*</span><span className="sr-only">(required)</span></label>
+      <input id="contact-email" name="email" type="email" required autoComplete="email" className={inputClass} />
+      <label htmlFor="contact-phone" className={labelClass}>Phone</label>
+      <input id="contact-phone" name="phone" type="tel" autoComplete="tel" className={inputClass} />
+      <label htmlFor="contact-service" className={labelClass}>Service needed</label>
+      <select id="contact-service" name="service" className={inputClass}>
         <option>Janitorial Services</option>
         <option>Facility Support Services</option>
         <option>Paper &amp; Janitorial Supplies</option>
@@ -100,25 +93,17 @@ export default function ContactForm() {
         <option>Government Contracting</option>
         <option>Other</option>
       </select>
-
-      <label htmlFor="message" className={labelClass}>
-        Message *
-      </label>
-      <textarea
-        id="message"
-        name="message"
-        rows={6}
-        required
-        placeholder="Site location, scope, frequency, and timeline..."
-        className={inputClass}
-      />
-
+      <label htmlFor="contact-message" className={labelClass}>Message <span aria-hidden="true">*</span><span className="sr-only">(required)</span></label>
+      <textarea id="contact-message" name="message" rows={6} required
+        placeholder="Site location, scope, frequency, and timeline..." className={inputClass} />
+      {/* Honeypot: display:none keeps it out of tab order and the a11y tree */}
+      <input name="website" tabIndex={-1} autoComplete="off" className="hidden" />
+      {state === "error" && (
+        <p role="alert" className="mt-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>
+      )}
       <p className="mt-5">
-        <button
-          type="submit"
-          className="inline-block rounded-[10px] bg-[#2E7D32] px-5 py-3 font-bold text-white transition-colors hover:bg-[#43A047]"
-        >
-          Open Email to Send
+        <button type="submit" className="btn btn-primary" disabled={state === "sending"}>
+          {state === "sending" ? "Sending…" : "Send Message"}
         </button>
       </p>
     </form>

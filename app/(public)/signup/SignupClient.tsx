@@ -7,6 +7,8 @@ import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import { createClient } from "@/lib/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
+import Link from "next/link";
+import Image from "next/image";
 
 const US_STATES = [
 "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS",
@@ -44,6 +46,7 @@ type InputProps = {
   inputRef?: React.RefObject<HTMLInputElement | null>;
   autocomplete?: string;
   full?: boolean;
+  required?: boolean;
 };
 
 type PasswordInputProps = {
@@ -161,6 +164,9 @@ e.phone="Valid phone required";
 
 setErrors(e);
 
+const firstInvalid = Object.keys(e)[0];
+if (firstInvalid) document.getElementById(firstInvalid)?.focus();
+
 return Object.keys(e).length === 0;
 
 };
@@ -187,6 +193,7 @@ const data = await res.json().catch(()=>({}));
 
 if(!res.ok){
 setErrors({email:data?.error || "Signup failed"});
+document.getElementById("email")?.focus();
 return;
 }
 
@@ -219,13 +226,25 @@ setLoading(false);
 
 return (
 
-<div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+<div className="min-h-screen bg-gray-50 flex items-center justify-center p-6 text-gray-900">
+<a href="#main-content" className="skip-link">Skip to main content</a>
+<main id="main-content" tabIndex={-1} className="w-full max-w-4xl">
+<div className="w-full bg-white shadow-xl rounded-2xl p-6 sm:p-10">
 
-<div className="w-full max-w-4xl bg-white shadow-xl rounded-2xl p-10">
+<div className="flex justify-center mb-4">
+<Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex items-center gap-3">
+<Image src="/logo.png" alt="" width={56} height={56} className="h-14 w-14 object-contain" priority />
+<span className="flex items-baseline">
+<span className="text-4xl font-black text-green-700 tracking-tight">iVibeZ</span>
+<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight">Solutions</span>
+</span>
+</Link>
+</div>
 
-<h1 className="text-3xl font-bold text-center mb-8">
+<h1 className="text-3xl font-bold text-center mb-2">
 Create Your Account
 </h1>
+<p className="text-center text-sm text-gray-600 mb-8">Fields marked <span aria-hidden="true">*</span> are required.</p>
 
 <form
 onSubmit={(e)=>{
@@ -238,6 +257,7 @@ className="grid md:grid-cols-2 gap-6"
 <Input
 label="First Name"
 name="first_name"
+required
 value={formData.first_name}
 onChange={(v)=>setFormData({...formData,first_name:v})}
 error={errors.first_name}
@@ -247,6 +267,7 @@ autocomplete="given-name"
 <Input
 label="Last Name"
 name="last_name"
+required
 value={formData.last_name}
 onChange={(v)=>setFormData({...formData,last_name:v})}
 error={errors.last_name}
@@ -256,6 +277,8 @@ autocomplete="family-name"
 <Input
 label="Phone"
 name="phone"
+type="tel"
+required
 value={formData.phone}
 onChange={(v)=>setFormData({...formData,phone:v})}
 error={errors.phone}
@@ -265,6 +288,7 @@ autocomplete="tel"
 <Input
 label="Email"
 name="email"
+required
 type="email"
 value={formData.email}
 onChange={(v)=>setFormData({...formData,email:v})}
@@ -295,6 +319,7 @@ error={errors.confirm_password}
 <Input
 label="Address Line 1"
 name="address_line1"
+required
 value={formData.address_line1}
 onChange={(v)=>setFormData({...formData,address_line1:v})}
 error={errors.address_line1}
@@ -315,6 +340,7 @@ full
 <Input
 label="City"
 name="city"
+required
 value={formData.city}
 onChange={(v)=>setFormData({...formData,city:v})}
 error={errors.city}
@@ -324,11 +350,16 @@ autocomplete="address-level2"
 <div>
 
 <label htmlFor="state" className="block text-sm font-medium mb-1">
-State
+State <span aria-hidden="true">*</span><span className="sr-only">(required)</span>
 </label>
 
 <select
 id="state"
+name="state"
+required
+autoComplete="address-level1"
+aria-invalid={errors.state ? true : undefined}
+aria-describedby={errors.state ? "state-error" : undefined}
 value={formData.state}
 onChange={(e)=>setFormData({...formData,state:e.target.value})}
 className="input-large"
@@ -345,7 +376,7 @@ className="input-large"
 </select>
 
 {errors.state && (
-<p className="text-red-600 text-sm" role="alert">
+<p id="state-error" className="text-red-700 text-sm" role="alert">
 {errors.state}
 </p>
 )}
@@ -355,6 +386,7 @@ className="input-large"
 <Input
 label="ZIP Code"
 name="postal_code"
+required
 value={formData.postal_code}
 onChange={(v)=>setFormData({...formData,postal_code:v})}
 error={errors.postal_code}
@@ -365,7 +397,7 @@ autocomplete="postal-code"
 type="submit"
 disabled={loading}
 aria-busy={loading}
-className="md:col-span-2 w-full py-4 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-xl"
+className="md:col-span-2 w-full py-4 bg-green-700 hover:bg-green-800 text-white font-semibold rounded-xl"
 >
 
 {loading ? "Creating Account…" : "Create Account"}
@@ -374,8 +406,20 @@ className="md:col-span-2 w-full py-4 bg-green-600 hover:bg-green-700 text-white 
 
 </form>
 
-</div>
+<p className="text-center text-sm text-gray-600 mt-6">
+Already have an account?{" "}
+<Link href="/login" className="text-blue-600 font-semibold hover:underline">
+Log in
+</Link>
+</p>
 
+<p className="text-center text-sm text-gray-600 mt-3">
+Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
+or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+</p>
+
+</div>
+</main>
 </div>
 
 );
@@ -392,13 +436,14 @@ function Input({
   inputRef,
   autocomplete,
   full,
+  required,
 }: InputProps) {
 
   return (
     <div className={full ? "md:col-span-2" : ""}>
 
       <label htmlFor={name} className="block text-sm font-medium mb-1">
-        {label}
+        {label} {required && <><span aria-hidden="true">*</span><span className="sr-only">(required)</span></>}
       </label>
 
       <input
@@ -406,14 +451,17 @@ function Input({
         name={name}
         ref={inputRef}
         type={type}
+        required={required}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         autoComplete={autocomplete}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${name}-error` : undefined}
         className="input-large"
       />
 
       {error && (
-        <p className="text-red-600 text-sm" role="alert">
+        <p id={`${name}-error`} className="text-red-700 text-sm" role="alert">
           {error}
         </p>
       )}
@@ -436,30 +484,37 @@ function PasswordInput({
     <div className="relative">
 
       <label htmlFor={name} className="block text-sm font-medium mb-1">
-        {label}
+        {label} <span aria-hidden="true">*</span><span className="sr-only">(required)</span>
       </label>
 
       <input
         id={name}
         name={name}
         type={visible ? "text" : "password"}
+        required
         value={value}
         onChange={(e) => onChange(e.target.value)}
         autoComplete="new-password"
-        className="input-large pr-12"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${name}-error` : name === "password" ? "password-hint" : undefined}
+        className="input-large pr-14"
       />
 
       <button
         type="button"
         onClick={toggle}
         aria-label={visible ? "Hide password" : "Show password"}
-        className="absolute right-3 top-9 text-gray-500"
+        aria-pressed={visible}
+        className="absolute right-1 top-6 flex h-11 w-11 items-center justify-center text-gray-600"
       >
-        {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+        {visible ? <EyeOff size={20} aria-hidden /> : <Eye size={20} aria-hidden />}
       </button>
 
+      {name === "password" && !error && (
+        <p id="password-hint" className="text-sm text-gray-600">Use at least 8 characters.</p>
+      )}
       {error && (
-        <p className="text-red-600 text-sm" role="alert">
+        <p id={`${name}-error`} className="text-red-700 text-sm" role="alert">
           {error}
         </p>
       )}

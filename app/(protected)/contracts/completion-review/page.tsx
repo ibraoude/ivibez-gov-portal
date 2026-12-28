@@ -77,7 +77,7 @@ function ReviewListPage() {
   }
 
   return (
-    <main className="p-6 space-y-6">
+    <div className="p-6 space-y-6">
 
       <h1 className="text-2xl font-semibold">
         Completion Reviews
@@ -104,16 +104,16 @@ function ReviewListPage() {
         )}
 
         {!loading && submissions.length > 0 && (
-          <table className="w-full text-sm">
+          <table className="w-full text-sm"><caption className="sr-only">Completion Review table</caption>
 
             <thead className="bg-gray-50 text-left">
 
               <tr>
-                <th className="px-4 py-3">Contract</th>
-                <th className="px-4 py-3">Vendor</th>
-                <th className="px-4 py-3">Submitted</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th scope="col" className="px-4 py-3">Contract</th>
+                <th scope="col" className="px-4 py-3">Vendor</th>
+                <th scope="col" className="px-4 py-3">Submitted</th>
+                <th scope="col" className="px-4 py-3">Status</th>
+                <th scope="col" className="px-4 py-3 text-right">Action</th>
               </tr>
 
             </thead>
@@ -196,7 +196,7 @@ function ReviewListPage() {
 
       </div>
 
-    </main>
+    </div>
   );
 }
 

@@ -90,7 +90,7 @@ function VendorContractsPage() {
   }
 
   return (
-    <main className="p-6 space-y-6">
+    <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold">My Contracts</h1>
@@ -101,7 +101,7 @@ function VendorContractsPage() {
 
         <button
           onClick={loadContracts}
-          className="rounded-lg border px-4 py-2 text-sm hover:bg-gray-50"
+          className="rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
         >
           Refresh
         </button>
@@ -119,16 +119,16 @@ function VendorContractsPage() {
         ) : contracts.length === 0 ? (
           <div className="p-6 text-sm text-gray-500">No assigned contracts found.</div>
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full text-sm"><caption className="sr-only">Contracts table</caption>
             <thead className="bg-gray-50 text-left">
               <tr>
-                <th className="px-4 py-3">Contract</th>
-                <th className="px-4 py-3">Amount</th>
-                <th className="px-4 py-3">Created</th>
-                <th className="px-4 py-3">Contract Status</th>
-                <th className="px-4 py-3">Completion</th>
-                <th className="px-4 py-3">Payment</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th scope="col" className="px-4 py-3">Contract</th>
+                <th scope="col" className="px-4 py-3">Amount</th>
+                <th scope="col" className="px-4 py-3">Created</th>
+                <th scope="col" className="px-4 py-3">Contract Status</th>
+                <th scope="col" className="px-4 py-3">Completion</th>
+                <th scope="col" className="px-4 py-3">Payment</th>
+                <th scope="col" className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -178,7 +178,7 @@ function VendorContractsPage() {
                     {c.completion_status === "needs_revision" && (
                       <Link
                         href={`/vendor/contracts/${c.id}/complete`}
-                        className="rounded-lg bg-orange-600 px-3 py-2 text-xs text-white hover:bg-orange-700"
+                        className="rounded-lg bg-orange-700 px-3 py-2 text-xs text-white hover:bg-orange-800"
                       >
                         Edit & Resubmit
                       </Link>
@@ -191,7 +191,7 @@ function VendorContractsPage() {
                     )}
 
                     {c.completion_status === "approved" && (
-                      <span className="text-xs text-green-600">
+                      <span className="text-xs text-green-700">
                         Approved
                       </span>
                     )}
@@ -202,6 +202,6 @@ function VendorContractsPage() {
           </table>
         )}
       </section>
-    </main>
+    </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   Tooltip,
   ResponsiveContainer
 } from "recharts";
+import ChartDataTable from "./ChartDataTable";
 
 const COLORS = ["#2563eb","#22c55e","#f59e0b","#ef4444"];
 
@@ -20,6 +21,7 @@ export default function ContractStatusChart({ data }:{ data:any[] }) {
         Contract Status
       </h2>
 
+      <div aria-hidden="true">
       <ResponsiveContainer width="100%" height={300}>
 
         <PieChart>
@@ -45,6 +47,9 @@ export default function ContractStatusChart({ data }:{ data:any[] }) {
         </PieChart>
 
       </ResponsiveContainer>
+      </div>
+      <ChartDataTable caption="Contract status data" columns={["Status", "Contracts"]}
+        rows={data.map((d: any) => [String(d.name ?? ""), String(d.value ?? 0)])} />
 
     </div>
 

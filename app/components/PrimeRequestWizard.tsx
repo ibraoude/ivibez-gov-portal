@@ -264,7 +264,7 @@ export default function PrimeRequestWizard({
                 className={`rounded-lg px-6 py-3 font-medium ${
                   govType
                     ? 'bg-blue-600 text-white hover:bg-blue-700'
-                    : 'cursor-not-allowed bg-gray-200 text-gray-400'
+                    : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
                 Continue
@@ -281,7 +281,7 @@ export default function PrimeRequestWizard({
                 <h2 className="text-xl font-semibold">Step 2: Request Details</h2>
                 <p className="mt-1 text-sm text-gray-500">Complete required fields to proceed.</p>
               </div>
-              <button onClick={() => setStep(1)} className="rounded-lg border px-4 py-2 text-sm hover:bg-gray-50">
+              <button onClick={() => setStep(1)} className="rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50">
                 Change Type
               </button>
             </div>
@@ -298,7 +298,7 @@ export default function PrimeRequestWizard({
             )}
 
             <div className="mt-8 flex justify-between">
-              <button onClick={back} className="rounded-lg border px-6 py-3 hover:bg-gray-50">
+              <button onClick={back} className="rounded-lg border border-gray-500 px-6 py-3 hover:bg-gray-50">
                 Back
               </button>
               <button
@@ -307,7 +307,7 @@ export default function PrimeRequestWizard({
                 className={`rounded-lg px-6 py-3 font-medium ${
                   canContinueStep2
                     ? 'bg-blue-600 text-white hover:bg-blue-700'
-                    : 'cursor-not-allowed bg-gray-200 text-gray-400'
+                    : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
                 Continue
@@ -360,7 +360,7 @@ export default function PrimeRequestWizard({
             )}
 
             <div className="mt-8 flex justify-between">
-              <button onClick={back} className="rounded-lg border px-6 py-3 hover:bg-gray-50">
+              <button onClick={back} className="rounded-lg border border-gray-500 px-6 py-3 hover:bg-gray-50">
                 Back
               </button>
               <button
@@ -369,7 +369,7 @@ export default function PrimeRequestWizard({
                 className={`rounded-lg px-6 py-3 font-medium ${
                   certified && !submitting
                     ? 'bg-blue-600 text-white hover:bg-blue-700'
-                    : 'cursor-not-allowed bg-gray-200 text-gray-400'
+                    : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
                 {submitting ? 'Submitting...' : mode === 'edit' ? 'Resubmit Request' : 'Submit Request'}
@@ -381,7 +381,7 @@ export default function PrimeRequestWizard({
         {/* STEP 4 */}
         {step === 4 && (
           <div className="py-14 text-center">
-            <CheckCircle className="mx-auto mb-6 h-16 w-16 text-green-600" />
+            <CheckCircle className="mx-auto mb-6 h-16 w-16 text-green-700" />
             <h2 className="mb-2 text-2xl font-semibold">Request Submitted Successfully</h2>
             <p className="mb-6 text-gray-500">Your request has been received and is under review.</p>
 

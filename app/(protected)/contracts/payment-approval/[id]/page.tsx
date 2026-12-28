@@ -77,7 +77,7 @@ function PaymentApprovalPage() {
   }
 
   return (
-    <main className="max-w-3xl p-6 space-y-6">
+    <div className="max-w-3xl p-6 space-y-6">
       <h1 className="text-2xl font-semibold">Payment Approval</h1>
 
       <div className="rounded-xl border bg-white p-6 space-y-4">
@@ -94,11 +94,11 @@ function PaymentApprovalPage() {
         </div>
 
         <div>
-          <label className="text-sm font-medium">Payment Reference</label>
-          <input
+          <label htmlFor="payment-reference" className="text-sm font-medium">Payment Reference</label>
+          <input id="payment-reference"
             value={reference}
             onChange={(e) => setReference(e.target.value)}
-            className="mt-1 w-full rounded-lg border px-3 py-2"
+            className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2"
             placeholder="ACH / Wire / Check number"
           />
         </div>
@@ -106,11 +106,11 @@ function PaymentApprovalPage() {
         <button
           onClick={markPaid}
           disabled={saving}
-          className="rounded-lg bg-green-600 text-white px-4 py-2 hover:bg-green-700"
+          className="rounded-lg bg-green-700 text-white px-4 py-2 hover:bg-green-800"
         >
           {saving ? "Processing..." : "Mark as Paid"}
         </button>
       </div>
-    </main>
+    </div>
   );
 }

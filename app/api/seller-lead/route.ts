@@ -5,6 +5,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { isEmail, capString } from "@/lib/security/validate";
+import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 
 // Public lead form. Previously the whole request body was spread into a
 // service-role insert (mass assignment: caller could set id, lead_score,
@@ -75,6 +76,34 @@ export async function POST(req: Request) {
       console.error("[seller-lead] insert failed:", error.message);
       return Response.json({ success: false, error: "insert_failed" }, { status: 500 });
     }
+
+    // Also file it where the team actually works: dashboard Inbox + CRM
+    // lead (deduped by email) + email to Contact@ivibezsolutions.com and a
+    // confirmation to the seller. Never fails the submission -- the lead
+    // row above is already saved; failures are logged in the helper.
+    const s = (k: string) => (typeof lead[k] === "string" ? (lead[k] as string) : null);
+    const propertyLine = [s("property_address"), s("city"), s("state"), s("zip")]
+      .filter(Boolean).join(", ");
+    const summary = [
+      propertyLine ? `Property: ${propertyLine}` : null,
+      lead.asking_price != null ? `Asking price: $${Number(lead.asking_price).toLocaleString("en-US")}` : null,
+      s("sell_timeline") ? `Sell timeline: ${s("sell_timeline")}` : null,
+      s("lead_source") ? `Lead source: ${s("lead_source")}` : null,
+      s("deal_notes") ? `Notes: ${s("deal_notes")}` : null,
+      "Full intake saved in seller_leads.",
+    ].filter(Boolean).join("\n");
+    await recordWebsiteLead(supabase as any, {
+      name: [s("first_name"), s("last_name")].filter(Boolean).join(" ") || "Seller lead",
+      email: s("email"),
+      phone: s("cell_phone") || s("work_phone"),
+      service: "Seller lead",
+      subject: "Seller lead",
+      message: summary,
+      sourcePage: "/seller-lead-sheet",
+      crmSource: "seller-lead-sheet",
+      serviceInterest: propertyLine ? `Sell property: ${propertyLine}` : "Sell property",
+    });
+
     return Response.json({ success: true });
   } catch (err) {
     console.error("[seller-lead] error:", err);

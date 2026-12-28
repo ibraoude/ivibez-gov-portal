@@ -8,22 +8,28 @@ export default function CompanyPanel({
   title,
   rows,
   children,
+  headingLevel = 2,
 }: {
   title: string;
   rows: Row[];
   children?: ReactNode;
+  /** IV-20: match the surrounding outline (h2 under page h1, h3 under a section h2). */
+  headingLevel?: 2 | 3;
 }) {
+  const Heading = headingLevel === 3 ? "h3" : "h2";
   return (
-    <aside className="rounded-[14px] bg-[#123A8F] p-7 text-white">
-      <h3 className="mb-4 text-lg font-bold">{title}</h3>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2">
-        {rows.map((row) => (
-          <div key={row.label} className="contents">
-            <dt className="font-semibold text-[#9fc3dd]">{row.label}</dt>
-            <dd className="break-words font-bold">{row.value}</dd>
-          </div>
-        ))}
-      </dl>
+    <aside className="bg-[#0A1F44] p-8 text-white">
+      <Heading className="mb-2 text-lg font-bold">{title}</Heading>
+      <table className="reg-table" style={{ marginBottom: 0 }}><caption className="sr-only">{title}</caption>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.label}>
+              <th scope="row">{row.label}</th>
+              <td className="break-words">{row.value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
       {children}
     </aside>
   );
@@ -41,14 +47,9 @@ export const registrationRows: Row[] = [
 
 export function CheckList({ items }: { items: ReactNode[] }) {
   return (
-    <ul className="my-5 space-y-1">
+    <ul className="green-check-list">
       {items.map((item, index) => (
-        <li
-          key={index}
-          className="relative py-1.5 pl-8 text-[#33475b] before:absolute before:left-0 before:font-black before:text-[#2E7D32] before:content-['✓'] dark:text-gray-300 dark:before:text-[#A5D6A7]"
-        >
-          {item}
-        </li>
+        <li key={index}>{item}</li>
       ))}
     </ul>
   );

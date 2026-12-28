@@ -163,7 +163,7 @@ type) — whether any profile actually has these roles is unknown.
 
 ## RLS migration
 
-`supabase/migrations/0001_rls_hardening.sql` — enables RLS on all 29 tables in
+`supabase/migrations/0001_full_schema.sql` — enables RLS on all 29 tables in
 `types/database.ts`, 110 `hardening_*` policies (drop-if-exists → idempotent
 re-run), helper functions (`current_org_id`, `current_role_name`,
 `is_platform_admin` honouring all three admin tables, `is_org_manager`), and
@@ -234,3 +234,53 @@ policies with other names will OR with these and can defeat them — inventory
   submissions/leads platform-only).
 - `proxy.ts` behaviour (out of scope, not reviewed) — if it does auth
   gating, it is defence-in-depth only; API routes now stand on their own.
+
+---
+
+## Follow-up — 2026-12-28 (back-office pass)
+
+Re-audited `app/api/**`, `lib/**`, `proxy.ts`, protected shell/dashboard.
+The 2026-12-27 fixes above were verified present (secureRoute auth+role,
+service-role only via `lib/supabase/service.ts` with browser guard,
+public routes rate-limited, generic error responses, captcha fail-closed
+when secret missing). Additional clear gaps fixed:
+
+1. **`proxy.ts` gate holes.** `/audit`, `/invitations`, `/payments`,
+   `/billing`, `/vendor`, `/whoami` were not gated; prefetch requests
+   bypassed the gate entirely; org check parsed an unverified
+   `sb-access-token` JWT cookie (forgeable, and malformed input crashed
+   the proxy). Now: all back-office prefixes gated, no prefetch bypass,
+   org membership checked against `profiles` with the verified session
+   (platform admins exempt), modern `@supabase/ssr` cookie handling.
+2. **Debug logging of Supabase URL/anon key + profile** in
+   `dashboard/members` removed (anon key is public, but no reason to
+   print config/profile data to every admin's console).
+3. **Role nav separation** (`lib/permissions/roles.ts` +
+   `ClientShell.tsx`): client/vendor/member/viewer no longer see
+   Profiles/Organizations or other admin links; vendor no longer links
+   to non-existent `/vendor/deliverables`; admin/manager
+   "Membership Requests" pointed at non-existent `/membership-requests`
+   (fixed to `/dashboard/membership-requests`); owner nav de-cluttered
+   (vendor duplicates removed, routes unchanged); platform admins
+   (`admin_users`) now get owner nav even without a profile role.
+   Nav hiding is UX only — API/RLS remain the enforcement.
+4. **Secrets scan** of the repo (JWT/`sk-`/`re_`/`AIza`/assigned-secret
+   patterns, values never printed): no hardcoded keys found. Two hits
+   in `app/(public)/signup/SignupClient.tsx` are form-validation
+   messages (false positives, outside this scope).
+5. `.env.example` created with every `process.env` name in the codebase
+   (incl. `GOOGLE_MAPS_SERVER_KEY`, `SUPABASE_URL`,
+   `REPORT_SIGNATURE_SECRET`, `NEXT_PUBLIC_APP_URL`,
+   `RECAPTCHA_MIN_SCORE`); `.gitignore` already carries `!.env.example`
+   (supersedes the 2026-12-27 note). `README.md` rewritten (architecture,
+   test/prod separation, deploy, DNS cutover, admin bootstrap, rotation).
+
+Still remaining: everything under "Remaining / not fixed" above (CSP,
+`ignoreBuildErrors`, signup `email_confirm`, plaintext invite tokens,
+three admin tables, `org/create` creator role, duplicate endpoints,
+browser-direct Supabase access relying on RLS, Upstash must be set in
+production), plus: base DB schema is not in the repo (only
+`0001_full_schema.sql`) — commit it as `0000_*` before relying on
+fresh-project setup; `lib/services/contracts.ts` still logs payment
+creation to the browser console and trusts caller-supplied identity for
+activity logs.

@@ -60,11 +60,11 @@ function CompletionForm() {
       <form onSubmit={handleSubmit} className="space-y-6">
 
         <div>
-          <label className="text-sm font-medium">
+          <label htmlFor="completion-report" className="text-sm font-medium">
             Completion Report
           </label>
 
-          <textarea
+          <textarea id="completion-report"
             value={report}
             onChange={(e) => setReport(e.target.value)}
             className="mt-1 w-full border rounded-lg p-3"
@@ -73,11 +73,11 @@ function CompletionForm() {
         </div>
 
         <div>
-          <label className="text-sm font-medium">
+          <label htmlFor="deliverables" className="text-sm font-medium">
             Deliverables
           </label>
 
-          <input
+          <input id="deliverables"
             type="file"
             multiple
             onChange={(e) =>

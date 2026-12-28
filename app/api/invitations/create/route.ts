@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
         throw new RouteError("Invalid email address", 400);
       }
       // Role was previously taken verbatim: a manager could invite an "owner".
-      const INVITABLE_ROLES = ["admin", "manager", "member", "client", "auditor", "viewer", "vendor"];
+      const INVITABLE_ROLES = ["manager", "member", "client", "vendor"]; // org invites; admin/auditor/viewer = platform admin only (DB 0006)
       if (!INVITABLE_ROLES.includes(role)) {
         throw new RouteError("Invalid role", 400);
       }

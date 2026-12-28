@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { isEmail, capString, escapeHtml } from "@/lib/security/validate";
-import { Resend } from "resend";
+import { isEmail, capString } from "@/lib/security/validate";
+import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 
 /* ===============================
@@ -144,9 +144,9 @@ export async function POST(req: Request) {
 
     const baseFields = {
       submission_id: safe.submissionId,
-      page_url,
-      referrer,
-      user_agent,
+      page_url: safe.page_url,
+      referrer: safe.referrer,
+      user_agent: safe.user_agent,
       created_at: new Date().toISOString(),
     };
 
@@ -213,28 +213,41 @@ export async function POST(req: Request) {
     }
 
     /* ===============================
-       EMAIL (RESEND)
+       INBOX + CRM + EMAIL
+       Same tail as /api/contact and /api/seller-lead: dashboard Inbox,
+       CRM lead deduped by email, notification to
+       Contact@ivibezsolutions.com, confirmation to the sender.
+       Never fails the submission -- the row above is already saved.
     ================================= */
 
-    try {
-      const resend = new Resend(process.env.RESEND_API_KEY!);
-
-      if (safe.email) await resend.emails.send({
-        from: "iVibeZ Solutions <no-reply@ivibezsolutions.com>",
-        to: safe.email,
-        subject: "We received your request",
-        html: `<p>Thank you for your submission. Reference ID: ${escapeHtml(safe.submissionId ?? "")}</p>`,
-      });
-
-      await resend.emails.send({
-        from: "iVibeZ Solutions <no-reply@ivibezsolutions.com>",
-        to: "iedou@ivibezsolutions.com",
-        subject: `New ${formType} submission`,
-        html: `<p>Submission ID: ${escapeHtml(safe.submissionId ?? "")}</p>`,
-      });
-    } catch (emailErr) {
-      console.error("Email failed:", emailErr);
-    }
+    const subjectByForm: Record<string, string> = {
+      contact: "Contact form submission",
+      government: "Government inquiry",
+      realestate: "Real estate inquiry",
+    };
+    const messageLines = [
+      safe.message,
+      safe.service_interest ? `Service interest: ${safe.service_interest}` : null,
+      safe.organization_name ? `Organization: ${safe.organization_name}` : null,
+      safe.request_type ? `Request type: ${safe.request_type}` : null,
+      safe.naics_code ? `NAICS: ${safe.naics_code}` : null,
+      safe.role_type ? `Role: ${safe.role_type}${safe.role_other ? ` (${safe.role_other})` : ""}` : null,
+      safe.preferred_contact_time ? `Preferred contact time: ${safe.preferred_contact_time}` : null,
+      safe.project_scope ? `Project scope: ${safe.project_scope}` : null,
+      safe.submissionId ? `Reference ID: ${safe.submissionId}` : null,
+    ].filter(Boolean);
+    await recordWebsiteLead(supabase as any, {
+      name: [safe.first_name, safe.last_name].filter(Boolean).join(" ") || "Website visitor",
+      email: safe.email,
+      phone: safe.phone,
+      company: safe.organization_name,
+      service: safe.service_interest,
+      subject: subjectByForm[formType as string] ?? "Website form submission",
+      message: messageLines.join("\n") || "Website form submission (no message provided).",
+      sourcePage: safe.page_url || "/api/forms/submit",
+      crmSource: `forms-${formType}`,
+      serviceInterest: safe.service_interest || safe.request_type,
+    });
 
     return NextResponse.json(
       { success: true },

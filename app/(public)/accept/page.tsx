@@ -101,7 +101,9 @@ export default function AcceptInvitePage({ searchParams }: Props) {
   }, [token, router, supabase]);
 
   return (
-    <main className="mx-auto max-w-md p-6">
+    <>
+    <a href="#main-content" className="skip-link">Skip to main content</a>
+    <main id="main-content" tabIndex={-1} className="mx-auto max-w-md p-6">
       <div className="rounded-lg border bg-white p-6 shadow">
         <h1
           className={`mb-3 text-center text-lg font-semibold ${
@@ -115,9 +117,13 @@ export default function AcceptInvitePage({ searchParams }: Props) {
           {status === "ok" ? "Success" : status === "error" ? "Error" : "Accept Invitation"}
         </h1>
 
-        <p className="text-center text-sm text-gray-700">{message}</p>
+        <p role="status" className="text-center text-sm text-gray-700">{message}</p>
+        <p className="mt-3 text-center text-sm text-gray-600">
+          Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>
+        </p>
       </div>
     </main>
+    </>
   );
 }
 

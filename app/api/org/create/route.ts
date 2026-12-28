@@ -15,15 +15,21 @@ export async function POST(req: NextRequest) {
       requiredRoles: [],
       logCaptcha: true,
     },
-    async ({ user, supabase, body, captcha, profile, isPlatformAdmin }) => {
+    async ({ user, supabase, body, captcha, isPlatformAdmin }) => {
+      // Org creation is platform-admin only (also enforced by RLS +
+      // trigger in 0006_portals_mobile.sql). Everyone else joins by
+      // invitation / membership request, or applies as a contractor.
+      if (!isPlatformAdmin) {
+        throw new RouteError(
+          "Only platform admin can create organizations",
+          403
+        );
+      }
+
       const orgName = String(body?.orgName || "").trim();
 
       if (!orgName || orgName.length > 200) {
         throw new RouteError("orgName required (max 200 chars)", 400);
-      }
-      // Creating an org silently moved the caller out of their current org.
-      if (profile.org_id && !isPlatformAdmin) {
-        throw new RouteError("You already belong to an organization", 409);
       }
 
       const { data: existing } = await supabase
@@ -40,9 +46,10 @@ export async function POST(req: NextRequest) {
       const orgPayload: OrgInsert = {
         name: orgName,
         created_by: user.id,
-        email: "",
-        city: "",
-        country: "",
+        email: String(body?.email || user.email || ""),
+        city: String(body?.city || "Glen Burnie"),
+        state: String(body?.state || "MD"),
+        country: String(body?.country || "US"),
       };
 
       const { data: org, error: orgError } = await supabase
@@ -55,18 +62,30 @@ export async function POST(req: NextRequest) {
         console.error("[org/create]", orgError); throw new RouteError("Failed to create organization", 400);
       }
 
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .update({
-          org_id: org.id,
-          company: org.name,
-          role: "client",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", user.id);
+      // Do NOT move the platform admin's own profile into the new org
+      // (that silently made them owner and pulled them out of their
+      // current org). Only attach when explicitly requested.
+      const attach = body?.attach === true;
+      if (attach) {
+        const { data: attached, error: profileError } = await supabase
+          .from("profiles")
+          .upsert(
+            {
+              id: user.id,
+              email: user.email ?? null,
+              org_id: org.id,
+              company: org.name,
+              role: "owner",
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "id" }
+          )
+          .select("id, org_id")
+          .single();
 
-      if (profileError) {
-        console.error("[org/create] profile", profileError); throw new RouteError("Failed to attach profile to organization", 400);
+        if (profileError || !attached?.org_id) {
+          console.error("[org/create] profile", profileError); throw new RouteError("Failed to attach profile to organization", 400);
+        }
       }
 
       await logAudit({
@@ -78,12 +97,14 @@ export async function POST(req: NextRequest) {
         entity_id: org.id,
         metadata: {
           captcha_score: captcha?.score ?? null,
+          attach,
         },
       });
 
       return {
         success: true,
         org_id: org.id,
+        attached: attach,
       };
     }
   );

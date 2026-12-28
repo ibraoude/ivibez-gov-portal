@@ -5,6 +5,11 @@ import { redirect } from "next/navigation";
 import { createServerClient } from "@supabase/ssr";
 import DashboardClient from "./DashboardClient";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import type { Metadata } from "next";
+
+// IV-10: distinct page title (was inheriting the homepage title).
+export const metadata: Metadata = { title: "Dashboard" };
+
 
 // (Optional) If you keep the type in a shared file, import it instead.
 // import type { GovernmentContract } from "@/types";

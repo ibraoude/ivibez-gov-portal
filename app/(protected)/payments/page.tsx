@@ -175,7 +175,7 @@ function PaymentsPage() {
   });
 
   return (
-    <main className="p-6 space-y-10">
+    <div className="p-6 space-y-10">
 
       <h1 className="text-2xl font-semibold">
         Payments Management
@@ -227,14 +227,14 @@ function PaymentsPage() {
             </div>
           ) : (
 
-            <table className="w-full text-sm">
+            <table className="w-full text-sm"><caption className="sr-only">Payments table</caption>
 
               <thead className="bg-gray-50 text-left">
                 <tr>
-                  <th className="px-4 py-3">Contract</th>
-                  <th className="px-4 py-3">Vendor</th>
-                  <th className="px-4 py-3">Amount</th>
-                  <th className="px-4 py-3">Action</th>
+                  <th scope="col" className="px-4 py-3">Contract</th>
+                  <th scope="col" className="px-4 py-3">Vendor</th>
+                  <th scope="col" className="px-4 py-3">Amount</th>
+                  <th scope="col" className="px-4 py-3">Action</th>
                 </tr>
               </thead>
 
@@ -255,7 +255,7 @@ function PaymentsPage() {
                     <div className="text-xs text-gray-500">
                       {p.profiles?.email ?? "—"}
                     </div>
-                    <div className="text-xs text-gray-400">
+                    <div className="text-xs text-gray-500">
                       {p.profiles?.company ?? "—"}
                     </div>
                   </td>
@@ -269,7 +269,7 @@ function PaymentsPage() {
                       <button
                         onClick={() => markPaid(p.id)}
                         disabled={saving === p.id}
-                        className="rounded-md bg-green-600 px-3 py-1 text-white hover:bg-green-700 disabled:opacity-60"
+                        className="rounded-md bg-green-700 px-3 py-1 text-white hover:bg-green-800 disabled:opacity-60"
                       >
                         {saving === p.id ? "Saving..." : "Mark Paid"}
                       </button>
@@ -301,14 +301,14 @@ function PaymentsPage() {
 
         <div className="flex gap-4">
 
-          <input
+          <input aria-label="Search contract or vendor..."
             placeholder="Search contract or vendor..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="border rounded-md px-3 py-2 text-sm w-64"
           />
 
-          <select
+          <select aria-label="Status Filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="border rounded-md px-3 py-2 text-sm"
@@ -327,14 +327,14 @@ function PaymentsPage() {
             </div>
           ) : (
 
-            <table className="w-full text-sm">
+            <table className="w-full text-sm"><caption className="sr-only">Payments table</caption>
 
               <thead className="bg-gray-50 text-left">
                 <tr>
-                  <th className="px-4 py-3">Contract</th>
-                  <th className="px-4 py-3">Vendor</th>
-                  <th className="px-4 py-3">Amount</th>
-                  <th className="px-4 py-3">Paid At</th>
+                  <th scope="col" className="px-4 py-3">Contract</th>
+                  <th scope="col" className="px-4 py-3">Vendor</th>
+                  <th scope="col" className="px-4 py-3">Amount</th>
+                  <th scope="col" className="px-4 py-3">Paid At</th>
                 </tr>
               </thead>
 
@@ -355,7 +355,7 @@ function PaymentsPage() {
                     <div className="text-xs text-gray-500">
                       {p.profiles?.email ?? "—"}
                     </div>
-                    <div className="text-xs text-gray-400">
+                    <div className="text-xs text-gray-500">
                       {p.profiles?.company ?? "—"}
                     </div>
                   </td>
@@ -384,7 +384,7 @@ function PaymentsPage() {
 
       </section>
 
-    </main>
+    </div>
   );
 }
 

@@ -55,13 +55,23 @@ export default function SellerLeadForm() {
   const [toast, setToast] = useState("");
   const [savedAt, setSavedAt] = useState("");
   const [error, setError] = useState("");
+  const [errorField, setErrorField] = useState("");
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const firstRender = useRef(true);
+  // IV-11: focus the step heading on step change (not first load).
+  useEffect(() => {
+    if (firstRender.current) { firstRender.current = false; return; }
+    stepHeadingRef.current?.focus();
+  }, [step]);
+  const scrollBehavior = () =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" as const : "smooth" as const;
   const [success, setSuccess] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [lookupState, setLookupState] = useState<"idle" | "loading" | "done">("idle");
   const addressRef = useRef<HTMLInputElement>(null);
   const loaded = useRef(false);
 
-  const showToast = (t: string) => { setToast(t); setTimeout(() => setToast(""), 2200); };
+  const showToast = (t: string) => { setToast(t); setTimeout(() => setToast(""), 5000); };
   const set = useCallback((k: string, v: string) => setD(prev => ({ ...prev, [k]: v })), []);
 
   useEffect(() => {
@@ -122,20 +132,29 @@ export default function SellerLeadForm() {
     ["Motivation assessed", !!(d.motivation || d.sellTimeline || d.askingPrice)],
   ];
 
-  const validateStep = (s: number): string => {
+  const validateStep = (s: number): [string, string] => {
     if (s === 0) {
-      if (!d.firstName.trim() || !d.lastName.trim()) return "Please enter your first and last name.";
-      if (!d.cellPhone.trim()) return "Please enter a cell phone number so we can reach you.";
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return "Please enter a valid email address.";
+      if (!d.firstName.trim()) return ["Please enter your first name.", "firstName"];
+      if (!d.lastName.trim()) return ["Please enter your last name.", "lastName"];
+      if (!d.cellPhone.trim()) return ["Please enter a cell phone number so we can reach you.", "cellPhone"];
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return ["Please enter a valid email address.", "email"];
     }
-    if (s === 1 && !d.propertyAddress.trim()) return "Please enter the property address.";
-    if (s === 4 && !d.motivation.trim()) return "Please tell us briefly what is prompting the sale.";
-    return "";
+    if (s === 1 && !d.propertyAddress.trim()) return ["Please enter the property address.", "propertyAddress"];
+    if (s === 4 && !d.motivation.trim()) return ["Please tell us briefly what is prompting the sale.", "motivation"];
+    return ["", ""];
   };
-  const next = () => { const e = validateStep(step); if (e) { setError(e); return; } setError(""); setStep(Math.min(step + 1, 4)); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const failValidation = (msg: string, fieldKey: string) => {
+    setError(msg); setErrorField(fieldKey);
+    requestAnimationFrame(() => document.getElementById(`sl-${fieldKey}`)?.focus());
+  };
+  const next = () => {
+    const [e, f] = validateStep(step);
+    if (e) { failValidation(e, f); return; }
+    setError(""); setErrorField(""); setStep(Math.min(step + 1, 4));
+  };
 
   const lookup = async () => {
-    if (!d.propertyAddress || !d.city || !d.state) { setError("Enter the street address, city, and state first, then run Lookup."); return; }
+    if (!d.propertyAddress || !d.city || !d.state) { failValidation("Enter the street address, city, and state first, then run Lookup.", !d.propertyAddress ? "propertyAddress" : !d.city ? "city" : "state"); return; }
     setError(""); setLookupState("loading");
     try {
       const res = await fetch("/api/property-lookup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ property_address: d.propertyAddress, city: d.city, state: d.state, zip: d.zip }) });
@@ -149,8 +168,8 @@ export default function SellerLeadForm() {
   };
 
   const submit = async () => {
-    for (let s = 0; s < 5; s++) { const e = validateStep(s); if (e) { setStep(s); setError(e); return; } }
-    setError(""); setSubmitting(true);
+    for (let s = 0; s < 5; s++) { const [e, f] = validateStep(s); if (e) { setStep(s); failValidation(e, f); return; } }
+    setError(""); setErrorField(""); setSubmitting(true);
     try {
       let captchaToken = "";
       const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
@@ -193,33 +212,44 @@ export default function SellerLeadForm() {
       }
       setSuccess("Thank you — your seller information has been received. A member of the iVIbeZ Solutions team will review the property and contact you to discuss next steps and a fair, no-obligation offer.");
       localStorage.removeItem(STORAGE_KEY); setD(EMPTY); setStep(0);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: scrollBehavior() });
     } catch { setError("Your submission could not be completed. Your draft is saved on this device — please try again, or call us at 302-468-7119."); }
     finally { setSubmitting(false); }
   };
 
+  const AUTOCOMPLETE: Record<string, string> = {
+    firstName: "given-name", lastName: "family-name", cellPhone: "tel", workPhone: "tel",
+    email: "email", propertyAddress: "street-address", propertyAddress2: "address-line2",
+    city: "address-level2", state: "address-level1", zip: "postal-code",
+  };
   const field = ({ label, k, type = "text", req, placeholder, phone, moneyField }: { label: string; k: string; type?: string; req?: boolean; placeholder?: string; phone?: boolean; moneyField?: boolean }) => (
-    <div className="sl-field"><label htmlFor={`sl-${k}`}>{label}{req && <span className="sl-req"> *</span>}</label>
-      <input id={`sl-${k}`} type={type} value={String(d[k] ?? "")} placeholder={placeholder} autoComplete="off"
+    <div className="sl-field">
+      <label htmlFor={`sl-${k}`}>{label}{req && <> <span className="sl-req" aria-hidden="true">*</span><span className="sr-only">(required)</span></>}</label>
+      <input id={`sl-${k}`} name={k} type={phone ? "tel" : type} required={req}
+        value={String(d[k] ?? "")} placeholder={placeholder}
+        autoComplete={AUTOCOMPLETE[k] ?? "off"}
+        aria-invalid={errorField === k ? true : undefined}
+        aria-describedby={errorField === k ? "sl-form-error" : undefined}
         onChange={e => set(k, phone ? fmtPhone(e.target.value) : e.target.value)}
-        onBlur={moneyField ? e => { const n = money(e.target.value); if (n) set(k, fmt(n)); } : undefined} /></div>
+        onBlur={moneyField ? e => { const n = money(e.target.value); if (n) set(k, fmt(n)); } : undefined} />
+    </div>
   );
   const sel = ({ label, k, options }: { label: string; k: string; options: string[] }) => (
     <div className="sl-field"><label htmlFor={`sl-${k}`}>{label}</label>
       <select id={`sl-${k}`} value={String(d[k] ?? "")} onChange={e => set(k, e.target.value)}><option value="">Select…</option>{options.map(o => <option key={o}>{o}</option>)}</select></div>
   );
   const yesNo = ({ label, k }: { label: string; k: string }) => (
-    <div className="sl-field"><label>{label}</label><div className="sl-yesno">
-      {["Yes", "No"].map(v => <button key={v} type="button" className={`sl-pill${d[k] === v ? " on" : ""}`} onClick={() => set(k, v)} aria-pressed={d[k] === v}>{v}</button>)}
-    </div></div>
+    <fieldset className="sl-field"><legend>{label}</legend><div className="sl-yesno">
+      {["Yes", "No"].map(v => <button key={v} type="button" className={`sl-pill${d[k] === v ? " on" : ""}`} onClick={() => set(k, v)} aria-pressed={d[k] === v} aria-label={`${label}: ${v}`}>{v}</button>)}
+    </div></fieldset>
   );
   const repeat = ({ label, k, hint }: { label: string; k: RepeatKey; hint: string }) => (
-    <div className="sl-field"><label>{label}</label><div className="sl-repeat">
+    <fieldset className="sl-field"><legend>{label}</legend><div className="sl-repeat">
       {d[k].map((v, i) => (<div className="sl-repeat-row" key={i}>
         <input value={v} placeholder={hint} aria-label={`${label} ${i + 1}`} onChange={e => { const arr = [...d[k]]; arr[i] = e.target.value; setD(p => ({ ...p, [k]: arr })); }} />
-        <button type="button" className="sl-remove" aria-label="Remove row" onClick={() => setD(p => ({ ...p, [k]: p[k].length > 1 ? p[k].filter((_, j) => j !== i) : [""] }))}>×</button>
+        <button type="button" className="sl-remove" aria-label={`Remove ${label} row ${i + 1}`} onClick={() => setD(p => ({ ...p, [k]: p[k].length > 1 ? p[k].filter((_, j) => j !== i) : [""] }))}>×</button>
       </div>))}
-    </div><button type="button" className="sl-btn" onClick={() => setD(p => ({ ...p, [k]: [...p[k], ""] }))}>+ Add Row</button></div>
+    </div><button type="button" className="sl-btn" aria-label={`Add another ${label} row`} onClick={() => setD(p => ({ ...p, [k]: [...p[k], ""] }))}>+ Add Row</button></fieldset>
   );
 
   return (
@@ -231,7 +261,7 @@ export default function SellerLeadForm() {
           <p>Tell us about your property in five short steps. We review every submission personally and respond with a fair, no-obligation offer — in any condition, on a timeline that works for you. Your progress saves automatically on this device.</p>
           <div className="sl-actions">
             <button type="button" className="sl-btn sl-btn-green" onClick={() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); showToast("Draft saved on this device"); }}>Save Draft</button>
-            <button type="button" className="sl-btn" onClick={() => { localStorage.removeItem(STORAGE_KEY); setD(EMPTY); setStep(0); setError(""); setSuccess(""); showToast("Form cleared"); }}>Clear Form</button>
+            <button type="button" className="sl-btn" onClick={() => { if (!window.confirm("Clear the whole form and delete the saved draft on this device?")) return; localStorage.removeItem(STORAGE_KEY); setD(EMPTY); setStep(0); setError(""); setErrorField(""); setSuccess(""); showToast("Form cleared"); }}>Clear Form</button>
             <a className="sl-btn" href="tel:+13024687119">Call 302-468-7119</a>
           </div>
         </div>
@@ -247,17 +277,21 @@ export default function SellerLeadForm() {
         <section className="sl-card">
           <div className="sl-form-top">
             <h2>Seller Lead Sheet</h2>
-            <div className="sl-muted">iVIbeZ Solutions LLC · Confidential intake — Step {step + 1} of 5</div>
-            <div className="sl-progress"><span style={{ width: `${((step + 1) / 5) * 100}%` }} /></div>
+            <div className="sl-muted">iVIbeZ Solutions LLC · Confidential intake — Step {step + 1} of 5 · Fields marked <span aria-hidden="true">*</span> are required</div>
+            <div className="sl-progress" role="progressbar" aria-label="Seller intake progress" aria-valuemin={1} aria-valuemax={5} aria-valuenow={step + 1} aria-valuetext={`Step ${step + 1} of 5: ${STEPS[step].name}`}>
+              <span style={{ width: `${((step + 1) / 5) * 100}%` }} /></div>
             <div className="sl-steps">{STEPS.map((s, i) => (
-              <button key={s.name} type="button" className={`sl-step${i === step ? " active" : i < step ? " done" : ""}`} onClick={() => { if (i < step) { setError(""); setStep(i); } }}>
+              <button key={s.name} type="button" disabled={i > step}
+                aria-current={i === step ? "step" : undefined}
+                aria-label={i > step ? `Step ${i + 1}: ${s.name} (complete the earlier steps first)` : undefined}
+                className={`sl-step${i === step ? " active" : i < step ? " done" : ""}`} onClick={() => { if (i < step) { setError(""); setErrorField(""); setStep(i); } }}>
                 <span className="n">Step {i + 1}</span><span className="t">{s.name}</span></button>))}
             </div>
           </div>
           {success && <div className="sl-success" role="status">{success}</div>}
-          {error && <div className="sl-error" role="alert">{error}</div>}
+          {error && <div id="sl-form-error" className="sl-error" role="alert">{error}</div>}
           <div className="sl-body">
-            <h3>{STEPS[step].title}</h3><p className="sl-section-sub">{STEPS[step].sub}</p>
+            <h3 ref={stepHeadingRef} tabIndex={-1}>{STEPS[step].title}</h3><p className="sl-section-sub">{STEPS[step].sub}</p>
             {step === 0 && (<>
               <div className="sl-grid3">{field({label:"Date", k:"date", type:"date" })}
                 {sel({label:"How did you hear about us?", k:"leadSource", options:["Previous Customer", "Referral", "Website", "Call-In", "Social Media", "Driving for Dollars", "Direct Mail"] })}
@@ -271,18 +305,23 @@ export default function SellerLeadForm() {
               </div></>)}
             {step === 1 && (<>
               <div className="sl-grid2">
-                <div className="sl-field"><label htmlFor="sl-address">Property Address <span className="sl-req">*</span></label>
-                  <div className="sl-lookup"><input id="sl-address" ref={addressRef} value={d.propertyAddress} placeholder="Street address" onChange={e => set("propertyAddress", e.target.value)} />
+                <div className="sl-field"><label htmlFor="sl-propertyAddress">Property Address <span className="sl-req" aria-hidden="true">*</span><span className="sr-only">(required)</span></label>
+                  <div className="sl-lookup"><input id="sl-propertyAddress" name="propertyAddress" ref={addressRef} required autoComplete="street-address"
+                      value={d.propertyAddress} placeholder="Street address" onChange={e => set("propertyAddress", e.target.value)}
+                      aria-invalid={errorField === "propertyAddress" ? true : undefined}
+                      aria-describedby={errorField === "propertyAddress" ? "sl-form-error sl-address-hint" : "sl-address-hint"} />
                     <button type="button" className="sl-btn sl-btn-blue" disabled={lookupState === "loading"} onClick={lookup}>{lookupState === "loading" ? "Looking up…" : lookupState === "done" ? "Loaded" : "Lookup"}</button></div>
-                  <div className="sl-hint">Lookup pre-fills beds, baths, size, and estimated value from public records.</div></div>
+                  <div className="sl-hint" id="sl-address-hint">Lookup pre-fills beds, baths, size, and estimated value from public records.</div>
+                  <span className="sr-only" role="status">{lookupState === "loading" ? "Looking up public records…" : lookupState === "done" ? "Public records loaded. Bedrooms, bathrooms, size and year built are filled in below." : ""}</span></div>
                 {field({label:"Address Line 2", k:"propertyAddress2", placeholder:"Unit / Apt / Suite" })}
                 {field({label:"City", k:"city" })}{field({label:"State", k:"state" })}{field({label:"ZIP Code", k:"zip" })}
                 {sel({label:"Property Style", k:"style", options:["Single Family", "Townhome", "Condo", "Duplex", "Triplex", "Multi-Family"] })}
               </div>
-              {(d.beds || d.estimatedValue) && (<div className="sl-auto"><h4>Public Records Summary</h4><div className="sl-grid3">
-                {field({label:"Bedrooms (records)", k:"beds" })}{field({label:"Bathrooms (records)", k:"baths" })}{field({label:"Square Footage (records)", k:"sqftAuto" })}
-                {field({label:"Year Built (records)", k:"yearBuiltAuto" })}{field({label:"Estimated Value", k:"estimatedValue", moneyField:true })}
-              </div></div>)}
+              {(d.beds || d.estimatedValue) && (<div className="sl-auto"><h4>Public Records</h4>
+                <p className="sl-hint">Bedrooms, bathrooms, size, and year built from public records are filled into the fields below — review and edit them there if anything is off.</p>
+                <div className="sl-grid3">
+                  {field({label:"Estimated Value", k:"estimatedValue", moneyField:true })}
+                </div></div>)}
               <div className="sl-grid3">
                 {field({label:"Year Built", k:"yearBuilt", type:"number" })}{field({label:"Property Sq Ft", k:"propertySqft", type:"number" })}{field({label:"Lot Sq Ft", k:"lotSqft", type:"number" })}
                 {field({label:"Bedrooms", k:"bedrooms", type:"number" })}{field({label:"Bathrooms", k:"bathrooms", type:"number" })}
@@ -294,10 +333,10 @@ export default function SellerLeadForm() {
                 {field({label:"Mechanical Systems", k:"mechanical", placeholder:"HVAC, plumbing, electrical" })}
                 {field({label:"Foundation", k:"foundation", placeholder:"Any concerns?" })}
               </div>
-              <div className="sl-field"><label>Known Issues (select all that apply)</label><div className="sl-checks">
+              <fieldset className="sl-field"><legend>Known Issues (select all that apply)</legend><div className="sl-checks">
                 {FLAGS.map(f => (<label key={f} className="sl-check"><input type="checkbox" checked={d.conditionFlags.includes(f)}
                   onChange={e => setD(p => ({ ...p, conditionFlags: e.target.checked ? [...p.conditionFlags, f] : p.conditionFlags.filter(x => x !== f) }))} />{f}</label>))}
-              </div></div>
+              </div></fieldset>
               <div className="sl-grid2">{repeat({label:"Additions", k:"additions", hint:"e.g., Sunroom added 2018" })}{repeat({label:"Defects", k:"defects", hint:"e.g., Ceiling leak in guest room" })}</div>
               {repeat({label:"Recent Upgrades", k:"upgrades", hint:"e.g., Kitchen remodel 2022" })}</>)}
             {step === 3 && (<>
@@ -338,7 +377,7 @@ export default function SellerLeadForm() {
           </div>
           <div className="sl-form-actions">
             <div className="sl-actions">
-              <button type="button" className="sl-btn" disabled={step === 0} onClick={() => { setError(""); setStep(step - 1); }}>← Back</button>
+              <button type="button" className="sl-btn" disabled={step === 0} onClick={() => { setError(""); setErrorField(""); setStep(step - 1); }}>← Back</button>
               <button type="button" className="sl-btn" onClick={() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); showToast("Draft saved on this device"); }}>Save Draft</button>
             </div>
             <div className="sl-actions">

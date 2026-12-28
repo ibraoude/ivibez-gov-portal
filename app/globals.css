@@ -70,8 +70,8 @@
 /* Large input */
 .input-large {
   @apply w-full rounded-xl px-5 py-4 text-lg transition-all duration-200
-         border border-gray-300 bg-white text-gray-900
-         focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500
+         border border-gray-500 bg-white text-gray-900
+         focus:outline-none focus:ring-2 focus:ring-green-700 focus:border-green-700
          dark:border-white/10 dark:bg-neutral-900 dark:text-gray-100;
 }
 
@@ -93,7 +93,8 @@
 
 /* Card */
 .auth-card {
-  width: 420px;
+  width: 100%;
+  max-width: 420px;
   padding: 50px;
   border-radius: 20px;
   text-align: center;
@@ -140,7 +141,7 @@
   outline: none;
   transition: 0.3s;
 
-  @apply border border-gray-300 bg-white text-gray-900
+  @apply border border-gray-500 bg-white text-gray-900
          dark:border-white/10 dark:bg-neutral-900 dark:text-gray-100;
 }
 .form-group input:focus {
@@ -155,7 +156,7 @@
   padding: 15px;
   border-radius: 12px;
   border: none;
-  background: #0c9c3b;
+  background: #15803d; /* IV-01: white text 5.02:1 */
   color: white;
   font-size: 16px;
   font-weight: 600;
@@ -163,7 +164,7 @@
   transition: 0.3s;
 }
 .primary-btn:hover {
-  background: #0b7e30;
+  background: #166534;
 }
 
 /* Footer link */
@@ -175,4 +176,98 @@
   color: #2563eb;
   text-decoration: none;
   font-weight: 500;
+}
+
+/* ===========================
+   WCAG 2.2 AA global fixes (IV-04/15/16/18/23/24)
+   Unlayered on purpose: wins over Tailwind's layered utilities,
+   so a stray `outline-none` can no longer remove the focus indicator.
+=========================== */
+html {
+  scroll-padding-top: 104px; /* IV-18: 88px sticky header + breathing room */
+  scroll-padding-bottom: 24px;
+}
+@media (max-width: 640px) {
+  html { scroll-padding-top: 88px; }
+}
+:focus-visible {
+  outline: 3px solid #15803d;
+  outline-offset: 2px;
+}
+/* IV-04: skip link, visually hidden until focused */
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -100px;
+  z-index: 2000;
+  background: #0a1f44;
+  color: #fff;
+  font-weight: 600;
+  font-size: 15px;
+  padding: 12px 20px;
+  border-radius: 2px;
+  text-decoration: none;
+  transition: top 0.15s ease;
+}
+.skip-link:focus {
+  top: 12px;
+  outline: 3px solid #15803d;
+  outline-offset: 2px;
+}
+/* IV-23: larger checkbox/radio targets */
+input[type="checkbox"],
+input[type="radio"] {
+  width: 20px;
+  height: 20px;
+  accent-color: #15803d;
+  flex: none;
+}
+/* IV-24: honor reduced motion for CSS animation/transition/scroll */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  html { scroll-behavior: auto !important; }
+}
+
+/* ===========================
+   MOBILE SAFETY RULES
+   Appended last. Media-gated / opt-in helpers so the public
+   site layout is untouched on desktop.
+=========================== */
+@layer base {
+  /* clip (not hidden) so position:sticky headers keep working */
+  html, body { overflow-x: clip; }
+  img, video, canvas { max-width: 100%; }
+  table { max-width: 100%; }
+  body { overflow-wrap: break-word; }
+}
+/* Wide tables: wrap in .table-scroll so they scroll, not the page */
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.table-scroll > table { min-width: max-content; }
+
+@media (max-width: 767px) {
+  /* 16px form text stops iOS Safari auto-zoom on focus.
+     Unlayered on purpose: must beat text-sm/text-xs utilities. */
+  input, select, textarea { font-size: 16px; }
+  /* Minimum touch targets */
+  button, [role="button"], select,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
+    min-height: 44px;
+  }
+  input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; }
+  /* Long words / emails / URLs wrap instead of overflowing */
+  p, li, td, th, a, span, div { overflow-wrap: break-word; }
+  /* Opt-in collapse helpers */
+  .grid-collapse { grid-template-columns: 1fr !important; }
+  .stack-mobile { flex-direction: column !important; }
+  .hide-mobile { display: none !important; }
+  .full-mobile { width: 100% !important; max-width: 100% !important; }
 }

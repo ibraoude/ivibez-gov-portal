@@ -31,7 +31,7 @@ interface AppUser {
 interface ServiceRequest {
   id: string;
   tracking_id: string;
-  gov_type: string;
+  gov_type: string; gov_entity_type?: string|null; gov_entity_name?: string|null; solicitation_number?: string|null;
   status: string;
   title: string;
   created_at: string;
@@ -124,7 +124,7 @@ export default function RequestsPage() {
     try {
       const { data, error } = await supabase
         .from("service_requests")
-        .select("id,tracking_id,gov_type,status,title,created_at,awarded")
+        .select("id,tracking_id,gov_type,gov_entity_type,gov_entity_name,solicitation_number,status,title,created_at,awarded")
         .order("created_at", { ascending: false })
         .returns<ServiceRequest[]>();   // ✅ FIX
 
@@ -373,6 +373,7 @@ export default function RequestsPage() {
     return <div className="p-6">No user found</div>;
   }
   const firstName = user.email?.split('@')[0] ?? 'User';
+  const isAdminRole = ['owner','admin','manager'].includes(user.role); // New Request is public-side only; admin manages list
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -392,13 +393,13 @@ export default function RequestsPage() {
               Role: {user.role}
             </span>
 
-            <Link
-              href="/requests/new"
+            {!isAdminRole && <Link
+              href="/request-service"
               className="inline-flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700 hover:bg-blue-100"
             >
               <Plus className="h-4 w-4" />
-              New Request
-            </Link>
+              Request a Service
+            </Link>}
 
             <button
               onClick={logout}
@@ -411,7 +412,7 @@ export default function RequestsPage() {
       </header>
 
       {/* Main full-page content */}
-      <main className="mx-auto max-w-7xl space-y-8 px-6 py-8">
+      <div className="mx-auto max-w-7xl space-y-8 px-6 py-8">
         {/* Compliance banner */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
@@ -424,7 +425,7 @@ export default function RequestsPage() {
             <div className="flex gap-3">
               <button
                 onClick={exportPortfolioCSV}
-                className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm hover:bg-gray-50"
+                className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
               >
                 <Download className="h-4 w-4" />
                 Export CSV
@@ -455,26 +456,26 @@ export default function RequestsPage() {
             Filters
           </div>
           <div className="grid gap-3 md:grid-cols-5">
-            <input
+            <input aria-label="Contract # or Tracking ID"
               placeholder="Contract # or Tracking ID"
               value={filters.contractId}
               onChange={(e) => setFilters((f) => ({ ...f, contractId: e.target.value }))}
-              className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
             />
-            <select
+            <select aria-label="All Gov Types"
               value={filters.gov}
               onChange={(e) => setFilters((f) => ({ ...f, gov: e.target.value }))}
-              className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
             >
               <option value="">All Gov Types</option>
               <option value="federal">Federal</option>
               <option value="state">State</option>
               <option value="local">Local</option>
             </select>
-            <select
+            <select aria-label="All Status"
               value={filters.status}
               onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-              className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
             >
               <option value="">All Status</option>
               <option value="draft">Draft</option>
@@ -488,19 +489,19 @@ export default function RequestsPage() {
               type="date"
               value={filters.startDate}
               onChange={(e) => setFilters((f) => ({ ...f, startDate: e.target.value }))}
-              className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
             />
             <input
               type="date"
               value={filters.endDate}
               onChange={(e) => setFilters((f) => ({ ...f, endDate: e.target.value }))}
-              className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
             />
           </div>
           <div className="mt-3 flex gap-3">
             <button
               onClick={() => setFilters({ contractId: '', gov: '', status: '', startDate: '', endDate: '' })}
-              className="rounded-lg border px-3 py-2 text-sm hover:bg-gray-50"
+              className="rounded-lg border border-gray-500 px-3 py-2 text-sm hover:bg-gray-50"
             >
               Reset
             </button>
@@ -560,7 +561,7 @@ export default function RequestsPage() {
                 const progress = c.progress_percentage ?? 0;
 
                 return (
-                  <div key={c.id} className="rounded-xl border px-6 py-5 transition hover:shadow-sm">
+                  <div key={c.id} className="rounded-xl border border-gray-500 px-6 py-5 transition hover:shadow-sm">
                     <div className="flex items-start justify-between gap-6">
                       {/* Left */}
                       <div className="space-y-1">
@@ -591,12 +592,12 @@ export default function RequestsPage() {
                                 type="number"
                                 value={editedAmount ?? c.final_amount ?? 0}
                                 onChange={(e) => setEditedAmount(Number(e.target.value))}
-                                className="w-32 rounded border px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                className="w-32 rounded border border-gray-500 px-2 py-1 text-sm focus:focus:ring-2 focus:ring-blue-600"
                               />
                               <button
                                 onClick={() => updateContractAmount(c.id)}
                                 disabled={saving}
-                                className="text-sm font-semibold text-green-600"
+                                className="text-sm font-semibold text-green-700"
                               >
                                 {saving ? 'Saving…' : 'Save'}
                               </button>
@@ -668,7 +669,7 @@ export default function RequestsPage() {
                           {c.status !== 'completed' && c.status !== 'closed' && c.status !== 'terminated' && (
                             <button
                               onClick={() => updateContractStatus(c.id, 'completed')}
-                              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs text-white hover:bg-green-700"
+                              className="rounded-lg bg-green-700 px-3 py-1.5 text-xs text-white hover:bg-green-800"
                             >
                               Mark Completed
                             </button>
@@ -695,7 +696,7 @@ export default function RequestsPage() {
                           {/* Edit & Resubmit 
                           <Link
                             href={`/admin/contracts/${c.id}/edit`}
-                            className="group inline-flex items-center rounded-2xl bg-blue-600 px-3 py-2 text-white shadow hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            className="group inline-flex items-center rounded-2xl bg-blue-600 px-3 py-2 text-white shadow hover:bg-blue-700 focus:ring-2 focus:ring-blue-700"
                             aria-label="Edit and resubmit contract"
                             title="Edit"
                           >
@@ -718,25 +719,25 @@ export default function RequestsPage() {
         <section className="rounded-xl border bg-white shadow-sm">
           <div className="flex items-center justify-between border-b px-6 py-4">
             <h2 className="text-lg font-semibold">Your Recent Service Requests</h2>
-            <Link
-              href="/requests/new"
+            {!isAdminRole && <Link
+              href="/request-service"
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
             >
               <Plus className="h-4 w-4" />
-              New Request
-            </Link>
+              Request a Service
+            </Link>}
           </div>
 
           <div className="space-y-3 p-6">
             {requests.slice(0, 25).map((r) => (
-              <div key={r.id} className="flex items-center justify-between rounded-xl border px-6 py-3 transition hover:bg-gray-50">
+              <div key={r.id} className="flex items-center justify-between rounded-xl border border-gray-500 px-6 py-3 transition hover:bg-gray-50">
                 <div className="flex items-center gap-6">
                   <div className="flex items-center gap-2">
                     <span className="text-xs uppercase tracking-wide text-gray-500">Tracking ID:</span>
                     <span className="font-semibold text-gray-900">{r.tracking_id}</span>
                   </div>
                   <div className="text-sm text-gray-600">
-                    {r.gov_type} <span className="mx-2">•</span> {new Date(r.created_at).toLocaleString()}
+                    {r.gov_entity_type ? `${r.gov_entity_type}${r.gov_entity_name ? ' — '+r.gov_entity_name : ''}${r.solicitation_number ? ' • '+r.solicitation_number : ''}` : r.gov_type} <span className="mx-2">•</span> {new Date(r.created_at).toLocaleString()}
                   </div>
                 </div>
 
@@ -766,7 +767,7 @@ export default function RequestsPage() {
             ))}
           </div>
         </section>
-      </main>
+      </div>
     </div>
   );
 }

@@ -6,6 +6,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${SITE_URL}/`, changeFrequency: "monthly", priority: 1.0 },
     { url: `${SITE_URL}/services`, changeFrequency: "monthly", priority: 0.9 },
     { url: `${SITE_URL}/government-contracting`, changeFrequency: "monthly", priority: 0.9 },
+    { url: `${SITE_URL}/request-service`, changeFrequency: "monthly", priority: 0.9 },
+    { url: `${SITE_URL}/contractor-apply`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${SITE_URL}/contact`, changeFrequency: "monthly", priority: 0.8 },
     { url: `${SITE_URL}/about`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${SITE_URL}/contact-us`, changeFrequency: "monthly", priority: 0.7 },

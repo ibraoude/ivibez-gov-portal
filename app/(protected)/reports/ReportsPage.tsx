@@ -589,7 +589,7 @@ export default function ReportsPage() {
           {canGenerate && (
             <button
               onClick={() => router.push("/reports/create")}
-              className="flex items-center gap-2 rounded-lg bg-green-600 px-3 py-2 text-sm text-white"
+              className="flex items-center gap-2 rounded-lg bg-green-700 px-3 py-2 text-sm text-white"
             >
               <FileText className="h-4 w-4" />
               Create Report
@@ -617,7 +617,7 @@ export default function ReportsPage() {
 
           <button
             onClick={() => fetchReports(true)}
-            className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+            className="flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm"
           >
             <RefreshCcw className="h-4 w-4" />
             Refresh
@@ -627,7 +627,7 @@ export default function ReportsPage() {
 
           <button
             onClick={handleExportCSV}
-            className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+            className="flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm"
           >
             <Download className="h-4 w-4" />
             CSV
@@ -637,7 +637,7 @@ export default function ReportsPage() {
 
           <button
             onClick={handleDownloadPDF}
-            className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+            className="flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm"
           >
             <Download className="h-4 w-4" />
             PDF
@@ -650,7 +650,7 @@ export default function ReportsPage() {
 
       {/* REPORT LIST */}
 
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
+      <div className="mx-auto max-w-7xl space-y-6 px-6 py-8">
       
       <div className="grid grid-cols-4 gap-4">
 
@@ -701,9 +701,9 @@ export default function ReportsPage() {
                 <div className="flex items-center gap-4">
 
                   {r.status === "locked" ? (
-                    <Lock className="h-5 w-5 text-green-600" />
+                    <Lock className="h-5 w-5 text-green-700" />
                   ) : (
-                    <FileText className="h-5 w-5 text-yellow-600" />
+                    <FileText className="h-5 w-5 text-yellow-700" />
                   )}
 
                   <div>
@@ -724,7 +724,7 @@ export default function ReportsPage() {
 
                   <Link
                     href={`/reports/${r.id}`}
-                    className="rounded border px-3 py-1 text-xs"
+                    className="rounded border border-gray-500 px-3 py-1 text-xs"
                   >
                     View
                   </Link>
@@ -732,7 +732,7 @@ export default function ReportsPage() {
                   <button
                     onClick={() => handleDownloadJSON(r.id)}
                     disabled={downloadingId === r.id}
-                    className="flex items-center gap-1 rounded border px-3 py-1 text-xs"
+                    className="flex items-center gap-1 rounded border border-gray-500 px-3 py-1 text-xs"
                   >
                     {downloadingId === r.id ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -746,7 +746,7 @@ export default function ReportsPage() {
                     <button
                       onClick={() => handleApprove(r.id)}
                       disabled={approvingId === r.id}
-                      className="flex items-center gap-1 rounded bg-green-600 px-3 py-1 text-xs text-white"
+                      className="flex items-center gap-1 rounded bg-green-700 px-3 py-1 text-xs text-white"
                     >
                       {approvingId === r.id ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -766,7 +766,7 @@ export default function ReportsPage() {
           </div>
         )}
 
-      </main>
+      </div>
     </div>
   );
 }

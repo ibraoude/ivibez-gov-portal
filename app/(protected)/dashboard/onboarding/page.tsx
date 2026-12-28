@@ -116,7 +116,7 @@ function OnboardingPageContent() {
     <div className="max-w-xl mx-auto p-10 space-y-6">
       <h1 className="text-2xl font-bold">Join or Create Organization</h1>
 
-      <input
+      <input aria-label="Search organization name..."
         type="text"
         placeholder="Search organization name..."
         value={search}
