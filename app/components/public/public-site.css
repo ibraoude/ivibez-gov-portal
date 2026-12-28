@@ -1,0 +1,135 @@
+/* Exact iVIbeZ Squarespace style, scoped under .ivibez-public */
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=Inter:wght@300;400;500;600;700;800&display=swap');
+.ivibez-public{--blue:#1A56DB;--blue-light:#EEF2FF;--green:#2D7A2D;--green2:#16a34a;--black:#0F172A;--white:#fff;--gray:#E5E7EB;--gray-mid:#6B7280;--font-serif:'Playfair Display',Georgia,serif;--font-sans:'Inter',system-ui,sans-serif;--radius-sm:6px;--radius-md:10px;--shadow-sm:0 1px 4px rgba(0,0,0,.08);--shadow-lg:0 10px 40px rgba(0,0,0,.15);font-family:var(--font-sans);color:var(--black);background:#fff}
+.ivibez-public .container{max-width:1200px;margin:0 auto;padding:0 40px}
+@media(max-width:768px){.ivibez-public .container{padding:0 20px}}
+.ivibez-public .section-label{display:inline-block;font-size:12px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:var(--blue);margin-bottom:12px}
+.ivibez-public .section-title{font-family:var(--font-serif);font-size:42px;font-weight:700;line-height:1.2;margin-bottom:16px}
+.ivibez-public .section-title-white{font-family:var(--font-serif);font-size:42px;font-weight:700;color:#fff;line-height:1.2;margin-bottom:16px}
+.ivibez-public .section-subtitle{font-size:17px;color:#444;max-width:700px;margin:0 auto}
+.ivibez-public .title-underline{width:60px;height:4px;background:var(--green);border-radius:2px;margin:16px 0 32px}
+.ivibez-public .title-underline-center{width:60px;height:4px;background:var(--green);border-radius:2px;margin:16px auto 32px}
+.ivibez-public .btn{display:inline-flex;align-items:center;gap:8px;padding:14px 28px;font-size:15px;font-weight:600;border-radius:var(--radius-sm);transition:all .25s;cursor:pointer;border:2px solid transparent;text-decoration:none}
+.ivibez-public .btn-primary{background:var(--green);color:#fff;border-color:var(--green)}
+.ivibez-public .btn-primary:hover{background:#236023;transform:translateY(-2px)}
+.ivibez-public .btn-secondary{background:var(--blue);color:#fff;border-color:var(--blue)}
+.ivibez-public .btn-outline-white{background:transparent;color:#fff;border-color:#fff}
+.ivibez-public .btn-outline-white:hover{background:#fff;color:var(--blue)}
+.ivibez-public .btn-sm{padding:10px 20px;font-size:14px}
+.ivibez-public .btn-lg{padding:18px 36px;font-size:17px}
+/* Navbar exact */
+.ivibez-public .navbar{position:sticky;top:0;z-index:999;background:#fff;border-bottom:2px solid var(--blue);min-height:120px;display:flex;align-items:center;box-shadow:var(--shadow-sm)}
+.ivibez-public .navbar .container{display:flex;align-items:center;justify-content:space-between;width:100%;padding-top:8px;padding-bottom:8px}
+.ivibez-public .nav-logo{display:flex;flex-direction:column;align-items:center;text-decoration:none;gap:2px}
+.ivibez-public .nav-logo-img{height:80px;width:auto;max-width:250px;object-fit:contain}
+.ivibez-public .nav-logo-tagline{font-style:italic;font-size:13px;color:#247113;white-space:nowrap;font-weight:500;letter-spacing:.3px}
+.ivibez-public .nav-menu{display:flex;align-items:center;gap:8px;list-style:none;margin:0;padding:0}
+.ivibez-public .nav-link{font-size:14px;font-weight:600;color:var(--black);padding:8px 14px;border-radius:6px;text-decoration:none}
+.ivibez-public .nav-link:hover{color:var(--blue);background:var(--blue-light)}
+.ivibez-public .nav-link.active{color:var(--green)}
+.ivibez-public .hamburger{display:none;flex-direction:column;gap:5px;background:none;border:none;cursor:pointer}
+.ivibez-public .hamburger span{width:26px;height:3px;background:var(--blue);border-radius:2px}
+.ivibez-public .mobile-menu{display:none;background:#fff;border-bottom:2px solid var(--blue);padding:20px}
+.ivibez-public .mobile-menu.open{display:block}
+.ivibez-public .mobile-menu a{display:block;padding:12px 16px;font-weight:600;color:var(--black);border-bottom:1px solid var(--gray);text-decoration:none}
+@media(max-width:900px){.ivibez-public .nav-menu{display:none}.ivibez-public .hamburger{display:flex}.ivibez-public .nav-logo-img{height:60px}.ivibez-public .navbar{min-height:100px}}
+/* Hero */
+.ivibez-public .hero{background-image:url('/hero-gov-consulting.webp');background-size:cover;background-position:center;background-color:#4d6ecb;position:relative;padding:80px 0 60px}
+.ivibez-public .hero::before{content:'';position:absolute;inset:0;background:rgba(20,50,150,.35)}
+.ivibez-public .hero .container{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center}
+.ivibez-public .hero-content{max-width:950px;text-align:center}
+.ivibez-public .hero-label{display:inline-flex;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.3);color:#fff;padding:8px 18px;border-radius:50px;font-size:13px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:24px}
+.ivibez-public .hero-title{font-family:var(--font-serif);font-size:clamp(2rem,5vw,3.5rem);font-weight:800;color:#fff;line-height:1.15;margin-bottom:20px}
+.ivibez-public .hero-title span{color:#4caf50}
+.ivibez-public .hero-subtitle{font-size:1.1rem;color:rgba(255,255,255,.92);line-height:1.7;margin-bottom:36px}
+.ivibez-public .hero-buttons{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-bottom:36px}
+.ivibez-public .hero-trust{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;color:rgba(255,255,255,.9);font-size:.9rem}
+.ivibez-public .hero-badges{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px;width:100%;margin-top:48px}
+.ivibez-public .hero-badge{background:#fff;border-radius:12px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.15);text-align:center}
+.ivibez-public .hero-badge-number{font-size:24px;font-weight:800;color:#1e50d4}
+.ivibez-public .hero-badge-label{font-size:12px;color:#334155;margin-top:6px;line-height:1.5}
+/* Sections */
+.ivibez-public .intro{padding:100px 0;background:#fff}
+.ivibez-public .intro .container{display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:center}
+.ivibez-public .client-image{border-radius:18px;overflow:hidden;box-shadow:0 20px 45px rgba(0,0,0,.12)}
+.ivibez-public .client-image img{width:100%;height:100%;object-fit:cover;display:block}
+.ivibez-public .intro-accent-box{background:var(--green);color:#fff;padding:20px 24px;border-radius:10px;margin-top:16px;display:inline-block}
+.ivibez-public .accent-number{font-family:var(--font-serif);font-size:32px;font-weight:700}
+.ivibez-public .intro-body{font-size:16px;line-height:1.8;margin-bottom:20px}
+.ivibez-public .intro-features{margin:28px 0;display:flex;flex-direction:column;gap:14px}
+.ivibez-public .intro-feature{display:flex;gap:12px;font-weight:500}
+.ivibez-public .intro-feature::before{content:'✔';color:var(--green);font-weight:bold}
+.ivibez-public .services{padding:100px 0;background:#f5f7fa}
+.ivibez-public .services-header,.ivibez-public .clients-header,.ivibez-public .process-header,.ivibez-public .why-us-header{text-align:center;margin-bottom:60px}
+.ivibez-public .services-grid,.ivibez-public .clients-grid,.ivibez-public .why-grid,.ivibez-public .case-grid,.ivibez-public .blog-grid,.ivibez-public .cta-cards-grid,.ivibez-public .testimonials-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:28px}
+.ivibez-public .service-card{background:#fff;border-radius:16px;padding:40px 32px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden;transition:all .25s}
+.ivibez-public .service-card::before{content:'';position:absolute;top:0;left:0;right:0;height:4px;background:var(--blue)}
+.ivibez-public .service-card.card-green::before{background:var(--green)}
+.ivibez-public .service-card.card-black::before{background:var(--black)}
+.ivibez-public .service-card:hover{transform:translateY(-8px);box-shadow:var(--shadow-lg)}
+.ivibez-public .service-card-title{font-family:var(--font-serif);font-size:22px;margin-bottom:8px}
+.ivibez-public .service-card-subtitle{font-size:14px;color:var(--blue);font-weight:600;margin-bottom:20px}
+.ivibez-public .service-list{list-style:none;padding:0;margin:0 0 28px;display:flex;flex-direction:column;gap:10px;font-size:14px}
+.ivibez-public .service-list li::before{content:'✔ ';color:var(--green)}
+.ivibez-public .clients,.ivibez-public .why-us,.ivibez-public .case-studies,.ivibez-public .contact{padding:100px 0;background:#fff}
+.ivibez-public .client-card{background:#fff;border-radius:10px;padding:28px 24px;box-shadow:var(--shadow-sm);border-left:4px solid var(--blue)}
+.ivibez-public .client-card:nth-child(even){border-left-color:var(--green)}
+.ivibez-public .client-card-title,.ivibez-public .why-card-title{font-family:var(--font-serif);font-size:18px;margin-bottom:8px}
+.ivibez-public .client-card-body,.ivibez-public .why-card-body{font-size:14px;color:#444;line-height:1.6}
+.ivibez-public .client-card-quote{font-size:13px;color:var(--blue);font-style:italic;margin-top:12px}
+.ivibez-public .process{padding:100px 0;background:var(--black)}
+.ivibez-public .process-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.ivibez-public .process-step{text-align:center;padding:0 20px}
+.ivibez-public .process-number{width:80px;height:80px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--font-serif);font-size:24px;font-weight:700;color:#fff;margin:0 auto 20px;background:var(--blue)}
+.ivibez-public .process-step:nth-child(even) .process-number{background:var(--green)}
+.ivibez-public .process-step-title{font-family:var(--font-serif);font-size:18px;color:#fff;margin-bottom:10px}
+.ivibez-public .process-step-body{font-size:14px;color:var(--gray);line-height:1.6}
+.ivibez-public .why-card{background:var(--gray);border-radius:10px;padding:32px 28px;border-top:4px solid var(--blue)}
+.ivibez-public .why-card:nth-child(even){border-top-color:var(--green)}
+.ivibez-public .testimonials,.ivibez-public .resources{padding:100px 0;background:var(--gray)}
+.ivibez-public .testimonial-card{background:#fff;border-radius:10px;padding:32px 28px;border-top:4px solid var(--green);box-shadow:var(--shadow-sm)}
+.ivibez-public .case-card{background:#fff;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,.08);overflow:hidden}
+.ivibez-public .case-card-top{height:8px;background:var(--blue)}
+.ivibez-public .case-green .case-card-top{background:var(--green)}
+.ivibez-public .case-black .case-card-top{background:var(--black)}
+.ivibez-public .case-card-body{padding:28px}
+.ivibez-public .case-title{font-family:var(--font-serif);font-size:18px;margin-bottom:12px}
+.ivibez-public .case-desc{font-size:14px;color:#444;line-height:1.6;margin-bottom:20px}
+.ivibez-public .case-result{font-size:14px;margin-bottom:8px}
+.ivibez-public .case-result::before{content:'✔ ';color:var(--green)}
+.ivibez-public .blog-card{background:#fff;border-radius:10px;overflow:hidden;box-shadow:var(--shadow-sm)}
+.ivibez-public .blog-card-body{padding:24px}
+.ivibez-public .blog-title{font-family:var(--font-serif);font-size:18px;margin-bottom:10px}
+.ivibez-public .blog-excerpt{font-size:14px;color:#555;line-height:1.6;margin-bottom:16px}
+.ivibez-public .final-cta{padding:100px 0;background:var(--blue);text-align:center}
+.ivibez-public .cta-card{background:#fff;border:2px solid var(--green);border-radius:10px;padding:32px 24px;text-align:left}
+.ivibez-public .cta-card-title{font-family:var(--font-serif);font-size:18px;margin-bottom:10px}
+.ivibez-public .cta-card-body{font-size:14px;color:#444;line-height:1.6;margin-bottom:20px}
+/* NAICS/gov/cards from CSS */
+.ivibez-public .green-check-list{list-style:none;padding:0}
+.ivibez-public .green-check-list li{padding-left:30px;position:relative;margin-bottom:14px}
+.ivibez-public .green-check-list li::before{content:'✔';position:absolute;left:0;color:#15803d;font-weight:bold}
+.ivibez-public .cert-box{background:#f0fdf4;border:1px solid #bbf7d0;padding:32px;border-radius:14px;margin-top:40px}
+.ivibez-public .naics-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:30px}
+.ivibez-public .naics-card{background:#fff;border:1.5px solid #bbf7d0;border-radius:16px;padding:30px;text-decoration:none;color:inherit;transition:all .3s}
+.ivibez-public .naics-card:hover{box-shadow:0 15px 35px rgba(0,0,0,.08);transform:translateY(-6px);border-color:#16a34a}
+.ivibez-public .naics-badge{display:inline-block;background:#dcfce7;color:#166534;font-size:13px;padding:6px 14px;border-radius:8px;font-family:monospace;font-weight:600}
+.ivibez-public .gov-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:30px}
+.ivibez-public .gov-card{background:#fff;padding:30px;border-radius:16px;border:1.5px solid #e5e7eb}
+.ivibez-public .gov-hero,.ivibez-public .svc-hero{padding:90px 20px;text-align:center;background:linear-gradient(135deg,#e0f2fe,#dbeafe)}
+.ivibez-public .gov-hero h1,.ivibez-public .svc-hero h1{font-family:var(--font-serif);font-size:42px;margin-bottom:20px}
+/* Hybrid footer exact */
+.ivibez-public .hybrid-footer{background:#0b1220;color:#cbd5e1;font-size:14px}
+.ivibez-public .footer-top-bar{height:4px;background:linear-gradient(90deg,#16a34a,#1d4ed8)}
+.ivibez-public .footer-wrapper{max-width:1100px;margin:0 auto;padding:70px 20px 60px;display:grid;grid-template-columns:1.5fr 1fr 1fr 1fr;gap:50px}
+.ivibez-public .footer-col h3{color:#fff;font-size:20px;margin-bottom:12px}
+.ivibez-public .footer-col h4{color:#fff;font-size:15px;margin-bottom:18px;text-transform:uppercase;letter-spacing:.6px}
+.ivibez-public .footer-col p{color:#94a3b8;line-height:1.6;margin-bottom:10px}
+.ivibez-public .footer-col a{display:block;margin-bottom:10px;color:#94a3b8;text-decoration:none}
+.ivibez-public .footer-col a:hover{color:#16a34a}
+.ivibez-public .tagline{color:#16a34a;font-weight:600}
+.ivibez-public .capability-btn{display:inline-block;margin-top:20px;padding:12px 20px;background:#16a34a;color:#fff;border-radius:8px;text-decoration:none;font-weight:600}
+.ivibez-public .footer-bottom{border-top:1px solid rgba(255,255,255,.08);padding:25px 20px}
+.ivibez-public .footer-bottom-inner{max-width:1100px;margin:0 auto;display:flex;justify-content:space-between;flex-wrap:wrap;gap:15px;color:#64748b}
+@media(max-width:1024px){.ivibez-public .services-grid,.ivibez-public .clients-grid,.ivibez-public .why-grid,.ivibez-public .case-grid,.ivibez-public .blog-grid,.ivibez-public .cta-cards-grid,.ivibez-public .testimonials-grid,.ivibez-public .gov-grid{grid-template-columns:repeat(2,1fr)}.ivibez-public .intro .container{grid-template-columns:1fr;gap:40px}.ivibez-public .process-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:768px){.ivibez-public .services-grid,.ivibez-public .clients-grid,.ivibez-public .why-grid,.ivibez-public .case-grid,.ivibez-public .blog-grid,.ivibez-public .cta-cards-grid,.ivibez-public .testimonials-grid,.ivibez-public .gov-grid,.ivibez-public .naics-grid,.ivibez-public .process-grid{grid-template-columns:1fr}.ivibez-public .section-title,.ivibez-public .section-title-white{font-size:28px}.ivibez-public .footer-wrapper{grid-template-columns:1fr}}

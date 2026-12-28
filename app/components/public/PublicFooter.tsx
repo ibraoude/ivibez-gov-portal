@@ -1,84 +1,14 @@
 import Link from "next/link";
-import {
-  CAGE,
-  EMAIL,
-  FOOTPRINT_LONG,
-  LOCATION,
-  FOOTER_LINKS,
-  NAV_LINKS,
-  PHONE_DISPLAY,
-  PHONE_HREF,
-  UEI,
-} from "./content";
-
-export default function PublicFooter() {
-  const year = new Date().getFullYear();
-
-  return (
-    <footer className="mt-5 bg-[#123A8F] pb-7 pt-11 text-[#c9dcee]">
-      <div className="mx-auto max-w-6xl px-5">
-        <div className="grid gap-8 md:grid-cols-[2fr_1fr_1fr]">
-          <div>
-            <h4 className="mb-3 font-bold text-white">iVIbeZ Solutions LLC</h4>
-            <p className="leading-relaxed">
-              Facility, janitorial, supply, and professional services for
-              government and commercial clients across {FOOTPRINT_LONG}.
-            </p>
-            <p className="mt-3">
-              SAM.gov Registered · UEI: {UEI} · CAGE: {CAGE}
-            </p>
-          </div>
-
-          <div>
-            <h4 className="mb-3 font-bold text-white">Pages</h4>
-            {NAV_LINKS.map((link) => (
-              <Link
-                key={link.href}
-                href={link.href}
-                className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
-              >
-                {link.label}
-              </Link>
-            ))}
-            {FOOTER_LINKS.map((link) => (
-              <Link key={link.href} href={link.href} className="block py-0.5 transition-colors hover:text-[#A5D6A7]">{link.label}</Link>
-            ))}
-            <a
-              href="/capability-statement.pdf"
-              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
-            >
-              Capability Statement (PDF)
-            </a>
-            <Link
-              href="/login"
-              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
-            >
-              Portal Login
-            </Link>
-          </div>
-
-          <div>
-            <h4 className="mb-3 font-bold text-white">Contact</h4>
-            <a
-              href={PHONE_HREF}
-              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
-            >
-              {PHONE_DISPLAY}
-            </a>
-            <a
-              href={`mailto:${EMAIL}`}
-              className="block break-all py-0.5 transition-colors hover:text-[#A5D6A7]"
-            >
-              {EMAIL}
-            </a>
-            <p className="py-0.5">{LOCATION}</p>
-          </div>
-        </div>
-
-        <div className="mt-8 border-t border-white/20 pt-4 text-sm text-[#93aec6]">
-          © {year} iVIbeZ Solutions LLC. All rights reserved.
-        </div>
-      </div>
-    </footer>
-  );
+import { CAGE, EMAIL, FOOTER_LINKS, NAV_LINKS, PHONE_DISPLAY, PHONE_HREF, UEI } from "./content";
+export default function PublicFooter(){
+ const year=new Date().getFullYear();
+ return(<footer className="hybrid-footer"><div className="footer-top-bar"/><div className="footer-wrapper">
+  <div className="footer-col"><h3>iVIbeZ Solutions LLC</h3><p className="tagline">Empowering Businesses. Closing Deals. Delivering Results.</p>
+  <p>Property, facility, professional, technology, and government solutions for homeowners, businesses, commercial organizations, and government agencies.</p>
+  <p>SAM.gov Registered · UEI: {UEI} · CAGE: {CAGE}</p>
+  <a href="/capability-statement.pdf" className="capability-btn">Capability Statement (PDF)</a></div>
+  <div className="footer-col"><h4>Pages</h4>{NAV_LINKS.map(l=><Link key={l.href} href={l.href}>{l.label}</Link>)}<Link href="/login">Portal Login</Link></div>
+  <div className="footer-col"><h4>Services</h4>{FOOTER_LINKS.slice(0,6).map(l=><Link key={l.href} href={l.href}>{l.label}</Link>)}</div>
+  <div className="footer-col"><h4>Contact</h4><a href={PHONE_HREF}>{PHONE_DISPLAY}</a><a href={`mailto:${EMAIL}`}>{EMAIL}</a><p>Glen Burnie, Maryland</p>{FOOTER_LINKS.slice(6).map(l=><Link key={l.href} href={l.href}>{l.label}</Link>)}</div>
+ </div><div className="footer-bottom"><div className="footer-bottom-inner"><span>© {year} iVIbeZ Solutions LLC. All rights reserved.</span><span><Link href="/privacy">Privacy</Link> · <Link href="/terms-of-use">Terms of Use</Link></span></div></div></footer>);
 }
