@@ -29,7 +29,7 @@ export default function HomePage(){return(<PublicShell>
 <div className="services-header"><span className="section-label">What We Do</span><h2 className="section-title">Property, Facility, Professional &amp; Technology Solutions</h2><div className="title-underline-center"/><p className="section-subtitle">Integrated services designed to support properties, projects, operations, technology, and long-term growth.</p></div>
 <div className="services-grid">{pillars.map(([cls,title,sub,list,href])=><div key={title} className={`service-card ${cls}`}><h3 className="service-card-title">{title}</h3><p className="service-card-subtitle">{sub}</p><ul className="service-list">{list.map(i=><li key={i}>{i}</li>)}</ul><Link href={href} className="btn btn-primary btn-sm">Explore {title}</Link></div>)}</div>
 </div></section>
-<section className="clients"><div className="container">
+<section className="clients" id="clients"><div className="container">
 <div className="clients-header"><span className="section-label">Who We Serve</span><h2 className="section-title">Partnering with Clients Across Industries</h2><div className="title-underline-center"/></div>
 <div className="clients-grid">{clients.map(([t,b,q])=><div key={t} className="client-card"><h3 className="client-card-title">{t}</h3><p className="client-card-body">{b}</p><p className="client-card-quote">&ldquo;{q}&rdquo;</p></div>)}</div>
 </div></section>

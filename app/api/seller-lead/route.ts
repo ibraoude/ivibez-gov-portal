@@ -32,12 +32,17 @@ export async function POST(req: Request) {
       return Response.json({ success: false, error: "invalid_body" }, { status: 400 });
     }
     const { captchaToken } = body as Record<string, unknown>;
-    if (typeof captchaToken !== "string" || !captchaToken) {
-      return Response.json({ success: false, error: "captcha_failed" }, { status: 400 });
-    }
-    const captcha = await verifyRecaptchaV3({ token: captchaToken });
-    if (!captcha.ok || (captcha.score ?? 0) < 0.5) {
-      return Response.json({ success: false, error: "captcha_failed" }, { status: 403 });
+    if (process.env.RECAPTCHA_SECRET_KEY) {
+      if (typeof captchaToken !== "string" || !captchaToken) {
+        return Response.json({ success: false, error: "captcha_failed" }, { status: 400 });
+      }
+      const captcha = await verifyRecaptchaV3({ token: captchaToken, expectedAction: "seller_lead" });
+      if (!captcha.ok || (captcha.score ?? 0) < 0.5) {
+        return Response.json({ success: false, error: "captcha_failed" }, { status: 403 });
+      }
+    } else {
+      // Captcha not configured: rate limit + allowlist validation above/below still apply.
+      console.warn("[seller-lead] RECAPTCHA_SECRET_KEY unset; captcha check skipped");
     }
 
     const lead: Record<string, unknown> = {};
