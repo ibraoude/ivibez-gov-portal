@@ -4,9 +4,9 @@ import type { FormEvent } from "react";
 import { EMAIL } from "./content";
 
 const labelClass =
-  "mb-1.5 mt-4 block font-bold text-[#0a2342] dark:text-white";
+  "mb-1.5 mt-4 block font-bold text-[#123A8F] dark:text-white";
 const inputClass =
-  "w-full rounded-[10px] border border-[#b9c9d6] bg-white px-3 py-3 text-[#17212b] outline-none transition-shadow focus:border-[#0e7c86] focus:ring-4 focus:ring-[#bfeef1] dark:border-white/15 dark:bg-neutral-900 dark:text-gray-100 dark:focus:ring-[#0e7c86]/40";
+  "w-full rounded-[10px] border border-[#b9c9d6] bg-white px-3 py-3 text-[#17212b] outline-none transition-shadow focus:border-[#2E7D32] focus:ring-4 focus:ring-[#C8E6C9] dark:border-white/15 dark:bg-neutral-900 dark:text-gray-100 dark:focus:ring-[#2E7D32]/40";
 
 /**
  * Mailto-based inquiry form: submitting opens the visitor's email app
@@ -41,7 +41,7 @@ export default function ContactForm() {
       onSubmit={handleSubmit}
       className="rounded-[14px] border border-[#dbe5ec] bg-white p-7 dark:border-white/10 dark:bg-white/5"
     >
-      <h2 className="text-[1.4rem] font-bold text-[#0a2342] dark:text-white">
+      <h2 className="text-[1.4rem] font-bold text-[#123A8F] dark:text-white">
         Send an inquiry
       </h2>
       <p className="mt-1 text-sm text-[#5b6b7a] dark:text-gray-400">
@@ -116,7 +116,7 @@ export default function ContactForm() {
       <p className="mt-5">
         <button
           type="submit"
-          className="inline-block rounded-[10px] bg-[#0e7c86] px-5 py-3 font-bold text-white transition-colors hover:bg-[#14a3ad]"
+          className="inline-block rounded-[10px] bg-[#2E7D32] px-5 py-3 font-bold text-white transition-colors hover:bg-[#43A047]"
         >
           Open Email to Send
         </button>

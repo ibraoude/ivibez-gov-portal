@@ -15,9 +15,28 @@ export const FOOTPRINT_LONG =
 
 export const NAV_LINKS = [
   { href: "/", label: "Home" },
+  { href: "/about", label: "About" },
   { href: "/services", label: "Services" },
-  { href: "/government-contracting", label: "Government Contracting" },
+  { href: "/property-solutions", label: "Property" },
+  { href: "/facility-solutions", label: "Facilities" },
+  { href: "/government-contracting", label: "Government" },
+  { href: "/faq", label: "FAQ" },
   { href: "/contact", label: "Contact" },
+] as const;
+
+export const FOOTER_LINKS = [
+  { href: "/seller", label: "Sell Your Property" },
+  { href: "/realtors", label: "Realtors" },
+  { href: "/investors", label: "Investors" },
+  { href: "/real-estate-services", label: "Real Estate Services" },
+  { href: "/facility-services", label: "Facility Services by NAICS" },
+  { href: "/gov-home", label: "Government Services" },
+  { href: "/appointments", label: "Appointments" },
+  { href: "/referral-form", label: "Refer a Seller ($500)" },
+  { href: "/reviews", label: "Reviews & Referrals" },
+  { href: "/contact-us-gov", label: "Contracting Inquiries" },
+  { href: "/privacy", label: "Privacy" },
+  { href: "/terms-of-use", label: "Terms of Use" },
 ] as const;
 
 export type Service = {

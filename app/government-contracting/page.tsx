@@ -105,7 +105,7 @@ export default function GovernmentContractingPage() {
           <div className="mt-6 overflow-x-auto rounded-[14px] border border-[#dbe5ec] dark:border-white/10">
             <table className="w-full border-collapse bg-white dark:bg-white/5">
               <thead>
-                <tr className="bg-[#0a2342] text-left text-white">
+                <tr className="bg-[#123A8F] text-left text-white">
                   <th className="px-4 py-3.5 font-bold">NAICS</th>
                   <th className="px-4 py-3.5 font-bold">Description</th>
                 </tr>
@@ -128,14 +128,14 @@ export default function GovernmentContractingPage() {
             For our full capability statement,{" "}
             <a
               href="/capability-statement.pdf"
-              className="font-semibold text-[#0e7c86] hover:underline dark:text-[#7fe3ea]"
+              className="font-semibold text-[#2E7D32] hover:underline dark:text-[#A5D6A7]"
             >
               download the PDF
             </a>{" "}
             or email{" "}
             <a
               href={`mailto:${EMAIL}`}
-              className="font-semibold text-[#0e7c86] hover:underline dark:text-[#7fe3ea]"
+              className="font-semibold text-[#2E7D32] hover:underline dark:text-[#A5D6A7]"
             >
               {EMAIL}
             </a>

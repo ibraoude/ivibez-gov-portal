@@ -67,7 +67,7 @@ export default function ServicesPage() {
               />
             </div>
 
-            <aside className="rounded-[14px] bg-[#0a2342] p-7 text-white">
+            <aside className="rounded-[14px] bg-[#123A8F] p-7 text-white">
               <h3 className="mb-3 text-lg font-bold">Service footprint</h3>
               <p>{FOOTPRINT_LONG}</p>
               <p className="mb-5 mt-2 text-[#c9dcee]">Based in Glen Burnie, MD.</p>

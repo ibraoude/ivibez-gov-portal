@@ -4,6 +4,7 @@ import {
   EMAIL,
   FOOTPRINT_LONG,
   LOCATION,
+  FOOTER_LINKS,
   NAV_LINKS,
   PHONE_DISPLAY,
   PHONE_HREF,
@@ -14,7 +15,7 @@ export default function PublicFooter() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="mt-5 bg-[#0a2342] pb-7 pt-11 text-[#c9dcee]">
+    <footer className="mt-5 bg-[#123A8F] pb-7 pt-11 text-[#c9dcee]">
       <div className="mx-auto max-w-6xl px-5">
         <div className="grid gap-8 md:grid-cols-[2fr_1fr_1fr]">
           <div>
@@ -34,20 +35,23 @@ export default function PublicFooter() {
               <Link
                 key={link.href}
                 href={link.href}
-                className="block py-0.5 transition-colors hover:text-[#7fe3ea]"
+                className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
               >
                 {link.label}
               </Link>
             ))}
+            {FOOTER_LINKS.map((link) => (
+              <Link key={link.href} href={link.href} className="block py-0.5 transition-colors hover:text-[#A5D6A7]">{link.label}</Link>
+            ))}
             <a
               href="/capability-statement.pdf"
-              className="block py-0.5 transition-colors hover:text-[#7fe3ea]"
+              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
             >
               Capability Statement (PDF)
             </a>
             <Link
               href="/login"
-              className="block py-0.5 transition-colors hover:text-[#7fe3ea]"
+              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
             >
               Portal Login
             </Link>
@@ -57,13 +61,13 @@ export default function PublicFooter() {
             <h4 className="mb-3 font-bold text-white">Contact</h4>
             <a
               href={PHONE_HREF}
-              className="block py-0.5 transition-colors hover:text-[#7fe3ea]"
+              className="block py-0.5 transition-colors hover:text-[#A5D6A7]"
             >
               {PHONE_DISPLAY}
             </a>
             <a
               href={`mailto:${EMAIL}`}
-              className="block break-all py-0.5 transition-colors hover:text-[#7fe3ea]"
+              className="block break-all py-0.5 transition-colors hover:text-[#A5D6A7]"
             >
               {EMAIL}
             </a>

@@ -41,13 +41,13 @@ export default function ContactPage() {
           </h1>
           <p className="max-w-3xl text-lg text-[#d6e6f2]">
             Call{" "}
-            <a href={PHONE_HREF} className="font-semibold text-[#7fe3ea] hover:underline">
+            <a href={PHONE_HREF} className="font-semibold text-[#A5D6A7] hover:underline">
               {PHONE_DISPLAY}
             </a>{" "}
             or email{" "}
             <a
               href={`mailto:${EMAIL}`}
-              className="font-semibold text-[#7fe3ea] hover:underline"
+              className="font-semibold text-[#A5D6A7] hover:underline"
             >
               {EMAIL}
             </a>
@@ -66,7 +66,7 @@ export default function ContactPage() {
               {
                 label: "Phone",
                 value: (
-                  <a href={PHONE_HREF} className="text-[#7fe3ea] hover:underline">
+                  <a href={PHONE_HREF} className="text-[#A5D6A7] hover:underline">
                     {PHONE_DISPLAY}
                   </a>
                 ),
@@ -74,7 +74,7 @@ export default function ContactPage() {
               {
                 label: "Email",
                 value: (
-                  <a href={`mailto:${EMAIL}`} className="text-[#7fe3ea] hover:underline">
+                  <a href={`mailto:${EMAIL}`} className="text-[#A5D6A7] hover:underline">
                     {EMAIL}
                   </a>
                 ),

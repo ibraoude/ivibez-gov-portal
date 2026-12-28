@@ -14,7 +14,7 @@ export default function CompanyPanel({
   children?: ReactNode;
 }) {
   return (
-    <aside className="rounded-[14px] bg-[#0a2342] p-7 text-white">
+    <aside className="rounded-[14px] bg-[#123A8F] p-7 text-white">
       <h3 className="mb-4 text-lg font-bold">{title}</h3>
       <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2">
         {rows.map((row) => (
@@ -45,7 +45,7 @@ export function CheckList({ items }: { items: ReactNode[] }) {
       {items.map((item, index) => (
         <li
           key={index}
-          className="relative py-1.5 pl-8 text-[#33475b] before:absolute before:left-0 before:font-black before:text-[#0e7c86] before:content-['✓'] dark:text-gray-300 dark:before:text-[#7fe3ea]"
+          className="relative py-1.5 pl-8 text-[#33475b] before:absolute before:left-0 before:font-black before:text-[#2E7D32] before:content-['✓'] dark:text-gray-300 dark:before:text-[#A5D6A7]"
         >
           {item}
         </li>

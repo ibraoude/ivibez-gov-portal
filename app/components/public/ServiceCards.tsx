@@ -28,13 +28,13 @@ export default function ServiceCards() {
             key={service.title}
             className="rounded-[14px] border border-[#dbe5ec] bg-white p-6 shadow-[0_4px_18px_rgba(10,35,66,0.05)] dark:border-white/10 dark:bg-white/5"
           >
-            <div className="mb-3.5 grid h-12 w-12 place-items-center rounded-xl bg-[#e3f4f5] text-[#0e7c86] dark:bg-[#0e7c86]/20 dark:text-[#7fe3ea]">
+            <div className="mb-3.5 grid h-12 w-12 place-items-center rounded-xl bg-[#e3f4f5] text-[#2E7D32] dark:bg-[#2E7D32]/20 dark:text-[#A5D6A7]">
               <Icon className="h-6 w-6" aria-hidden />
             </div>
-            <div className="text-[0.8rem] font-extrabold uppercase tracking-wide text-[#0e7c86] dark:text-[#7fe3ea]">
+            <div className="text-[0.8rem] font-extrabold uppercase tracking-wide text-[#2E7D32] dark:text-[#A5D6A7]">
               {service.naics}
             </div>
-            <h3 className="mb-2 mt-1 text-lg font-bold text-[#0a2342] dark:text-white">
+            <h3 className="mb-2 mt-1 text-lg font-bold text-[#123A8F] dark:text-white">
               {service.title}
             </h3>
             <p className="text-[#5b6b7a] dark:text-gray-400">
