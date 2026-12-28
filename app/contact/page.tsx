@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { seoMetadata } from "@/lib/seo";
 import PublicShell, {
   btnPrimary,
   eyebrow,
@@ -19,16 +20,7 @@ import {
 const DESCRIPTION =
   "Contact Army Reserve–owned iVIbeZ Solutions LLC in Maryland. Call 302-468-7119 or email Contact@ivibezsolutions.com.";
 
-export const metadata: Metadata = {
-  title: "Contact",
-  description: DESCRIPTION,
-  alternates: { canonical: "/contact" },
-  openGraph: {
-    title: "Contact | iVIbeZ Solutions LLC",
-    description: DESCRIPTION,
-    url: "/contact",
-  },
-};
+export const metadata: Metadata = seoMetadata({title:"Contact iVIbeZ Solutions — Sell a House or Request Services",description:"Contact iVIbeZ at Contact@ivibezsolutions.com or 302-468-7119 to sell your Maryland house as-is or request facility, professional, and government services.",path:"/contact",keywords:["sell my house fast Maryland","iVIbeZ Solutions","Maryland services"]});
 
 export default function ContactPage() {
   return (

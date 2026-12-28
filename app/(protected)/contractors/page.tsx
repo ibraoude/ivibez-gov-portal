@@ -5,13 +5,16 @@
 // login sees only their own record, documents and assignments (RLS).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { displayName, hasRealName, type NameLike } from "@/lib/display-name";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
 
 type Contractor = {
-  id: string; company_name: string; contact_name: string | null; email: string | null;
+  id: string; profile_id: string | null;
+  company_name: string; contact_name: string | null; email: string | null;
   phone: string | null; trade: string | null; status: string; w9_on_file: boolean;
   agreement_signed: boolean; insurance_expiry: string | null; license_expiry: string | null;
   payout_method: string | null;
@@ -29,6 +32,7 @@ const soon = (d: string | null) =>
 export default function ContractorsPage() {
   const { profile, loading } = useProfile();
   const [contractors, setContractors] = useState<Contractor[]>([]);
+  const [profileNames, setProfileNames] = useState<Record<string, NameLike>>({});
   const [docs, setDocs] = useState<Doc[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [selected, setSelected] = useState<Contractor | null>(null);
@@ -44,11 +48,32 @@ export default function ContractorsPage() {
       supabase.from("contractor_assignments").select("*").order("created_at", { ascending: false }),
     ]);
     if (c.error) setError(c.error.message); else { setContractors(c.data ?? []); setError(""); }
+    const profileIds = (c.data ?? [])
+      .map((r: Contractor) => r.profile_id)
+      .filter((id: string | null): id is string => Boolean(id));
+    if (profileIds.length > 0) {
+      const { data: nameRows } = await supabase.from("profiles")
+        .select("id, first_name, last_name, full_name, email")
+        .in("id", profileIds);
+      const names: Record<string, NameLike> = {};
+      (nameRows ?? []).forEach((r: { id: string } & NonNullable<NameLike>) => {
+        names[r.id] = r;
+      });
+      setProfileNames(names);
+    } else {
+      setProfileNames({});
+    }
     if (!d.error) setDocs(d.data ?? []);
     if (!a.error) setAssignments(a.data ?? []);
   }, []);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
+
+  // Actual contact full name from the linked profile when known.
+  const contactName = (c: Contractor) => {
+    const linked = c.profile_id ? profileNames[c.profile_id] : null;
+    return hasRealName(linked) ? displayName(linked) : (c.contact_name ?? "");
+  };
 
   const expiring = useMemo(() =>
     contractors.filter((c) => soon(c.insurance_expiry) || soon(c.license_expiry)).length +
@@ -140,8 +165,17 @@ export default function ContractorsPage() {
                 {contractors.map((c) => (
                   <tr key={c.id} onClick={() => setSelected(c)}
                     className={`cursor-pointer border-b hover:bg-emerald-50/50 ${selected?.id === c.id ? "bg-emerald-50" : ""}`}>
-                    <td className="px-4 py-3"><span className="font-semibold text-[#0a1f44]">{c.company_name}</span>
-                      <span className="block text-xs text-slate-500">{[c.contact_name, c.email, c.phone].filter(Boolean).join(" · ")}</span></td>
+                    <td className="px-4 py-3">
+                      <Link
+                        href={`/contractors/${c.id}`}
+                        onClick={(ev) => ev.stopPropagation()}
+                        className="inline-flex min-h-11 items-center font-semibold text-[#0a1f44] underline"
+                        aria-label={`Open profile for ${c.company_name}`}
+                      >
+                        {c.company_name}
+                      </Link>
+                      <span className="block text-xs text-slate-500">{[contactName(c), c.email, c.phone].filter(Boolean).join(" · ")}</span>
+                    </td>
                     <td className="px-4 py-3">{c.trade ?? "—"}</td>
                     <td className="px-4 py-3 text-xs">
                       W-9 {c.w9_on_file ? "✓" : "✗"} · Agreement {c.agreement_signed ? "✓" : "✗"}
@@ -163,7 +197,7 @@ export default function ContractorsPage() {
               <div className={card}>
                 <h2 className="text-lg font-bold text-[#0a1f44]">{selected.company_name}</h2>
                 <p className="text-sm text-slate-500">
-                  {[selected.contact_name, selected.email, selected.phone, selected.trade].filter(Boolean).join(" · ") || "—"}
+                  {[contactName(selected), selected.email, selected.phone, selected.trade].filter(Boolean).join(" · ") || "—"}
                 </p>
                 <label htmlFor="status" className={label}>Status</label>
                 <select id="status" className={input} value={selected.status}
@@ -192,7 +226,16 @@ export default function ContractorsPage() {
                 <label htmlFor="payout-method" className={label}>Payout method</label>
                 <input id="payout-method" className={input} defaultValue={selected.payout_method ?? ""}
                   onBlur={(e) => updateContractor(selected, { payout_method: e.target.value || null })} />
-                <button className={`${btnGhost} mt-4`} onClick={() => setSelected(null)}>Close</button>
+                <span className="mt-4 flex flex-wrap gap-2">
+                  <Link
+                    href={`/contractors/${selected.id}`}
+                    className={`${btnGhost} inline-flex min-h-11 items-center`}
+                    aria-label={`View full profile for ${selected.company_name}`}
+                  >
+                    View full profile
+                  </Link>
+                  <button className={`${btnGhost} min-h-11`} onClick={() => setSelected(null)}>Close</button>
+                </span>
               </div>
 
               <div className={card}>
@@ -291,7 +334,7 @@ export default function ContractorsPage() {
               <label htmlFor="payout-method-2" className={label}>Payout method</label>
               <input id="payout-method-2" className={input} placeholder="ACH, check, Zelle…" value={form.payout_method} onChange={(e) => setForm({ ...form, payout_method: e.target.value })} />
               <button className={`${btnGreen} mt-5 w-full`} type="submit">Start onboarding</button>
-              <p className="mt-3 text-xs text-slate-500">Tip: click a row for documents, expiry dates and assignments.</p>
+              <p className="mt-3 text-xs text-slate-500">Tip: click a row to edit documents, expiry dates and assignments; click the company name for its full profile.</p>
             </form>
           )}
         </div>

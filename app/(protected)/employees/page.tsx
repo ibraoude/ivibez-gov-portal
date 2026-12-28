@@ -1,15 +1,22 @@
 "use client";
 
 // Employees: admin create, role, 1099/W2 toggle, timesheets, pay runs.
+// Timesheet entry uses the shared calendar (month + week views, no future
+// dates); the approval table below keeps the no-self-approval rule.
 // Pay rates live in employee_pay — RLS owner/admin ONLY. Managers see the
 // roster without rates; employees see only their own record/timesheets.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import TimesheetCalendar, {
+  todayET, addDays, weekStartOf, fmtDay,
+} from "@/app/components/backoffice/TimesheetCalendar";
+import { Avatar } from "@/app/components/backoffice/profile-photo";
+import { displayName, hasRealName, type NameLike } from "@/lib/display-name";
 
 type Employee = {
   id: string; full_name: string; email: string | null; phone: string | null;
@@ -30,12 +37,18 @@ type Payment = {
 export default function EmployeesPage() {
   const { profile, loading } = useProfile();
   const [employees, setEmployees] = useState<Employee[]>([]);
+  // profile_id -> profiles.avatar_url (storage path or legacy http link)
+  const [photos, setPhotos] = useState<Record<string, string | null>>({});
+  // profile_id -> linked profile name fields (actual full name wins over
+  // the employee record name, which may predate the profile name)
+  const [profileNames, setProfileNames] = useState<Record<string, NameLike>>({});
   const [pay, setPay] = useState<Record<string, Pay>>({});
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [error, setError] = useState("");
   const [form, setForm] = useState({ full_name: "", email: "", phone: "", job_title: "", role: "employee", employment_type: "1099", start_date: "", pay_rate: "", pay_type: "hourly" });
-  const [tsForm, setTsForm] = useState({ employee_id: "", work_date: new Date().toISOString().slice(0, 10), hours: "", description: "", status: "submitted" });
+  const today = useMemo(() => todayET(), []);
+  const [tsForm, setTsForm] = useState({ employee_id: "", work_date: todayET(), hours: "", description: "", status: "submitted" });
   const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
 
   const load = useCallback(async () => {
@@ -45,6 +58,32 @@ export default function EmployeesPage() {
       supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
     ]);
     if (e.error) setError(e.error.message); else { setEmployees(e.data ?? []); setError(""); }
+    // Profile photos, fetched separately: before migration 0008 the
+    // avatar_url column may not exist — then initials avatars show.
+    const profileIds = (e.data ?? [])
+      .map((r: Employee) => r.profile_id)
+      .filter((id: string | null): id is string => Boolean(id));
+    if (profileIds.length > 0) {
+      const [{ data: profs }, { data: nameRows }] = await Promise.all([
+        supabase.from("profiles").select("id, avatar_url").in("id", profileIds),
+        supabase.from("profiles")
+          .select("id, first_name, last_name, full_name, email")
+          .in("id", profileIds),
+      ]);
+      const map: Record<string, string | null> = {};
+      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
+        map[p.id] = p.avatar_url;
+      });
+      setPhotos(map);
+      const names: Record<string, NameLike> = {};
+      (nameRows ?? []).forEach((p: { id: string } & NonNullable<NameLike>) => {
+        names[p.id] = p;
+      });
+      setProfileNames(names);
+    } else {
+      setPhotos({});
+      setProfileNames({});
+    }
     if (!t.error) setTimesheets(t.data ?? []);
     if (!p.error) setPayments(p.data ?? []);
     if (profile?.isAdmin) {
@@ -57,7 +96,15 @@ export default function EmployeesPage() {
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
-  const nameOf = (id: string | null) => employees.find((e) => e.id === id)?.full_name ?? "—";
+  // Actual full name from the linked profile when known.
+  const empName = (e: Employee) => {
+    const linked = e.profile_id ? profileNames[e.profile_id] : null;
+    return hasRealName(linked) ? displayName(linked) : displayName(e, "—");
+  };
+  const nameOf = (id: string | null) => {
+    const e = employees.find((x) => x.id === id);
+    return e ? empName(e) : "—";
+  };
 
   async function addEmployee(ev: React.FormEvent) {
     ev.preventDefault();
@@ -88,7 +135,7 @@ export default function EmployeesPage() {
 
   async function setPayRate(e: Employee) {
     const current = pay[e.id]?.pay_rate ?? "";
-    const value = window.prompt(`Pay rate for ${e.full_name} (admin-only, $/hour unless changed in DB pay_type)`, String(current));
+    const value = window.prompt(`Pay rate for ${empName(e)} (admin-only, $/hour unless changed in DB pay_type)`, String(current));
     if (value === null || !profile) return;
     const { error: err } = await supabase.from("employee_pay").upsert({
       employee_id: e.id, org_id: profile.org_id,
@@ -101,6 +148,10 @@ export default function EmployeesPage() {
   async function addTimesheet(ev: React.FormEvent) {
     ev.preventDefault();
     if (!profile?.org_id) return;
+    if (tsForm.work_date > today) {
+      setError("Future dates can't be logged — pick today or an earlier date.");
+      return;
+    }
     const emp = employees.find((e) => e.id === tsForm.employee_id);
     const { error: err } = await supabase.from("timesheets").insert({
       org_id: profile.org_id, employee_id: tsForm.employee_id || null,
@@ -156,9 +207,17 @@ export default function EmployeesPage() {
     t.profile_id === profile?.id ||
     employees.find((e) => e.id === t.employee_id)?.profile_id === profile?.id;
   const pendingTs = timesheets.filter((t) => t.status === "submitted" && !isOwnTs(t));
+  // Calendar badges/week total follow the employee chosen in the entry form.
+  const calEntries = tsForm.employee_id
+    ? timesheets.filter((t) => t.employee_id === tsForm.employee_id)
+    : [];
+  const calWeekStart = weekStartOf(tsForm.work_date);
+  const calWeekHours = calEntries
+    .filter((t) => t.work_date >= calWeekStart && t.work_date <= addDays(calWeekStart, 6))
+    .reduce((sum, t) => sum + Number(t.hours || 0), 0);
 
   return (
-    <div className="mx-auto max-w-7xl p-6">
+    <div className="mx-auto min-w-0 max-w-7xl">
       <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Pay rates are visible to owner/admin only." />
       <p className="mb-6 flex flex-wrap gap-2">
         <Link href="/my-work" className={btnGhost}>My Work (my timesheet)</Link>
@@ -173,7 +232,7 @@ export default function EmployeesPage() {
         <Stat label="Timesheets to approve" value={pendingTs.length} />
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[1fr_360px]">
+      <div className="grid items-start gap-6 lg:grid-cols-[1fr_400px]">
         <div className="space-y-6">
           <div tabIndex={0} role="region" aria-label="Scrollable table" className={`${card} overflow-x-auto p-0`}>
             {employees.length === 0 ? <Empty text="No employees yet. Admin adds the first one on the right." /> : (
@@ -187,8 +246,22 @@ export default function EmployeesPage() {
                 <tbody>
                   {employees.map((e) => (
                     <tr key={e.id} className="border-b">
-                      <td className="px-4 py-3"><span className="font-semibold text-[#0a1f44]">{e.full_name}</span>
-                        <span className="block text-xs text-slate-500">{[e.job_title, e.email, e.phone].filter(Boolean).join(" · ")}</span></td>
+                      <td className="px-4 py-3">
+                        <Link
+                          href={`/employees/${e.id}`}
+                          className="flex min-h-11 items-center gap-3"
+                          aria-label={`Open profile for ${empName(e)}`}
+                        >
+                          <Avatar
+                            name={empName(e)}
+                            photo={e.profile_id ? photos[e.profile_id] : null}
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-semibold text-[#0a1f44] underline">{empName(e)}</span>
+                            <span className="block text-xs text-slate-500">{[e.job_title, e.email, e.phone].filter(Boolean).join(" · ")}</span>
+                          </span>
+                        </Link>
+                      </td>
                       <td className="px-4 py-3 capitalize">{e.role}</td>
                       <td className="px-4 py-3"><Badge text={e.employment_type} /></td>
                       {profile?.isAdmin && (
@@ -198,14 +271,24 @@ export default function EmployeesPage() {
                       )}
                       <td className="px-4 py-3"><Badge text={e.status} /></td>
                       <td className="px-4 py-3 text-right">
-                        {profile?.isAdmin && (
-                          <span className="flex justify-end gap-2">
-                            <button className={btnGhost} aria-label={`Switch ${e.full_name} to ${e.employment_type === "1099" ? "W2" : "1099"}`} onClick={() => toggleType(e)}>
+                        <span className="flex flex-wrap justify-end gap-2">
+                          <Link
+                            href={`/employees/${e.id}`}
+                            className={`${btnGhost} inline-flex min-h-11 items-center`}
+                            aria-label={`View profile for ${empName(e)}`}
+                          >
+                            View profile
+                          </Link>
+                          {profile?.isAdmin && (
+                            <>
+                            
+                            <button className={btnGhost} aria-label={`Switch ${empName(e)} to ${e.employment_type === "1099" ? "W2" : "1099"}`} onClick={() => toggleType(e)}>
                               Switch to {e.employment_type === "1099" ? "W2" : "1099"}
                             </button>
-                            <button className={btnGhost} aria-label={`Set pay rate for ${e.full_name}`} onClick={() => setPayRate(e)}>Pay rate</button>
-                          </span>
-                        )}
+                            <button className={btnGhost} aria-label={`Set pay rate for ${empName(e)}`} onClick={() => setPayRate(e)}>Pay rate</button>
+                            </>
+                          )}
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -237,8 +320,8 @@ export default function EmployeesPage() {
                             <span className="text-xs text-slate-500">Yours — another admin must approve</span>
                           ) : (
                             <span className="flex justify-end gap-2">
-                              <button className={btnGhost} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
-                              <button className={btnGhost} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
+                              <button className={`${btnGhost} min-h-11`} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
+                              <button className={`${btnGhost} min-h-11`} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
                             </span>
                           )
                         )}
@@ -319,26 +402,38 @@ export default function EmployeesPage() {
             <div className={card}><p className="text-sm text-slate-500">Only owner/admin can add employees or see pay rates.</p></div>
           )}
 
-          <form className={card} onSubmit={addTimesheet}>
+          <form className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-5" onSubmit={addTimesheet}>
             <h2 className="font-bold text-[#0a1f44]">Add timesheet entry</h2>
             <label htmlFor="employee" className={label}>Employee *</label>
-            <select id="employee" required className={input} value={tsForm.employee_id} onChange={(e) => setTsForm({ ...tsForm, employee_id: e.target.value })}>
+            <select id="employee" required className={`${input} min-h-11`} value={tsForm.employee_id} onChange={(e) => setTsForm({ ...tsForm, employee_id: e.target.value })}>
               <option value="">Choose employee</option>
-              {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+              {employees.map((e) => <option key={e.id} value={e.id}>{empName(e)}</option>)}
             </select>
-            <div className="grid grid-cols-2 gap-3">
-              <div><label htmlFor="work-date" className={label}>Work date</label>
-                <input id="work-date" type="date" required className={input} value={tsForm.work_date} onChange={(e) => setTsForm({ ...tsForm, work_date: e.target.value })} /></div>
-              <div><label htmlFor="hours" className={label}>Hours *</label>
-                <input id="hours" type="number" min="0" max="24" step="0.25" required className={input} value={tsForm.hours} onChange={(e) => setTsForm({ ...tsForm, hours: e.target.value })} /></div>
-            </div>
-            <label htmlFor="work-description" className={label}>Work description</label>
+            <p className={`${label}`}>Work date — pick a day</p>
+            <TimesheetCalendar
+              idPrefix="employees-cal"
+              entries={calEntries}
+              today={today}
+              selectedDate={tsForm.work_date}
+              onSelectDate={(date) => setTsForm((f) => ({ ...f, work_date: date }))}
+            />
+            <p className="mt-2 text-sm text-slate-500" role="status">
+              {tsForm.employee_id ? (
+                <>Badges show {nameOf(tsForm.employee_id)}&apos;s logged hours. Week of{" "}
+                  {fmtDay(calWeekStart)} total: <strong className="text-[#0a1f44]">{calWeekHours} hrs</strong>.</>
+              ) : (
+                "Choose an employee to see their logged hours on the calendar."
+              )}
+            </p>
+            <label htmlFor="hours" className={label}>Hours for {fmtDay(tsForm.work_date)} *</label>
+            <input id="hours" type="number" min="0" max="24" step="0.25" required className={`${input} min-h-11`} value={tsForm.hours} onChange={(e) => setTsForm({ ...tsForm, hours: e.target.value })} />
+            <label htmlFor="work-description" className={label}>Notes / project</label>
             <input id="work-description" className={input} value={tsForm.description} onChange={(e) => setTsForm({ ...tsForm, description: e.target.value })} />
             <label htmlFor="status" className={label}>Status</label>
-            <select id="status" className={input} value={tsForm.status} onChange={(e) => setTsForm({ ...tsForm, status: e.target.value })}>
+            <select id="status" className={`${input} min-h-11`} value={tsForm.status} onChange={(e) => setTsForm({ ...tsForm, status: e.target.value })}>
               <option value="draft">Draft</option><option value="submitted">Submitted for approval</option>
             </select>
-            <button className={`${btnPrimary} mt-5 w-full`} type="submit">Save entry</button>
+            <button className={`${btnPrimary} mt-5 min-h-11 w-full`} type="submit">Save entry for {fmtDay(tsForm.work_date)}</button>
           </form>
 
           {profile?.isAdmin && (
@@ -347,7 +442,7 @@ export default function EmployeesPage() {
               <label htmlFor="employee-2" className={label}>Employee *</label>
               <select id="employee-2" required className={input} value={payForm.employee_id} onChange={(e) => setPayForm({ ...payForm, employee_id: e.target.value })}>
                 <option value="">Choose employee</option>
-                {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.employment_type})</option>)}
+                {employees.map((e) => <option key={e.id} value={e.id}>{empName(e)} ({e.employment_type})</option>)}
               </select>
               <div className="grid grid-cols-2 gap-3">
                 <div><label htmlFor="period-start" className={label}>Period start</label>

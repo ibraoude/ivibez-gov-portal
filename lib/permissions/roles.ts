@@ -77,6 +77,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Onboarding", href: "/dashboard/onboarding", group: "Overview" },
       { label: "Analytics", href: "/dashboard/analytics", group: "Overview" },
       { label: "Audit Logs", href: "/audit", group: "System" },
+      { label: "Email Log", href: "/email-log", group: "System" },
       { label: "Vendor Dashboard", href: "/vendor/dashboard", group: "Operations" },
       { label: "Vendor Contracts", href: "/vendor/contracts", group: "Operations" },
       { label: "Payment Approvals", href: "/contracts/payment-approval", group: "Operations" },
@@ -85,7 +86,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -125,9 +126,10 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Profiles", href: "/settings/users", group: "People" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
+      { label: "Email Log", href: "/email-log", group: "System" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -168,7 +170,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -200,7 +202,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -222,7 +224,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Client Portal", href: "/client", group: "My Portal" },
       { label: "My Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -249,7 +251,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Profiles", href: "/settings/users", group: "People" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -273,7 +275,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Profiles", href: "/settings/users", group: "People" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
 
@@ -298,7 +300,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "My Payments", href: "/vendor/payments", group: "Finance" },
       { label: "My Requests", href: "/requests", group: "My Portal" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "Settings", href: "/settings/profile", group: "System" },
+      { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   }
 };

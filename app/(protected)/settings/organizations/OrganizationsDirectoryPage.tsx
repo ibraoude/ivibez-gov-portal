@@ -6,6 +6,9 @@ import type { Database, TablesInsert, TablesUpdate } from '@/types/database';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import { createClient } from '@/lib/supabase/client';
 import { getPermissions, Role } from '@/lib/permissions/roles';
+import {
+  LOGO_ACCEPT, uploadOrgLogo, validateLogoFile,
+} from '@/app/components/backoffice/logo-upload';
 
 import {
   Building2,
@@ -109,6 +112,9 @@ export default function OrganizationsDirectoryPage() {
   // Loaded organization details + editable draft
   const [organization, setOrganization] = useState<Organization | null>(null);
   const [draft, setDraft] = useState<Organization | null>(null);
+  // Pending logo: previewed locally, uploaded on Save changes (not before).
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [logoPreview, setLogoPreview] = useState<string | null>(null);
 
   // Create form (strings-only)
   const [newOrg, setNewOrg] = useState<OrgForm>({
@@ -254,6 +260,12 @@ export default function OrganizationsDirectoryPage() {
 
   // Load details on selection
   useEffect(() => {
+    setLogoFile(null);
+    setLogoPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (!selectedOrgId) {
       setOrganization(null);
       setDraft(null);
@@ -379,7 +391,24 @@ export default function OrganizationsDirectoryPage() {
     setSaving(true);
     setMessage(null);
 
+    // Pending logo uploads first, to the public 'org-logos' bucket
+    // (migration 0008); its URL is saved below. If the upload fails,
+    // nothing is saved and the preview stays so the user can retry —
+    // previously the upload error was vague and Save silently dropped
+    // logo_url from the payload, so logos never persisted.
+    let logoUrl = draft.logo_url ?? null;
+    if (logoFile) {
+      const { url, error: logoError } = await uploadOrgLogo(supabase, organization.id, logoFile);
+      if (logoError || !url) {
+        setSaving(false);
+        setMessage({ type: 'error', text: logoError ?? 'Logo upload failed. Nothing was saved.' });
+        return;
+      }
+      logoUrl = url;
+    }
+
     const payload: OrgUpdate = {
+      logo_url: logoUrl,
       // NOT NULL text → string
       name: toStr(draft.name),
       email: toStr(draft.email),
@@ -416,6 +445,12 @@ export default function OrganizationsDirectoryPage() {
 
     setOrganization({ ...organization, ...payload } as Organization);
     setDraft((d) => (d ? ({ ...d, ...payload } as Organization) : d));
+    setLogoFile(null);
+    setLogoPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setMessage({ type: 'success', text: 'Organization updated successfully.' });
 
     // reflect updated values in table
@@ -537,41 +572,42 @@ export default function OrganizationsDirectoryPage() {
     });
   }
 
-  // Logo upload to 'org-logos' bucket
-  async function onLogoSelected(file?: File | null) {
-    if (!file || !draft) return;
-
-    if (!file.type.startsWith('image/')) {
-      setMessage({ type: 'error', text: 'Please select an image file.' });
+  // Logo: validate + preview locally; the file uploads to the public
+  // 'org-logos' bucket when Save changes runs (see saveOrganization),
+  // and the public URL is saved to organizations.logo_url there.
+  function onLogoSelected(file?: File | null) {
+    if (!draft) return;
+    if (logoPreview) URL.revokeObjectURL(logoPreview);
+    if (!file) {
+      setLogoFile(null);
+      setLogoPreview(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setMessage({ type: 'error', text: 'Max logo size is 5 MB.' });
+    const validationError = validateLogoFile(file);
+    if (validationError) {
+      setLogoFile(null);
+      setLogoPreview(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setMessage({ type: 'error', text: validationError });
       return;
     }
+    setLogoFile(file);
+    setLogoPreview(URL.createObjectURL(file));
+    setMessage({
+      type: 'success',
+      text: 'Logo preview ready. Click Save changes to upload and save it.',
+    });
+  }
 
-    try {
-      const ext = file.name.split('.').pop() || 'jpg';
-      const path = `${draft.id ?? 'new'}/${Date.now()}.${ext}`;
-
-      const { error: uploadErr } = await supabase.storage
-        .from('org-logos')
-        .upload(path, file, { cacheControl: '3600', upsert: true });
-
-      if (uploadErr) {
-        setMessage({ type: 'error', text: 'Failed to upload logo.' });
-        return;
-      }
-
-      const { data: pub } = supabase.storage.from('org-logos').getPublicUrl(path);
-      const url = pub?.publicUrl || null;
-
-      setDraft((prev) => (prev ? { ...prev, logo_url: url } : prev));
-      setMessage({ type: 'success', text: 'Logo uploaded. Don’t forget to Save changes.' });
-    } catch (e) {
-      console.error(e);
-      setMessage({ type: 'error', text: 'Unexpected error uploading logo.' });
-    }
+  function onRemoveLogo() {
+    onLogoSelected(null);
+    // Clears the saved logo on the next Save changes.
+    setDraft((prev) => (prev ? { ...prev, logo_url: null } : prev));
+    setMessage({
+      type: 'success',
+      text: 'Logo will be removed when you click Save changes.',
+    });
   }
 
   // Invite link copy
@@ -631,6 +667,7 @@ export default function OrganizationsDirectoryPage() {
       {/* GLOBAL MESSAGE */}
       {message && (
         <div
+          role={message.type === 'error' ? 'alert' : 'status'}
           className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${
             message.type === 'success'
               ? 'border-green-200 bg-green-50 text-green-800'
@@ -805,31 +842,60 @@ export default function OrganizationsDirectoryPage() {
                 <div className="grid gap-6 md:grid-cols-[auto,1fr] md:items-start">
                   <div className="flex flex-col items-center gap-3">
                     <div className="relative h-24 w-24 overflow-hidden rounded-xl ring-1 ring-black/5 bg-gray-100">
-                      {draft.logo_url ? (
+                      {logoPreview || draft.logo_url ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={draft.logo_url} alt="Logo" className="h-full w-full object-cover" />
+                        <img
+                          src={logoPreview ?? draft.logo_url ?? ''}
+                          alt={
+                            logoPreview
+                              ? `Preview of new logo for ${draft.name ?? 'organization'}`
+                              : `Logo of ${draft.name ?? 'organization'}`
+                          }
+                          className="h-full w-full object-contain"
+                        />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-gray-500">
-                          <ImageIcon className="h-8 w-8" />
+                          <ImageIcon className="h-8 w-8" aria-hidden="true" />
+                          <span className="sr-only">No logo</span>
                         </div>
                       )}
                     </div>
                     {canEdit && (
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => fileInputRef.current?.click()}
-                          className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
-                        >
-                          <Upload className="mr-2 inline h-4 w-4" /> Upload Logo
-                        </button>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => onLogoSelected(e.target.files?.[0])}
-                        />
-                      </div>
+                      <>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="min-h-11 rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                            aria-describedby="org-logo-hint"
+                          >
+                            <Upload className="mr-2 inline h-4 w-4" aria-hidden="true" />
+                            {logoPreview || draft.logo_url ? 'Change Logo' : 'Upload Logo'}
+                          </button>
+                          {(logoPreview || draft.logo_url) && (
+                            <button
+                              type="button"
+                              onClick={onRemoveLogo}
+                              className="min-h-11 rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                              aria-label={`Remove logo for ${draft.name ?? 'organization'}`}
+                            >
+                              Remove
+                            </button>
+                          )}
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept={LOGO_ACCEPT}
+                            aria-label="Organization logo file"
+                            className="hidden"
+                            onChange={(e) => onLogoSelected(e.target.files?.[0])}
+                          />
+                        </div>
+                        <p id="org-logo-hint" className="max-w-44 text-center text-xs text-gray-500">
+                          PNG, JPG, WebP or SVG, up to 2 MB. Preview shows
+                          before you save; uploads on Save changes.
+                        </p>
+                      </>
                     )}
                   </div>
 

@@ -10,12 +10,10 @@
 // failed submission (the lead itself is already stored). When
 // RESEND_API_KEY is unset the inbox row is flagged not_configured.
 
-import { Resend } from "resend";
-import { isEmail, escapeHtml, escapeFilterValue } from "@/lib/security/validate";
+import { isEmail, escapeFilterValue } from "@/lib/security/validate";
+import { adminLeadAlertEmail, contactConfirmationEmail, serviceRequestConfirmationEmail, sellerLeadConfirmationEmail, contractorApplicationConfirmationEmail } from "@/lib/email/templates";
+import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
 
-const ADMIN_EMAIL = process.env.CONTACT_NOTIFY_EMAIL || "Contact@ivibezsolutions.com";
-const EMAIL_FROM =
-  process.env.EMAIL_FROM || "iVIbeZ Solutions <Contact@ivibezsolutions.com>";
 
 type EmailStatus = "queued" | "sent" | "failed" | "not_configured";
 
@@ -127,45 +125,36 @@ export async function recordWebsiteLead(
     }
     result.inboxId = saved.id;
 
-    if (process.env.RESEND_API_KEY) {
-      const resend = new Resend(process.env.RESEND_API_KEY);
-      try {
-        const { error } = await resend.emails.send({
-          from: EMAIL_FROM,
-          to: ADMIN_EMAIL,
-          replyTo: email,
-          subject: `${input.subject} — ${name}`,
-          html:
-            `<h2>${escapeHtml(input.subject)}</h2>` +
-            `<p><strong>Name:</strong> ${escapeHtml(name)}<br>` +
-            (input.company ? `<strong>Organization:</strong> ${escapeHtml(input.company)}<br>` : "") +
-            `<strong>Email:</strong> ${escapeHtml(email)}<br>` +
-            (input.phone ? `<strong>Phone:</strong> ${escapeHtml(input.phone)}<br>` : "") +
-            `<strong>Source page:</strong> ${escapeHtml(input.sourcePage)}</p>` +
-            `<p>${escapeHtml(input.message).replaceAll("\n", "<br>")}</p>` +
-            `<p>Saved in the dashboard Inbox${result.crmContactId ? " and CRM as a lead" : ""}.</p>`,
-        });
-        result.adminEmailStatus = error ? "failed" : "sent";
-      } catch {
-        result.adminEmailStatus = "failed";
-      }
-      try {
-        const { error } = await resend.emails.send({
-          from: EMAIL_FROM,
-          to: email,
-          subject: "We received your message — iVIbeZ Solutions LLC",
-          html:
-            `<p>Hi ${escapeHtml(name)},</p>` +
-            `<p>Thank you for contacting iVIbeZ Solutions LLC. We received your ` +
-            `${escapeHtml(input.subject.toLowerCase())} and will reply shortly.</p>` +
-            `<p>For anything urgent, call 302-468-7119.</p>` +
-            `<p>— iVIbeZ Solutions LLC, Maryland</p>`,
-        });
-        result.clientEmailStatus = error ? "failed" : "sent";
-      } catch {
-        result.clientEmailStatus = "failed";
-      }
-    }
+    const lead = {
+      name, email, phone: input.phone ?? null, company: input.company ?? null,
+      service: input.service ?? null, subject: input.subject,
+      message: input.message, sourcePage: input.sourcePage,
+      savedNote: `Saved in the dashboard Inbox${result.crmContactId ? " and CRM as a lead" : ""}. Reply to this email to reach the sender.`,
+    };
+    result.adminEmailStatus = await sendRenderedEmail({
+      to: ADMIN_EMAIL, replyTo: email, email: adminLeadAlertEmail(lead),
+      template: "admin_lead_alert", organizationId: orgId,
+    });
+    const confirmationTemplate =
+      input.crmSource === "seller-lead-sheet"
+        ? "seller_lead_confirmation"
+        : input.crmSource === "service-request"
+          ? "service_request_confirmation"
+          : input.crmSource === "contractor-application"
+            ? "contractor_application_confirmation"
+            : "contact_confirmation";
+    const confirmation =
+      input.crmSource === "seller-lead-sheet"
+        ? sellerLeadConfirmationEmail({ name, property: input.serviceInterest ?? null })
+        : input.crmSource === "service-request"
+          ? serviceRequestConfirmationEmail({ name, service: input.service ?? null })
+          : input.crmSource === "contractor-application"
+            ? contractorApplicationConfirmationEmail({ name, trade: input.serviceInterest ?? null })
+            : contactConfirmationEmail({ name, service: input.service ?? null });
+    result.clientEmailStatus = await sendRenderedEmail({
+      to: email, email: confirmation,
+      template: confirmationTemplate, organizationId: orgId,
+    });
 
     await supabase
       .from("inbox_messages")

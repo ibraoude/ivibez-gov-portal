@@ -2,7 +2,8 @@ import { secureRoute, RouteError } from "@/lib/security/secure-route";
 import { isEmail, isUuid } from "@/lib/security/validate";
 import { NextRequest } from "next/server";
 import { logAudit } from "@/lib/audit/log-audit";
-import { Resend } from "resend";
+import { teamInviteEmail } from "@/lib/email/templates";
+import { sendRenderedEmail } from "@/lib/email/send";
 import crypto from "crypto";
 
 type SecureContext = {
@@ -131,34 +132,19 @@ export async function POST(req: NextRequest) {
          2️⃣ SEND EMAIL
       =============================== */
 
-      const resend = new Resend(process.env.RESEND_API_KEY!);
-
       const inviteUrl = `${process.env.NEXT_PUBLIC_APP_URL}/invite/accept?token=${token}`;
 
-      try {
-        await resend.emails.send({
-          from: "Compliance Portal <no-reply@ivibezsolutions.com>",
-          to: email,
-          subject: "You’ve been invited to join the Compliance Platform",
-          html: `
-            <div style="font-family: Arial; padding: 30px;">
-              <h2>You’ve been invited</h2>
-              <p>You have been invited to join your organization.</p>
-
-              <a href="${inviteUrl}"
-                 style="display:inline-block;padding:12px 24px;background:#1e40af;color:white;text-decoration:none;border-radius:6px;">
-                 Accept Invitation
-              </a>
-
-              <p style="margin-top:20px;font-size:12px;color:#666;">
-                This link expires in 7 days.
-              </p>
-            </div>
-          `,
-        });
-      } catch (emailError) {
-        console.error("Invite email failed:", emailError);
-      }
+      const kind = role === "vendor" ? "contractor" : role === "client" ? "client" : "team";
+      const emailStatus = await sendRenderedEmail({
+        to: email,
+        email: teamInviteEmail({ inviteUrl, role, kind, expiresDays: 7 }),
+        template: "team_invite",
+        organizationId: orgId,
+        sentBy: user.id,
+        // Invite token must never land in email_logs (0011).
+        redactValues: [token, inviteUrl],
+      });
+      if (emailStatus !== "sent") console.error("Invite email not sent:", emailStatus);
 
       /* ===============================
          3️⃣ AUDIT LOG

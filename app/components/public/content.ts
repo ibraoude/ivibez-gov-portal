@@ -60,8 +60,8 @@ export const SERVICE_MENU = [
   },
   {
     href: "/seller",
-    label: "Seller",
-    description: "Sell your property as-is, in any condition",
+    label: "Sell Your House Fast in Maryland",
+    description: "Cash offer for your home as-is, in any condition — no repairs, no obligation",
   },
 ] as const;
 
@@ -89,7 +89,7 @@ export const NAICS_PAGES = [
 ] as const;
 
 export const FOOTER_LINKS = [
-  { href: "/seller", label: "Sell Your Property" },
+  { href: "/seller", label: "Sell Your House Fast in Maryland" },
   { href: "/realtors", label: "Realtors" },
   { href: "/investors", label: "Investors" },
   { href: "/real-estate-services", label: "Real Estate Services" },
@@ -162,27 +162,18 @@ export const NAICS_CODES = [
 
 export const ORGANIZATION_JSON_LD = {
   "@context": "https://schema.org",
-  "@type": "Organization",
-  name: COMPANY_NAME,
-  url: `${SITE_URL}/`,
-  email: EMAIL,
-  telephone: "+1-302-468-7119",
-  // No addressLocality: the public site names Maryland only, not a city.
-  address: {
-    "@type": "PostalAddress",
-    addressRegion: "MD",
-    addressCountry: "US",
-  },
-  areaServed: [
-    "Maryland",
-    "Delaware",
-    "Virginia",
-    "Washington, D.C.",
-    "Pennsylvania",
-    "New Jersey",
-  ],
-  identifier: [
-    { "@type": "PropertyValue", name: "UEI", value: UEI },
-    { "@type": "PropertyValue", name: "CAGE", value: CAGE },
+  "@graph": [
+    { "@type": ["Organization","LocalBusiness"], "@id": `${SITE_URL}/#organization`, name: COMPANY_NAME, legalName: COMPANY_NAME,
+      url: `${SITE_URL}/`, email: EMAIL, telephone: "+1-302-468-7119",
+      logo: `${SITE_URL}/logo.png`, image: `${SITE_URL}/images/og-ivibez-solutions-maryland-property-facility-services.webp`,
+      description: "Maryland-based property solutions, cash home buying, facility, professional, technology, and SAM.gov-registered government contracting services.",
+      slogan: "Property. Projects. Professional Services.",
+      address: { "@type": "PostalAddress", addressRegion: "MD", addressCountry: "US" },
+      areaServed: ["Maryland","Washington, D.C.","Virginia","Delaware","Pennsylvania","New Jersey"].map((name)=>({"@type":"AdministrativeArea",name})),
+      contactPoint: { "@type":"ContactPoint", telephone:"+1-302-468-7119", email:EMAIL, contactType:"customer service", areaServed:"US", availableLanguage:"English" },
+      openingHoursSpecification: { "@type":"OpeningHoursSpecification", dayOfWeek:["Monday","Tuesday","Wednesday","Thursday","Friday"], opens:"08:00", closes:"18:00" },
+      knowsAbout: ["Selling a house as-is in Maryland","Cash home offers","Property solutions","Janitorial services","Facility support","Government contracting"],
+      identifier: [ { "@type": "PropertyValue", name: "UEI", value: UEI }, { "@type": "PropertyValue", name: "CAGE", value: CAGE } ] },
+    { "@type": "WebSite", "@id": `${SITE_URL}/#website`, url: `${SITE_URL}/`, name: COMPANY_NAME, publisher: { "@id": `${SITE_URL}/#organization` }, inLanguage: "en-US" },
   ],
 } as const;

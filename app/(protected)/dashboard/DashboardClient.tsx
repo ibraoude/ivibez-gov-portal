@@ -23,6 +23,7 @@ import { motion, AnimatePresence, animate } from "framer-motion";
 import { AreaChart, Area, ResponsiveContainer, LineChart, Line } from "recharts";
 import { createClient } from "@/lib/supabase/client";
 import OrganizationOnboarding from "@/app/components/OrganizationOnboarding";
+import { greetingFirstName, type NameLike } from "@/lib/display-name";
 
 const supabase = createClient();
 
@@ -108,6 +109,7 @@ export default function DashboardClient({
   const [loading] = useState(false);
   const [hasOrg, setHasOrg] = useState<boolean | null>(null);
   const [orgId, setOrgId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState<NameLike>(null);
 
   useEffect(() => {
     // Keep data fresh with Realtime; no auth gating here
@@ -136,7 +138,7 @@ export default function DashboardClient({
 
       const { data, error } = await supabase
         .from("profiles")
-        .select("org_id")
+        .select("org_id, first_name, last_name, full_name, email")
         .eq("id", user.id)
         .maybeSingle();
 
@@ -147,6 +149,7 @@ export default function DashboardClient({
       }
 
       setOrgId(data?.org_id ?? null);
+      setProfileName(data ?? null);
       setHasOrg(!!data?.org_id);
     }
 
@@ -289,7 +292,7 @@ export default function DashboardClient({
   })();
 
 
-  const firstName = user?.email?.split("@")[0] ?? "there";
+  const firstName = greetingFirstName(profileName);
   if (hasOrg === null) {
     return (
       <div className="min-h-screen flex items-center justify-center text-gray-500">

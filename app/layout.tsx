@@ -18,18 +18,16 @@ export const metadata: Metadata = {
   },
   description:
     "iVIbeZ Solutions LLC — SAM.gov registered janitorial, facility support, paper supplies, secure data destruction, and professional services in MD, DE, VA, DC, PA, and NJ. UEI FBS8CKY5EDS5, CAGE 19VS8.",
+  keywords: ["sell my house fast Maryland","cash offer for house Maryland","sell house as-is","property solutions Maryland","janitorial services Maryland","facility support","government contracting","SAM.gov registered"],
+  robots: { index: true, follow: true, googleBot: { index: true, follow: true, "max-image-preview": "large", "max-snippet": -1 } },
   openGraph: {
-    type: "website",
-    siteName: "iVIbeZ Solutions LLC",
-    title:
-      "iVIbeZ Solutions LLC | Janitorial, Facility Support & Government Contracting",
-    description:
-      "iVIbeZ Solutions LLC — SAM.gov registered janitorial, facility support, paper supplies, secure data destruction, and professional services in MD, DE, VA, DC, PA, and NJ. UEI FBS8CKY5EDS5, CAGE 19VS8.",
+    type: "website", siteName: "iVIbeZ Solutions LLC", locale: "en_US",
+    title: "iVIbeZ Solutions LLC | Sell Your House Fast in Maryland, Facility & Government Services",
+    description: "Sell your Maryland home as-is for a fair cash offer, or engage SAM.gov-registered facility, professional, and government contracting services across MD, DC, VA, DE, PA, and NJ.",
     url: "/",
+    images: [{ url: "/images/og-ivibez-solutions-maryland-property-facility-services.webp", width: 1200, height: 630, alt: "iVIbeZ Solutions LLC property, facility and government services in Maryland" }],
   },
-  twitter: {
-    card: "summary",
-  },
+  twitter: { card: "summary_large_image", images: ["/images/og-ivibez-solutions-maryland-property-facility-services.webp"] },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -4,6 +4,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
+import ThemeToggle from "@/components/ThemeToggle";
 
 type Status = "loading" | "success" | "error";
 
@@ -89,10 +90,13 @@ export default function AcceptInviteClient() {
   }, [inviteToken, router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100 px-4 py-10 text-gray-900">
+    <div className="min-h-screen flex flex-col bg-gray-100 text-gray-900 dark:bg-[#0b1220] dark:text-[#e6edf7]">
       <a href="#main-content" className="skip-link">Skip to main content</a>
-      <main id="main-content" tabIndex={-1} className="w-full max-w-sm">
-      <div className="bg-white p-8 rounded-lg shadow-md w-full text-center">
+      <header className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+        <ThemeToggle />
+      </header>
+      <main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-sm flex-1 items-center px-4 py-10">
+      <div className="bg-white p-8 rounded-lg shadow-md w-full text-center dark:bg-[#111c30]">
         <h1 className="text-xl font-bold mb-4">Accept Invitation</h1>
         {status === "loading" && (
           <p role="status" className="text-gray-600">Processing invitation...</p>

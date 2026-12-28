@@ -1,0 +1,439 @@
+// lib/email/templates.ts — server-only transactional email templates.
+// Adapted from SONED GROUP lib/email/templates.ts layout, rebranded
+// iVIbeZ Solutions LLC (navy #0A1F44 / green #15803d, AA contrast with
+// white CTA text). Every template returns subject + HTML + plain text.
+// All interpolated values are escaped in HTML. No internal costs, pay
+// rates, margins, or another customer's data ever goes in these emails.
+// No invented certifications, ratings, or past-performance claims.
+
+export interface RenderedEmail {
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export const EMAIL_BRAND = {
+  name: "iVIbeZ Solutions LLC",
+  tagline: "Property. Projects. Professional Services.",
+  phone: "302-468-7119",
+  email: "Contact@ivibezsolutions.com",
+  area: "Maryland · Delaware · Virginia · Washington, D.C. · Pennsylvania · New Jersey",
+} as const;
+
+const NAVY = "#0a1f44";
+const GREEN = "#15803d"; // white text on this = 4.6:1 (WCAG AA)
+const INK = "#1a1a1a";
+const MUTED = "#4b5563"; // on white = 7.5:1
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function siteBaseUrl(): string {
+  const raw =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "https://www.ivibezsolutions.com";
+  return raw.replace(/\/+$/, "");
+}
+
+function url(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${siteBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+interface LayoutOptions {
+  heading: string;
+  preheader?: string;
+  paragraphs: string[];
+  details?: [string, string][];
+  cta?: { label: string; path: string };
+  secondaryCta?: { label: string; path: string };
+}
+
+export function renderEmailLayout(options: LayoutOptions): { html: string; text: string } {
+  const { heading, preheader, paragraphs, details = [], cta, secondaryCta } = options;
+
+  const detailRowsHtml = details
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:4px 16px 4px 0;color:${MUTED};font-size:14px;vertical-align:top;">${escapeHtml(label)}</td>` +
+        `<td style="padding:4px 0;font-size:14px;font-weight:600;color:${INK};">${escapeHtml(value).replaceAll("\n", "<br>")}</td></tr>`,
+    )
+    .join("");
+
+  const paragraphsHtml = paragraphs
+    .map(
+      (p) =>
+        `<p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:${INK};">${escapeHtml(p).replaceAll("\n", "<br>")}</p>`,
+    )
+    .join("");
+
+  const ctaHtml = cta
+    ? `<p style="margin:22px 0 6px;"><a href="${escapeHtml(url(cta.path))}" ` +
+      `style="display:inline-block;background:${GREEN};color:#ffffff;text-decoration:none;` +
+      `font-size:15px;font-weight:600;padding:13px 26px;border-radius:6px;">${escapeHtml(cta.label)}</a></p>` +
+      `<p style="margin:6px 0 0;font-size:13px;color:${MUTED};">Button not working? Copy this link: ` +
+      `<a href="${escapeHtml(url(cta.path))}" style="color:${NAVY};word-break:break-all;">${escapeHtml(url(cta.path))}</a></p>`
+    : "";
+  const secondaryCtaHtml = secondaryCta
+    ? `<p style="margin:12px 0 6px;"><a href="${escapeHtml(url(secondaryCta.path))}" ` +
+      `style="display:inline-block;background:#ffffff;color:${GREEN};border:1.5px solid ${GREEN};text-decoration:none;` +
+      `font-size:15px;font-weight:600;padding:12px 24px;border-radius:6px;">${escapeHtml(secondaryCta.label)}</a></p>`
+    : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(heading)} — ${EMAIL_BRAND.name}</title></head>
+<body style="margin:0;padding:0;background:#f2f4f7;font-family:Arial,Helvetica,sans-serif;">
+${preheader ? `<div style="display:none;max-height:0;overflow:hidden;">${escapeHtml(preheader)}</div>` : ""}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f4f7;padding:24px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;">
+        <tr><td style="background:#ffffff;padding:20px 28px 8px;">
+          <img src="${escapeHtml(url("/logo.png"))}" alt="iVIbeZ Solutions LLC" width="220" style="max-width:220px;width:100%;height:auto;display:block;" />
+        </td></tr>
+        <tr><td style="background:${NAVY};padding:14px 28px;">
+          <div style="color:#ffffff;font-size:14px;font-weight:700;letter-spacing:0.4px;">${escapeHtml(EMAIL_BRAND.tagline)}</div>
+        </td></tr>
+        <tr><td style="padding:28px;">
+          <h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;color:${NAVY};">${escapeHtml(heading)}</h1>
+          ${paragraphsHtml}
+          ${details.length > 0 ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 10px;">${detailRowsHtml}</table>` : ""}
+          ${ctaHtml}
+          ${secondaryCtaHtml}
+        </td></tr>
+        <tr><td style="padding:18px 28px;border-top:1px solid #e3e8ef;color:${MUTED};font-size:13px;line-height:1.6;">
+          ${EMAIL_BRAND.name} &middot; ${escapeHtml(EMAIL_BRAND.area)}<br>
+          <a href="tel:+13024687119" style="color:${NAVY};">${EMAIL_BRAND.phone}</a> &middot;
+          <a href="mailto:${EMAIL_BRAND.email}" style="color:${NAVY};">${EMAIL_BRAND.email}</a>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+
+  const textLines = [
+    EMAIL_BRAND.name,
+    EMAIL_BRAND.tagline,
+    "",
+    heading,
+    "",
+    ...paragraphs.flatMap((p) => [p, ""]),
+    ...details.map(([label, value]) => `${label}: ${value}`),
+    ...(details.length > 0 ? [""] : []),
+    ...(cta ? [`${cta.label}: ${url(cta.path)}`, ""] : []),
+    ...(secondaryCta ? [`${secondaryCta.label}: ${url(secondaryCta.path)}`, ""] : []),
+    "—",
+    `${EMAIL_BRAND.name} · ${EMAIL_BRAND.area}`,
+    `${EMAIL_BRAND.phone} · ${EMAIL_BRAND.email}`,
+  ];
+
+  return { html, text: textLines.join("\n") };
+}
+
+function greeting(name: string | null | undefined): string {
+  const first = name?.trim().split(/\s+/)[0];
+  return first ? `Hello ${first},` : "Hello,";
+}
+
+function money(value: number | null | undefined): string | null {
+  if (value == null || Number.isNaN(value)) return null;
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+
+function detailRows(pairs: [string, string | null | undefined][]): [string, string][] {
+  return pairs.filter((p): p is [string, string] => Boolean(p[1]?.trim()));
+}
+
+/* ---------------- Contact / website leads ---------------- */
+
+export interface LeadParams {
+  name: string;
+  email: string;
+  phone?: string | null;
+  company?: string | null;
+  service?: string | null;
+  subject: string;
+  message: string;
+  sourcePage: string;
+  savedNote?: string;
+}
+
+export function adminLeadAlertEmail(p: LeadParams): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: p.subject,
+    preheader: `New website submission from ${p.name}`,
+    paragraphs: [p.message, p.savedNote ?? "Saved in the dashboard Inbox and CRM. Reply to this email to reach the sender."],
+    details: detailRows([
+      ["Name", p.name], ["Organization", p.company], ["Email", p.email],
+      ["Phone", p.phone], ["Service", p.service], ["Source page", p.sourcePage],
+    ]),
+    cta: { label: "Open dashboard Inbox", path: "/inbox" },
+  });
+  return { subject: `${p.subject} — ${p.name}`, html, text };
+}
+
+export function contactConfirmationEmail(p: { name: string; service?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "We received your message",
+    paragraphs: [
+      greeting(p.name),
+      `Thank you for contacting ${EMAIL_BRAND.name}. We received your message${p.service ? ` about ${p.service}` : ""} and will reply shortly.`,
+      `For anything urgent, call ${EMAIL_BRAND.phone} or email ${EMAIL_BRAND.email}.`,
+    ],
+    cta: { label: "Request a service", path: "/request-service" },
+  });
+  return { subject: `We received your message — ${EMAIL_BRAND.name}`, html, text };
+}
+
+export function serviceRequestConfirmationEmail(p: {
+  name: string; service?: string | null; tracking?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Service request received",
+    paragraphs: [
+      greeting(p.name),
+      `Thank you — your service request${p.service ? ` for ${p.service}` : ""} has been received. Our team will review it and follow up with next steps.`,
+      "You do not need an account for this request. If you create one with this email address, you can track your requests in the client portal.",
+      `Questions in the meantime? Call ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([["Tracking reference", p.tracking], ["Service", p.service]]),
+    cta: { label: "Create an account to track", path: "/signup" },
+    secondaryCta: { label: "Client portal login", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Service request received${p.tracking ? ` (${p.tracking})` : ""} — ${EMAIL_BRAND.name}`, html, text };
+}
+
+export function sellerLeadConfirmationEmail(p: { name: string; property?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "We received your property information",
+    paragraphs: [
+      greeting(p.name),
+      "Thank you for telling us about your property. We will review the details and follow up about a fair, no-obligation cash offer. There is no cost and no obligation to accept.",
+      `Prefer to talk now? Call ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([["Property", p.property]]),
+  });
+  return { subject: `We received your property information — ${EMAIL_BRAND.name}`, html, text };
+}
+
+export function contractorApplicationConfirmationEmail(p: { name: string; trade?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Contractor application received",
+    paragraphs: [
+      greeting(p.name),
+      `Thank you for applying to work with ${EMAIL_BRAND.name}${p.trade ? ` (${p.trade})` : ""}. We will review your application and contact you about next steps, which may include documents such as a W-9, insurance, and licenses where required.`,
+      `Questions? Email ${EMAIL_BRAND.email} or call ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([["Trade / service", p.trade]]),
+  });
+  return { subject: `Contractor application received — ${EMAIL_BRAND.name}`, html, text };
+}
+
+/* ---------------- Invites / membership ---------------- */
+
+export function teamInviteEmail(p: {
+  inviteUrl: string;
+  orgName?: string | null;
+  role?: string | null;
+  inviterName?: string | null;
+  kind?: "team" | "contractor" | "client";
+  expiresDays?: number;
+}): RenderedEmail {
+  const what =
+    p.kind === "contractor" ? "contractor portal" :
+    p.kind === "client" ? "client portal" : "team workspace";
+  const { html, text } = renderEmailLayout({
+    heading: "You're invited to iVIbeZ Solutions",
+    paragraphs: [
+      greeting(null),
+      `${p.inviterName ? `${p.inviterName} has` : "You have been"} invited you to join ${p.orgName ?? EMAIL_BRAND.name} on the iVIbeZ ${what}${p.role ? ` as ${p.role}` : ""}.`,
+      `This invitation link expires in ${p.expiresDays ?? 7} days. If you were not expecting this invitation, you can ignore this email.`,
+    ],
+    details: detailRows([["Organization", p.orgName], ["Role", p.role]]),
+    cta: { label: "Accept invitation", path: p.inviteUrl },
+  });
+  return { subject: `You're invited to join ${p.orgName ?? EMAIL_BRAND.name}`, html, text };
+}
+
+export function membershipRequestAdminEmail(p: {
+  requesterName: string; requesterEmail?: string | null; orgName?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "New membership request",
+    paragraphs: [
+      `${p.requesterName} requested to join ${p.orgName ?? "your organization"}.`,
+      "Review and approve or decline the request in your dashboard. Only organization owners and admins can approve members.",
+    ],
+    details: detailRows([["Requester", p.requesterName], ["Email", p.requesterEmail], ["Organization", p.orgName]]),
+    cta: { label: "Review membership requests", path: "/dashboard/membership-requests" },
+  });
+  return { subject: `New membership request — ${p.requesterName}`, html, text };
+}
+
+export function membershipApprovedEmail(p: { name?: string | null; orgName?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Your membership was approved",
+    paragraphs: [
+      greeting(p.name),
+      `Welcome — your request to join ${p.orgName ?? EMAIL_BRAND.name} was approved. Sign in to access your workspace.`,
+    ],
+    cta: { label: "Sign in", path: "/login" },
+  });
+  return { subject: `Welcome to ${p.orgName ?? EMAIL_BRAND.name} — membership approved`, html, text };
+}
+
+export function welcomeEmail(p: { name?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Welcome to iVIbeZ Solutions",
+    paragraphs: [
+      greeting(p.name),
+      "Your account is ready. From your portal you can request services, track requests, and message our team.",
+      `Need help? Call ${EMAIL_BRAND.phone} or email ${EMAIL_BRAND.email}.`,
+    ],
+    cta: { label: "Go to your portal", path: "/login" },
+    secondaryCta: { label: "Request a service", path: "/request-service" },
+  });
+  return { subject: `Welcome to ${EMAIL_BRAND.name}`, html, text };
+}
+
+/* ---------------- Proposals / contracts ---------------- */
+
+export function proposalUpdateEmail(p: {
+  name?: string | null; title: string; status: string;
+  agency?: string | null; solicitation?: string | null; dueDate?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Proposal update: ${p.status}`,
+    paragraphs: [
+      greeting(p.name),
+      `The proposal "${p.title}" is now marked ${p.status}. Open the proposal tracker for details and next steps.`,
+    ],
+    details: detailRows([
+      ["Proposal", p.title], ["Status", p.status], ["Agency / client", p.agency],
+      ["Solicitation", p.solicitation], ["Due date", p.dueDate],
+    ]),
+    cta: { label: "Open proposal tracker", path: "/proposals" },
+  });
+  return { subject: `Proposal ${p.status}: ${p.title}`, html, text };
+}
+
+export function contractUpdateEmail(p: {
+  name?: string | null; title: string; status: string; reference?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Contract update: ${p.status}`,
+    paragraphs: [
+      greeting(p.name),
+      `Contract "${p.title}" is now ${p.status}. Sign in to view the contract, documents, and any actions needed from you.`,
+      `Questions? Contact ${EMAIL_BRAND.email} or ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([["Contract", p.title], ["Status", p.status], ["Reference", p.reference]]),
+    cta: { label: "View contract", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Contract ${p.status}: ${p.title}`, html, text };
+}
+
+/* ---------------- Invoices / payments ---------------- */
+
+export function invoiceSentEmail(p: {
+  name?: string | null; invoiceNumber: string; amount?: number | null; dueDate?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Invoice ${p.invoiceNumber}`,
+    paragraphs: [
+      greeting(p.name),
+      `Your invoice ${p.invoiceNumber} from ${EMAIL_BRAND.name} is ready${p.dueDate ? ` and due ${p.dueDate}` : ""}. Sign in to view and pay it in your portal.`,
+      `Questions about this invoice? Email ${EMAIL_BRAND.email} or call ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([
+      ["Invoice", p.invoiceNumber], ["Amount due", money(p.amount)], ["Due date", p.dueDate],
+    ]),
+    cta: { label: "View and pay invoice", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Invoice ${p.invoiceNumber} from ${EMAIL_BRAND.name}`, html, text };
+}
+
+export function invoiceReminderEmail(p: {
+  name?: string | null; invoiceNumber: string; amount?: number | null; dueDate?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Reminder: invoice ${p.invoiceNumber}`,
+    paragraphs: [
+      greeting(p.name),
+      `A friendly reminder that invoice ${p.invoiceNumber}${p.dueDate ? ` was due ${p.dueDate}` : " is outstanding"}. If you have already paid, thank you — please disregard this note.`,
+      `Need help or a copy? Email ${EMAIL_BRAND.email} or call ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([
+      ["Invoice", p.invoiceNumber], ["Amount due", money(p.amount)], ["Due date", p.dueDate],
+    ]),
+    cta: { label: "View invoice", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Reminder: invoice ${p.invoiceNumber} — ${EMAIL_BRAND.name}`, html, text };
+}
+
+export function paymentReceivedEmail(p: {
+  name?: string | null; invoiceNumber?: string | null; amount?: number | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Payment received — thank you",
+    paragraphs: [
+      greeting(p.name),
+      `We received your payment${p.invoiceNumber ? ` for invoice ${p.invoiceNumber}` : ""}. Thank you for your business.`,
+      "A receipt is available in your portal. Keep this email for your records.",
+    ],
+    details: detailRows([["Invoice", p.invoiceNumber], ["Amount paid", money(p.amount)]]),
+    cta: { label: "View billing", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Payment received${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""} — ${EMAIL_BRAND.name}`, html, text };
+}
+
+/* ---------------- Timesheet / expenses ---------------- */
+
+export function timesheetDecisionEmail(p: {
+  name?: string | null; weekLabel: string; decision: "approved" | "rejected";
+  hours?: number | null; note?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Timesheet ${p.decision}`,
+    paragraphs: [
+      greeting(p.name),
+      `Your timesheet for ${p.weekLabel} was ${p.decision}.${p.note ? ` Note: ${p.note}` : ""}`,
+      p.decision === "rejected"
+        ? "Please review, correct if needed, and resubmit in your portal."
+        : "No action is needed. Pay details are in your portal.",
+    ],
+    details: detailRows([
+      ["Week", p.weekLabel], ["Decision", p.decision],
+      ["Hours", p.hours != null ? String(p.hours) : null],
+    ]),
+    cta: { label: "Open my work", path: "/login?returnTo=/my-work" },
+  });
+  return { subject: `Timesheet ${p.decision} — ${p.weekLabel}`, html, text };
+}
+
+export function expenseDecisionEmail(p: {
+  name?: string | null; description: string; decision: "approved" | "rejected" | "reimbursed";
+  amount?: number | null; note?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Expense ${p.decision}`,
+    paragraphs: [
+      greeting(p.name),
+      `Your expense "${p.description}" was ${p.decision}.${p.note ? ` Note: ${p.note}` : ""}`,
+    ],
+    details: detailRows([
+      ["Expense", p.description], ["Decision", p.decision], ["Amount", money(p.amount)],
+    ]),
+    cta: { label: "Open my work", path: "/login?returnTo=/my-work" },
+  });
+  return { subject: `Expense ${p.decision}: ${p.description}`, html, text };
+}

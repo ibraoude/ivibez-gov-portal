@@ -1,7 +1,9 @@
 "use client";
 
-// My Work: the signed-in person's own employee profile, weekly timesheet
-// (Sun–Sat, Eastern) and own payments. Daily entries save as drafts; the
+// My Work: the signed-in person's own employee profile, timesheet calendar
+// (month grid + week view, Sun–Sat weeks, Eastern) and own payments. Pick a
+// past/today date on the calendar, enter hours + notes/project, save draft.
+// Daily entries save as drafts; the
 // week can only be submitted on Saturday ET (by 11:59 PM ET), approval is
 // due the following Tuesday by 12:00 PM ET. Submitted entries lock.
 // No approval controls here — another admin/manager approves on /employees
@@ -15,6 +17,10 @@ import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import TimesheetCalendar, {
+  ET, todayET, addDays, dowOf, weekStartOf, fmtDay, monthGridRange,
+} from "@/app/components/backoffice/TimesheetCalendar";
+import { ProfilePhotoUpload } from "@/app/components/backoffice/profile-photo";
 
 type Employee = {
   id: string; org_id: string | null; full_name: string; email: string | null;
@@ -34,34 +40,6 @@ type Payment = {
   hours: number | null; gross_amount: number | null; status: string;
   method: string | null; paid_at: string | null;
 };
-
-// ---- Eastern-time date helpers (all rules are ET, not browser-local) ----
-
-const ET = "America/New_York";
-
-/** Today's calendar date in ET as YYYY-MM-DD. */
-function todayET(): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: ET, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date());
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
-
-function addDays(dateStr: string, days: number): string {
-  const d = new Date(`${dateStr}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/** 0 = Sunday … 6 = Saturday, for a YYYY-MM-DD calendar date. */
-function dowOf(dateStr: string): number {
-  return new Date(`${dateStr}T12:00:00Z`).getUTCDay();
-}
-
-function weekStartOf(dateStr: string): string {
-  return addDays(dateStr, -dowOf(dateStr));
-}
 
 /** ISO instant for a wall-clock time in ET on a YYYY-MM-DD date. */
 function etWallToIso(dateStr: string, hour: number): string {
@@ -84,11 +62,6 @@ function approvalDueIso(weekStart: string): string {
   return etWallToIso(addDays(weekStart, 9), 12);
 }
 
-const fmtDay = (dateStr: string) =>
-  new Date(`${dateStr}T12:00:00Z`).toLocaleDateString("en-US", {
-    weekday: "short", month: "short", day: "numeric", timeZone: "UTC",
-  });
-
 const fmtEtDateTime = (iso: string) =>
   new Date(iso).toLocaleString("en-US", {
     timeZone: ET, weekday: "short", month: "short", day: "numeric",
@@ -110,12 +83,22 @@ export default function MyWorkPage() {
   const [enabling, setEnabling] = useState(false);
 
   const today = useMemo(() => todayET(), []);
-  const [weekStart, setWeekStart] = useState(() => weekStartOf(todayET()));
+  const [selectedDate, setSelectedDate] = useState(today);
+  // Entries are loaded for whatever range the calendar is showing (month
+  // grid or week); stats/submit stay scoped to the selected date's week.
+  const [visibleRange, setVisibleRange] = useState(() => monthGridRange(today));
+  const weekStart = weekStartOf(selectedDate);
   const weekEnd = addDays(weekStart, 6);
+  // Always include the selected week, even while browsing another month,
+  // so week total / submit count never read from unloaded entries.
+  const range = useMemo(() => ({
+    start: visibleRange.start < weekStart ? visibleRange.start : weekStart,
+    end: visibleRange.end > weekEnd ? visibleRange.end : weekEnd,
+  }), [visibleRange, weekStart, weekEnd]);
   const isSaturdayET = dowOf(today) === 6;
   const nextSaturday = isSaturdayET ? today : addDays(today, 6 - dowOf(today));
 
-  const [form, setForm] = useState({ work_date: today, hours: "", description: "" });
+  const [form, setForm] = useState({ hours: "", description: "" });
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -136,7 +119,7 @@ export default function MyWorkPage() {
     }
 
     let q = supabase.from("timesheets").select("*")
-      .gte("work_date", weekStart).lte("work_date", addDays(weekStart, 6))
+      .gte("work_date", range.start).lte("work_date", range.end)
       .order("work_date");
     q = emp
       ? q.or(`profile_id.eq.${profile.id},employee_id.eq.${emp.id}`)
@@ -153,7 +136,7 @@ export default function MyWorkPage() {
     } else {
       setPayments([]);
     }
-  }, [profile, weekStart]);
+  }, [profile, range]);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
@@ -162,8 +145,9 @@ export default function MyWorkPage() {
     setEnabling(true);
     setError("");
     const name =
-      (profile.email ? profile.email.split("@")[0].replace(/[._-]+/g, " ").trim() : "") ||
-      "Employee";
+      (profile.first_name || profile.last_name || profile.full_name)
+        ? profile.displayName
+        : "Employee";
     const { error: err } = await supabase.from("employees").insert({
       org_id: profile.org_id, profile_id: profile.id, full_name: name,
       email: profile.email, employment_type: "1099", role: "admin",
@@ -179,16 +163,28 @@ export default function MyWorkPage() {
     ev.preventDefault();
     if (!profile) return;
     const hours = Number(form.hours);
-    if (!form.work_date || !(hours > 0) || hours > 24) {
-      setError("Enter a work date and hours between 0 and 24.");
+    if (selectedDate > today) {
+      setError("Future dates can't be logged — pick today or an earlier date.");
+      return;
+    }
+    if (!(hours > 0) || hours > 24) {
+      setError("Enter hours between 0 and 24.");
       return;
     }
     setError("");
     setNotice("");
     if (editingId) {
-      const { error: err } = await supabase.from("timesheets")
-        .update({ work_date: form.work_date, hours, description: form.description || null })
-        .eq("id", editingId).in("status", ["draft", "rejected"]);
+      const patch = {
+        work_date: selectedDate, hours, description: form.description || null,
+        week_start: weekStartOf(selectedDate),
+      };
+      let { error: err } = await supabase.from("timesheets")
+        .update(patch).eq("id", editingId).in("status", ["draft", "rejected"]);
+      if (err && isMissingColumn(err.message)) {
+        const rest = { work_date: patch.work_date, hours: patch.hours, description: patch.description };
+        ({ error: err } = await supabase.from("timesheets")
+          .update(rest).eq("id", editingId).in("status", ["draft", "rejected"]));
+      }
       if (err) { setError(err.message); return; }
       setEditingId(null);
     } else {
@@ -196,21 +192,20 @@ export default function MyWorkPage() {
         org_id: employee?.org_id ?? profile.org_id,
         employee_id: employee?.id ?? null,
         profile_id: profile.id,
-        work_date: form.work_date,
+        work_date: selectedDate,
         hours,
         description: form.description || null,
         status: "draft",
       };
       let { error: err } = await supabase.from("timesheets")
-        .insert({ ...base, week_start: weekStartOf(form.work_date) });
+        .insert({ ...base, week_start: weekStartOf(selectedDate) });
       if (err && isMissingColumn(err.message)) {
         ({ error: err } = await supabase.from("timesheets").insert(base));
       }
       if (err) { setError(err.message); return; }
     }
-    setForm({ work_date: form.work_date, hours: "", description: "" });
-    // Jump to the week the entry belongs to so it's visible.
-    setWeekStart(weekStartOf(form.work_date));
+    setForm({ hours: "", description: "" });
+    setNotice(`Draft saved for ${fmtDay(selectedDate)}.`);
     load();
   }
 
@@ -221,7 +216,8 @@ export default function MyWorkPage() {
     else load();
   }
 
-  const submittable = entries.filter((t) => t.status === "draft" || t.status === "rejected");
+  const weekEntries = entries.filter((t) => t.work_date >= weekStart && t.work_date <= weekEnd);
+  const submittable = weekEntries.filter((t) => t.status === "draft" || t.status === "rejected");
   const canSubmit = isSaturdayET && submittable.length > 0;
 
   async function submitWeek() {
@@ -252,16 +248,26 @@ export default function MyWorkPage() {
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
 
-  const weekHours = entries.reduce((s, t) => s + Number(t.hours || 0), 0);
-  const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const weekHours = weekEntries.reduce((s, t) => s + Number(t.hours || 0), 0);
+  const selectedEntries = entries.filter((t) => t.work_date === selectedDate);
   const submittedDue =
-    entries.find((t) => t.approval_due_at)?.approval_due_at ??
-    (entries.some((t) => ["submitted", "approved", "paid"].includes(t.status))
+    weekEntries.find((t) => t.approval_due_at)?.approval_due_at ??
+    (weekEntries.some((t) => ["submitted", "approved", "paid"].includes(t.status))
       ? approvalDueIso(weekStart)
       : null);
 
+  function pickDate(date: string) {
+    // Moving to another day starts a fresh entry there (an in-progress edit
+    // of a different day is dropped, never silently moved).
+    if (editingId && date !== selectedDate) {
+      setEditingId(null);
+      setForm({ hours: "", description: "" });
+    }
+    setSelectedDate(date);
+  }
+
   return (
-    <div className="mx-auto max-w-7xl p-6">
+    <div className="mx-auto min-w-0 max-w-7xl">
       <PageHeader
         title="My Work"
         sub="Your employee profile, weekly timesheet and payments. Entries save as drafts; submit the week on Saturday (ET)."
@@ -291,6 +297,9 @@ export default function MyWorkPage() {
 
       {employee && (
         <div className={`${card} mb-6`}>
+          <div className="mb-5 border-b border-slate-100 pb-5">
+            <ProfilePhotoUpload name={employee.full_name} />
+          </div>
           <h2 className="font-bold text-[#0a1f44]">{employee.full_name}</h2>
           <p className="mt-1 text-sm text-slate-500">
             {[employee.job_title, employee.email, employee.phone].filter(Boolean).join(" · ")}
@@ -322,77 +331,36 @@ export default function MyWorkPage() {
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Hours this week" value={weekHours} accent />
         <Stat label="Draft entries" value={submittable.length} />
-        <Stat label="Submitted" value={entries.filter((t) => t.status === "submitted").length} />
-        <Stat label="Approved / paid" value={entries.filter((t) => t.status === "approved" || t.status === "paid").length} />
+        <Stat label="Submitted" value={weekEntries.filter((t) => t.status === "submitted").length} />
+        <Stat label="Approved / paid" value={weekEntries.filter((t) => t.status === "approved" || t.status === "paid").length} />
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-[1fr_360px]">
         <div className="space-y-6">
-          <div className={card}>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-bold text-[#0a1f44]">
+          <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-5">
+            <h2 className="font-bold text-[#0a1f44]">Timesheet calendar</h2>
+            <p className="mb-3 mt-1 text-sm text-slate-500">
+              Pick a day (today or earlier), then enter hours and notes/project
+              in the entry form and save the draft. Badges show hours already logged.
+            </p>
+            <TimesheetCalendar
+              idPrefix="my-work-cal"
+              entries={entries}
+              today={today}
+              selectedDate={selectedDate}
+              onSelectDate={pickDate}
+              onVisibleRangeChange={(start, end) =>
+                setVisibleRange((r) => (r.start === start && r.end === end ? r : { start, end }))}
+            />
+            <p className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded border border-slate-200 bg-slate-50 px-4 py-3 text-sm" role="status">
+              <span className="font-semibold text-[#0a1f44]">
                 Week of {fmtDay(weekStart)} – {fmtDay(weekEnd)}
-              </h2>
-              <span className="ml-auto flex gap-2">
-                <button type="button" className={btnGhost} aria-label="Previous week"
-                  onClick={() => setWeekStart(addDays(weekStart, -7))}>← Prev</button>
-                <button type="button" className={btnGhost}
-                  onClick={() => setWeekStart(weekStartOf(today))}>This week</button>
-                <button type="button" className={btnGhost} aria-label="Next week"
-                  onClick={() => setWeekStart(addDays(weekStart, 7))}>Next →</button>
               </span>
-            </div>
-
-            <div className="mt-4 divide-y">
-              {days.map((day) => {
-                const dayEntries = entries.filter((t) => t.work_date === day);
-                return (
-                  <div key={day} className={`py-3 ${day === today ? "rounded bg-emerald-50/60 px-2" : ""}`}>
-                    <p className="text-sm font-semibold text-[#0a1f44]">
-                      {fmtDay(day)}{day === today ? " (today, ET)" : ""}
-                      <span className="ml-2 font-normal text-slate-500">
-                        {dayEntries.reduce((s, t) => s + Number(t.hours || 0), 0)} hrs
-                      </span>
-                    </p>
-                    {dayEntries.length === 0 ? (
-                      <p className="text-sm text-slate-400">No entry</p>
-                    ) : (
-                      <ul className="mt-1 space-y-2">
-                        {dayEntries.map((t) => {
-                          const locked = !["draft", "rejected"].includes(t.status);
-                          return (
-                            <li key={t.id} className="flex flex-wrap items-center gap-2 text-sm">
-                              <span className="font-semibold">{t.hours} hrs</span>
-                              <span className="text-slate-500">{t.description ?? "—"}</span>
-                              <Badge text={t.status} />
-                              {t.status === "rejected" && t.rejection_reason && (
-                                <span className="text-red-700">Reason: {t.rejection_reason}</span>
-                              )}
-                              {locked ? (
-                                <span className="text-xs text-slate-400">Locked after submission</span>
-                              ) : (
-                                <span className="ml-auto flex gap-2">
-                                  <button type="button" className={btnGhost}
-                                    aria-label={`Edit entry on ${fmtDay(t.work_date)}`}
-                                    onClick={() => {
-                                      setEditingId(t.id);
-                                      setForm({ work_date: t.work_date, hours: String(t.hours), description: t.description ?? "" });
-                                    }}>Edit</button>
-                                  <button type="button" className={btnGhost}
-                                    aria-label={`Delete entry on ${fmtDay(t.work_date)}`}
-                                    onClick={() => deleteEntry(t)}>Delete</button>
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
+              <span>Week total: <strong>{weekHours} hrs</strong></span>
+              <span className="text-slate-500">
+                {submittable.length} draft {submittable.length === 1 ? "entry" : "entries"} to submit
+              </span>
+            </p>
             <div className="mt-5 rounded border border-slate-200 bg-slate-50 p-4">
               <p className="text-sm text-slate-600">
                 Rule: save daily entries as drafts during the week, then submit the
@@ -408,7 +376,7 @@ export default function MyWorkPage() {
               </p>
               <button
                 type="button"
-                className={`${btnGreen} mt-3`}
+                className={`${btnGreen} mt-3 min-h-11`}
                 onClick={submitWeek}
                 disabled={!canSubmit}
                 aria-describedby="submit-week-hint"
@@ -458,33 +426,85 @@ export default function MyWorkPage() {
           </div>
         </div>
 
-        <form className={card} onSubmit={saveEntry}>
-          <h2 className="font-bold text-[#0a1f44]">
-            {editingId ? "Edit entry" : "Add daily entry"}
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">Saved as a draft until you submit the week on Saturday.</p>
-          <label htmlFor="my-work-date" className={label}>Work date *</label>
-          <input id="my-work-date" type="date" required className={input}
-            value={form.work_date}
-            onChange={(e) => setForm({ ...form, work_date: e.target.value })} />
-          <label htmlFor="my-work-hours" className={label}>Hours *</label>
-          <input id="my-work-hours" type="number" min="0" max="24" step="0.25" required className={input}
-            value={form.hours}
-            onChange={(e) => setForm({ ...form, hours: e.target.value })} />
-          <label htmlFor="my-work-description" className={label}>What did you work on?</label>
-          <input id="my-work-description" className={input}
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })} />
-          <button className={`${btnPrimary} mt-5 w-full`} type="submit">
-            {editingId ? "Save changes" : "Save draft entry"}
-          </button>
-          {editingId && (
-            <button type="button" className={`${btnGhost} mt-2 w-full`}
-              onClick={() => { setEditingId(null); setForm({ work_date: today, hours: "", description: "" }); }}>
-              Cancel edit
+        <div className="min-w-0 space-y-6">
+          <form className={card} onSubmit={saveEntry}>
+            <h2 className="font-bold text-[#0a1f44]">
+              {editingId ? "Edit entry" : "Add entry"} — {fmtDay(selectedDate)}
+              {selectedDate === today ? " (today, ET)" : ""}
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Saved as a draft for the selected day until you submit the week on Saturday.
+              Pick a different day on the calendar to log another date.
+            </p>
+            <label htmlFor="my-work-hours" className={label}>Hours *</label>
+            <input id="my-work-hours" type="number" min="0" max="24" step="0.25" required
+              className={`${input} min-h-11`}
+              value={form.hours}
+              onChange={(e) => setForm({ ...form, hours: e.target.value })} />
+            <label htmlFor="my-work-description" className={label}>Notes / project</label>
+            <textarea id="my-work-description" rows={3} className={input}
+              placeholder="What did you work on? Project, site, contract…"
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            <button className={`${btnPrimary} mt-5 min-h-11 w-full`} type="submit">
+              {editingId ? "Save changes" : `Save draft for ${fmtDay(selectedDate)}`}
             </button>
-          )}
-        </form>
+            {editingId && (
+              <button type="button" className={`${btnGhost} mt-2 min-h-11 w-full`}
+                onClick={() => { setEditingId(null); setForm({ hours: "", description: "" }); }}>
+                Cancel edit
+              </button>
+            )}
+          </form>
+
+          <div className={card}>
+            <h2 className="font-bold text-[#0a1f44]">
+              Entries on {fmtDay(selectedDate)}
+            </h2>
+            {selectedEntries.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-400">No entry yet for this day.</p>
+            ) : (
+              <ul className="mt-3 space-y-3">
+                {selectedEntries.map((t) => {
+                  const locked = !["draft", "rejected"].includes(t.status);
+                  return (
+                    <li key={t.id} className="min-w-0 rounded border border-slate-200 p-3 text-sm">
+                      <p className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{t.hours} hrs</span>
+                        <Badge text={t.status} />
+                        {locked && <span className="text-xs text-slate-400">Locked after submission</span>}
+                      </p>
+                      <p className="mt-1 break-words text-slate-500">{t.description ?? "—"}</p>
+                      {t.status === "rejected" && t.rejection_reason && (
+                        <p className="mt-1 text-red-700">Reason: {t.rejection_reason}</p>
+                      )}
+                      {!locked && (
+                        <p className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" className={`${btnGhost} min-h-11`}
+                            aria-label={`Edit entry on ${fmtDay(t.work_date)}`}
+                            onClick={() => {
+                              setEditingId(t.id);
+                              setSelectedDate(t.work_date);
+                              setForm({ hours: String(t.hours), description: t.description ?? "" });
+                            }}>Edit</button>
+                          <button type="button" className={`${btnGhost} min-h-11`}
+                            aria-label={`Delete entry on ${fmtDay(t.work_date)}`}
+                            onClick={() => deleteEntry(t)}>Delete</button>
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <p className="mt-3 text-sm text-slate-500" role="status">
+              Day total: <strong className="text-[#0a1f44]">
+                {selectedEntries.reduce((sum, t) => sum + Number(t.hours || 0), 0)} hrs
+              </strong>
+              {" · "}Week total: <strong className="text-[#0a1f44]">{weekHours} hrs</strong>
+            </p>
+          </div>
+        </div>
       </div>
     </div>
   );

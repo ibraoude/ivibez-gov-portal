@@ -8,7 +8,7 @@ import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import { createClient } from "@/lib/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
-import Image from "next/image";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const US_STATES = [
 "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS",
@@ -71,6 +71,7 @@ const address1Ref = useRef<HTMLInputElement | null>(null);
 
 const [loading,setLoading] = useState(false);
 const [errors,setErrors] = useState<Errors>({});
+const [formError,setFormError] = useState("");
 
 const [showPassword,setShowPassword] = useState(false);
 const [showConfirmPassword,setShowConfirmPassword] = useState(false);
@@ -93,19 +94,49 @@ country_code:"US"
 
 useEffect(()=>{
 
-const key = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-if(!key) return;
-
+// Manual typing must always work. Google Places is only an enhancement:
+// if the key is missing, blocked by referrer restrictions on the deployed
+// domain, or fails to load, the field stays a plain text input and the
+// typed value is never reset.
 const input = address1Ref.current;
 if(!(input instanceof HTMLInputElement)) return;
 
-setOptions({ key, v:"weekly" });
+// Sync every native input event (typing, paste, browser autofill, and any
+// value Google writes directly to the DOM) into React state, so the
+// controlled input can never revert to a stale value.
+const syncTypedValue = () => {
+  const typed = input.value;
+  setFormData(prev => prev.address_line1 === typed ? prev : { ...prev, address_line1: typed });
+};
+input.addEventListener("input", syncTypedValue);
+
+const key = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
+if(!key) return () => input.removeEventListener("input", syncTypedValue);
+
+let cancelled = false;
+let autocomplete: any = null;
+
+// Google calls window.gm_authFailure when the key is rejected (e.g.
+// referrer not allowed on this domain). Tear the widget down, remove its
+// dropdown/error icon, and leave manual entry untouched.
+const previousAuthFailure = (window as any).gm_authFailure;
+(window as any).gm_authFailure = () => {
+  try { autocomplete?.unbindAll?.(); } catch { /* already gone */ }
+  document.querySelectorAll(".pac-container").forEach(el => el.remove());
+  input.removeAttribute("style");
+  input.disabled = false;
+  input.readOnly = false;
+  syncTypedValue();
+  if (typeof previousAuthFailure === "function") previousAuthFailure();
+};
 
 (async()=>{
-
+try {
+setOptions({ key, v:"weekly" });
 const lib = await importLibrary("places");
+if (cancelled) return;
 
-const autocomplete = new (lib as any).Autocomplete(input,{
+autocomplete = new (lib as any).Autocomplete(input,{
 fields:["address_components"],
 types:["address"]
 });
@@ -113,7 +144,11 @@ types:["address"]
 autocomplete.addListener("place_changed",()=>{
 
 const place = autocomplete.getPlace();
-const comps = place.address_components || [];
+const comps = place?.address_components || [];
+
+// No usable place (manual entry / Enter without selecting): keep exactly
+// what the user typed, never blank the field.
+if (!comps.length) { syncTypedValue(); return; }
 
 const get = (type:string)=>
 comps.find((c:any)=>c.types.includes(type))?.long_name || "";
@@ -121,19 +156,34 @@ comps.find((c:any)=>c.types.includes(type))?.long_name || "";
 const getShort = (type:string)=>
 comps.find((c:any)=>c.types.includes(type))?.short_name || "";
 
+const street = `${get("street_number")} ${get("route")}`.trim();
+
 setFormData(prev=>({
 ...prev,
-address_line1:`${get("street_number")} ${get("route")}`.trim(),
-city:get("locality") || get("postal_town"),
-state:getShort("administrative_area_level_1"),
-postal_code:get("postal_code"),
-country:get("country") || "United States",
-country_code:getShort("country") || "US"
+address_line1: street || input.value || prev.address_line1,
+city:get("locality") || get("postal_town") || prev.city,
+state:getShort("administrative_area_level_1") || prev.state,
+postal_code:get("postal_code") || prev.postal_code,
+country:get("country") || prev.country || "United States",
+country_code:getShort("country") || prev.country_code || "US"
 }));
 
 });
-
+} catch {
+// Maps failed to load (blocked key, network, referrer): manual entry only.
+document.querySelectorAll(".pac-container").forEach(el => el.remove());
+input.removeAttribute("style");
+input.disabled = false;
+input.readOnly = false;
+}
 })();
+
+return () => {
+  cancelled = true;
+  input.removeEventListener("input", syncTypedValue);
+  try { autocomplete?.unbindAll?.(); } catch { /* ignore */ }
+  (window as any).gm_authFailure = previousAuthFailure;
+};
 
 },[]);
 
@@ -145,8 +195,8 @@ if(!formData.first_name) e.first_name="First name required";
 if(!formData.last_name) e.last_name="Last name required";
 if(!formData.email) e.email="Email required";
 
-if(!formData.password || formData.password.length < 8)
-e.password="Password must be at least 8 characters";
+if(!formData.password || formData.password.length < 10)
+e.password="Password must be at least 10 characters";
 
 if(formData.password !== formData.confirm_password)
 e.confirm_password="Passwords do not match";
@@ -176,12 +226,22 @@ const handleSignup = async () => {
 if(!validate()) return;
 
 setLoading(true);
+setFormError("");
+setErrors({});
 
 try{
 
-await supabase.auth.signOut({scope:"local"});
+// A stale local session must never block a new signup.
+await supabase.auth.signOut({scope:"local"}).catch(()=>{});
 
-const recaptchaToken = await getRecaptchaToken("signup");
+let recaptchaToken = "";
+try {
+  recaptchaToken = await getRecaptchaToken("signup");
+} catch (captchaErr) {
+  console.error("reCAPTCHA failed", captchaErr);
+  setFormError("Security verification could not load on this site. Refresh the page and try again. If it keeps happening, the site reCAPTCHA key/domain needs to be fixed (NEXT_PUBLIC_RECAPTCHA_SITE_KEY in Vercel and this domain added in Google reCAPTCHA).");
+  return;
+}
 
 const res = await fetch("/api/signup",{
 method:"POST",
@@ -192,8 +252,14 @@ body:JSON.stringify({ recaptchaToken,...formData })
 const data = await res.json().catch(()=>({}));
 
 if(!res.ok){
-setErrors({email:data?.error || "Signup failed"});
-document.getElementById("email")?.focus();
+const field = typeof data?.field === "string" ? data.field : "";
+const message = data?.error || `Signup failed (server returned ${res.status}). Please try again.`;
+if (field && field in formData) {
+  setErrors({[field]: message} as Errors);
+  document.getElementById(field)?.focus();
+} else {
+  setFormError(message);
+}
 return;
 }
 
@@ -215,8 +281,9 @@ const next = searchParams.get("returnTo");
 router.push(next || "/dashboard");
 
 }
-catch{
-setErrors({email:"Unexpected error occurred"});
+catch(err){
+console.error("Signup request failed", err);
+setFormError("Could not reach the signup server. Check your connection, refresh, and try again.");
 }
 finally{
 setLoading(false);
@@ -226,18 +293,18 @@ setLoading(false);
 
 return (
 
-<div className="min-h-screen bg-gray-50 flex items-center justify-center p-6 text-gray-900">
+<div className="min-h-screen bg-gray-50 flex flex-col text-gray-900 dark:bg-[#0b1220] dark:text-[#e6edf7]">
 <a href="#main-content" className="skip-link">Skip to main content</a>
-<main id="main-content" tabIndex={-1} className="w-full max-w-4xl">
-<div className="w-full bg-white shadow-xl rounded-2xl p-6 sm:p-10">
-
+<header className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+<ThemeToggle />
+</header>
+<main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-4xl flex-1 items-center px-4 py-6 sm:px-6">
+<div className="w-full bg-white shadow-xl rounded-2xl p-6 sm:p-10 dark:bg-[#111c30]">
 <div className="flex justify-center mb-4">
-<Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex items-center gap-3">
-<Image src="/logo.png" alt="" width={56} height={56} className="h-14 w-14 object-contain" priority />
-<span className="flex items-baseline">
-<span className="text-4xl font-black text-green-700 tracking-tight">iVibeZ</span>
-<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight">Solutions</span>
-</span>
+{/* Big iVibeZ Solutions logo only (mini wordmark image removed) */}
+<Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
+<span className="text-4xl font-black text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
+<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
 </Link>
 </div>
 
@@ -246,6 +313,7 @@ Create Your Account
 </h1>
 <p className="text-center text-sm text-gray-600 mb-8">Fields marked <span aria-hidden="true">*</span> are required.</p>
 
+{formError && (<div role="alert" className="mb-6 rounded-xl border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{formError}</div>)}
 <form
 onSubmit={(e)=>{
 e.preventDefault();
@@ -321,7 +389,7 @@ label="Address Line 1"
 name="address_line1"
 required
 value={formData.address_line1}
-onChange={(v)=>setFormData({...formData,address_line1:v})}
+onChange={(v)=>setFormData(prev=>({...prev,address_line1:v}))}
 error={errors.address_line1}
 inputRef={address1Ref}
 full
@@ -511,7 +579,7 @@ function PasswordInput({
       </button>
 
       {name === "password" && !error && (
-        <p id="password-hint" className="text-sm text-gray-600">Use at least 8 characters.</p>
+        <p id="password-hint" className="text-sm text-gray-600">Use at least 10 characters.</p>
       )}
       {error && (
         <p id={`${name}-error`} className="text-red-700 text-sm" role="alert">

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { seoMetadata } from "@/lib/seo";
 import Link from "next/link";
 import PublicShell from "@/app/components/public/PublicShell";
 import RequestServiceForm from "./RequestServiceForm";

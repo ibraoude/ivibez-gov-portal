@@ -70,7 +70,7 @@ export default function PublicFooter() {
           <Link href="/" className="footer-logo" aria-label="iVIbeZ Solutions LLC — Home">
             <span className="nav-logo-crop">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/logo.png" alt="iVIbeZ Solutions" />
+              <img src="/logo.png" alt="iVIbeZ Solutions LLC logo" width={220} height={64} loading="lazy" />
             </span>
           </Link>
           <p>
@@ -125,7 +125,7 @@ export default function PublicFooter() {
               <Link href="/request-service">Request a Service</Link>
             </li>
             <li>
-              <Link href="/seller-lead-sheet">Sell Your Property</Link>
+              <Link href="/seller">Sell Your House Fast in Maryland</Link>
             </li>
           </ul>
           <h2 style={{ marginTop: 32 }}>Legal</h2>

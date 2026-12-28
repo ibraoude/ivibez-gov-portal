@@ -27,7 +27,7 @@ export default function robots(): MetadataRoute.Robots {
         "/payments",
         "/audit",
         "/invitations",
-        "/whoami",
+        "/whoami","/crm","/employees","/contractors","/contractor","/contractor-applications","/client","/inbox","/proposals","/expenses","/my-work","/notifications","/team",
       ],
     },
     sitemap: `${SITE_URL}/sitemap.xml`,

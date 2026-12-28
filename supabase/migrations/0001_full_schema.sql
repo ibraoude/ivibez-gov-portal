@@ -3242,3 +3242,518 @@ alter table public.service_requests add constraint service_requests_gov_entity_t
      'Public authority / utility','Military installation','Other'));
 create index if not exists idx_service_requests_gov_entity_type on public.service_requests(gov_entity_type);
 create index if not exists idx_service_requests_solicitation on public.service_requests(solicitation_number);
+
+-- ============================================================================
+-- 0008_expense_receipts_storage.sql (appended; same SQL as the standalone
+-- migration file, so 0001 alone sets up the storage buckets too)
+-- ============================================================================
+-- ============================================================================
+-- 0008_expense_receipts_storage.sql
+-- iVIbeZ storage uploads, three buckets + storage.objects RLS:
+--   1. 'expense-receipts' (PRIVATE) + stronger >$75 receipt check.
+--   2. 'org-logos' (PUBLIC read) -- fixes organization logo upload
+--      failures (bucket/policies were never created; the directory page
+--      also dropped logo_url on save, fixed in the app code).
+--   3. 'employee-photos' (PRIVATE) + profiles.avatar_url column.
+-- Idempotent: safe to re-run. Also appended to 0001_full_schema.sql so a
+-- fresh database can run ONE file.
+--
+-- Run order: after 0001 (full) / 0005 (expenses table + helpers
+-- current_org_id(), is_org_manager(), is_platform_admin()). Run this in
+-- the Supabase SQL editor for EACH database (test first, then production).
+-- Until it runs, receipt/logo/photo uploads fail with a bucket/policy
+-- error; the pages say so instead of saving without the file.
+--
+-- How receipts are stored:
+--   * Object path: {user_id}/{uuid}-{filename} in the PRIVATE bucket.
+--   * expenses.receipt_url holds that storage PATH (not a public URL).
+--     Legacy rows whose receipt_url starts with http(s):// keep working:
+--     the page opens those links directly. New uploads store a path and
+--     the page views them through a 60-minute signed URL
+--     (createSignedUrl(path, 3600)).
+--   * Bucket limits mirror the page: max 10 MB, images + PDF only.
+--
+-- Who can read a receipt (storage.objects SELECT):
+--   * the owner, in their own {user_id}/ folder;
+--   * an owner/admin/manager of the SAME org as the expense the receipt
+--     is attached to (approval queue) -- matched through
+--     expenses.receipt_url = object name, so a manager of another org
+--     cannot read it;
+--   * platform admin.
+-- Insert/update/delete: owner folder only (platform admin may delete).
+-- Nobody else, and no anon access: the bucket is private.
+--
+-- >$75 rule: expenses_receipt_over_75_check is tightened from 0005's
+-- "required once it leaves draft" to "required whenever amount > 75",
+-- matching the page (which blocks saving a draft over $75 without a
+-- receipt). It is added NOT VALID so this migration still succeeds if
+-- old drafts over $75 have no receipt yet; the check applies to every
+-- new/updated row immediately. After fixing any such old rows (add a
+-- receipt or delete the draft), finish with:
+--   alter table public.expenses
+--     validate constraint expenses_receipt_over_75_check;
+-- ============================================================================
+
+-- ============================ Private bucket ================================
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('expense-receipts', 'expense-receipts', false, 10485760,
+        array['image/*', 'application/pdf'])
+on conflict (id) do update
+  set public = false,
+      file_size_limit = 10485760,
+      allowed_mime_types = array['image/*', 'application/pdf'];
+
+-- ======================== storage.objects RLS ===============================
+-- RLS is already enabled on storage.objects by Supabase; policies below are
+-- scoped to this bucket only and do not touch other buckets' policies.
+
+drop policy if exists expense_receipts_select on storage.objects;
+create policy expense_receipts_select on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'expense-receipts'
+    and (
+      (storage.foldername(name))[1] = auth.uid()::text
+      or public.is_platform_admin()
+      or (
+        public.is_org_manager()
+        and exists (
+          select 1 from public.expenses e
+          where e.receipt_url = storage.objects.name
+            and e.org_id = public.current_org_id()
+        )
+      )
+    )
+  );
+
+drop policy if exists expense_receipts_insert on storage.objects;
+create policy expense_receipts_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'expense-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists expense_receipts_update on storage.objects;
+create policy expense_receipts_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'expense-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'expense-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists expense_receipts_delete on storage.objects;
+create policy expense_receipts_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'expense-receipts'
+    and (
+      (storage.foldername(name))[1] = auth.uid()::text
+      or public.is_platform_admin()
+    )
+  );
+
+-- ===================== >$75 receipt check (DB) ==============================
+-- receipt_url holds a storage path or a legacy http(s) link; either counts.
+-- NOT VALID: see header. Re-running 0005 afterwards will not weaken this:
+-- its do-block only adds the constraint when it does not already exist.
+
+alter table public.expenses add column if not exists receipt_url text;
+
+alter table public.expenses
+  drop constraint if exists expenses_receipt_over_75_check;
+alter table public.expenses
+  add constraint expenses_receipt_over_75_check
+  check (amount <= 75
+         or (receipt_url is not null and btrim(receipt_url) <> ''))
+  not valid;
+
+-- ===================== Organization logos (public read) =====================
+-- Logos are branding shown to clients/visitors, so the bucket is public
+-- read and organizations.logo_url stores the public URL (getPublicUrl).
+-- Object path: {org_id}/{uuid}-{filename}. Writes: platform admin (the
+-- create-organization flow uploads before the creator's profile is
+-- attached to the new org), or owner/admin/manager of that same org.
+-- Limits mirror the app: PNG/JPG/WebP/SVG, max 2 MB.
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('org-logos', 'org-logos', true, 2097152,
+        array['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'])
+on conflict (id) do update
+  set public = true,
+      file_size_limit = 2097152,
+      allowed_mime_types =
+        array['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+
+drop policy if exists org_logos_select on storage.objects;
+create policy org_logos_select on storage.objects
+  for select to anon, authenticated
+  using (bucket_id = 'org-logos');
+
+drop policy if exists org_logos_insert on storage.objects;
+create policy org_logos_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'org-logos'
+    and (
+      public.is_platform_admin()
+      or (
+        (storage.foldername(name))[1] = public.current_org_id()::text
+        and public.is_org_manager()
+      )
+    )
+  );
+
+drop policy if exists org_logos_update on storage.objects;
+create policy org_logos_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'org-logos'
+    and (
+      public.is_platform_admin()
+      or (
+        (storage.foldername(name))[1] = public.current_org_id()::text
+        and public.is_org_manager()
+      )
+    )
+  )
+  with check (
+    bucket_id = 'org-logos'
+    and (
+      public.is_platform_admin()
+      or (
+        (storage.foldername(name))[1] = public.current_org_id()::text
+        and public.is_org_manager()
+      )
+    )
+  );
+
+drop policy if exists org_logos_delete on storage.objects;
+create policy org_logos_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'org-logos'
+    and (
+      public.is_platform_admin()
+      or (
+        (storage.foldername(name))[1] = public.current_org_id()::text
+        and public.is_org_manager()
+      )
+    )
+  );
+
+-- ===================== Employee profile photos (private) ====================
+-- Object path: {user_id}/{uuid}-{filename}; profiles.avatar_url stores
+-- that PATH (legacy http(s) values display directly). Viewing uses a
+-- 60-minute signed URL. Read: the owner, same-org colleagues (team /
+-- employees lists, matched through the owner's profiles.org_id), or
+-- platform admin. Insert/update/delete: owner folder only (platform
+-- admin may delete). Limits mirror the app: images, max 5 MB.
+
+alter table public.profiles add column if not exists avatar_url text;
+-- Contractor company logo (public URL or http link), shown on the
+-- contractor profile detail; initials avatar until one is set.
+alter table public.contractors add column if not exists logo_url text;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('employee-photos', 'employee-photos', false, 5242880,
+        array['image/*'])
+on conflict (id) do update
+  set public = false,
+      file_size_limit = 5242880,
+      allowed_mime_types = array['image/*'];
+
+drop policy if exists employee_photos_select on storage.objects;
+create policy employee_photos_select on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'employee-photos'
+    and (
+      (storage.foldername(name))[1] = auth.uid()::text
+      or public.is_platform_admin()
+      or exists (
+        select 1 from public.profiles p
+        where p.id::text = (storage.foldername(storage.objects.name))[1]
+          and p.org_id = public.current_org_id()
+      )
+    )
+  );
+
+drop policy if exists employee_photos_insert on storage.objects;
+create policy employee_photos_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'employee-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists employee_photos_update on storage.objects;
+create policy employee_photos_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'employee-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'employee-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists employee_photos_delete on storage.objects;
+create policy employee_photos_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'employee-photos'
+    and (
+      (storage.foldername(name))[1] = auth.uid()::text
+      or public.is_platform_admin()
+    )
+  );
+
+-- ================= My Profile: self-service guard ===========================
+-- My Profile (/settings/profile) edits only the signed-in user's own
+-- contact/photo/address fields. profiles UPDATE RLS already limits a
+-- non-manager to their own row, but RLS is row-level: without this guard
+-- a member/client/vendor could change their own role/org_id/email with a
+-- direct API call and escalate. This trigger blocks role/org_id/email
+-- changes on your OWN row unless you are platform admin. Managers
+-- managing OTHER people in their org (Team/Users, membership approval
+-- attaching a requester to the manager's org) still work; service-role
+-- writes (auth.uid() null) pass, as they bypass RLS anyway.
+
+create or replace function public.profiles_self_service_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or public.is_platform_admin() then
+    return new;
+  end if;
+  -- Manager/admin managing someone else into/within their own org.
+  if old.id <> auth.uid()
+     and public.is_org_manager()
+     and new.org_id = public.current_org_id() then
+    return new;
+  end if;
+  if new.role is distinct from old.role
+     or new.org_id is distinct from old.org_id
+     or new.email is distinct from old.email then
+    raise exception
+      'Email, role and organization are managed by an admin and cannot be changed from My Profile.'
+      using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.profiles_self_service_guard() from public;
+
+drop trigger if exists trg_profiles_self_service_guard on public.profiles;
+create trigger trg_profiles_self_service_guard
+  before update on public.profiles
+  for each row execute function public.profiles_self_service_guard();
+
+-- ================= Owner display name seed ==================================
+-- Show the actual full name (not the email prefix) for the owner account.
+-- Only fills when every name field is empty, so a name edited later in
+-- My Profile is never overwritten by re-running this migration. Note:
+-- the profiles guard trigger above allows this because SQL-editor /
+-- service-role writes have no auth.uid().
+
+update public.profiles
+set first_name = 'Ibrahim',
+    last_name = 'Edou',
+    full_name = 'Ibrahim Edou'
+where lower(email) = 'iedou@ivibezsolutions.com'
+  and coalesce(btrim(first_name), '') = ''
+  and coalesce(btrim(last_name), '') = ''
+  and coalesce(btrim(full_name), '') = '';
+
+-- End of 0008_expense_receipts_storage.sql
+
+-- Begin 0009_membership_notify_status.sql
+-- 0009: membership request email notification status (admin-visible)
+alter table public.membership_requests add column if not exists notify_status text;
+alter table public.membership_requests add column if not exists notified_at timestamptz;
+alter table public.membership_requests add column if not exists notify_recipients text;
+-- End of 0009_membership_notify_status.sql
+
+-- ===== 0010_membership_admin_visibility (appended 2026-12-28) =====
+-- 0010_membership_admin_visibility.sql
+-- Membership requests invisible in admin (2026-12-28).
+--
+-- Root causes fixed here + in code (app/api/membership-requests):
+--  1. Admin page selected 0009 notify_* columns directly; before 0009
+--     ran, the whole list query errored. Re-assert the columns here so
+--     running 0010 alone is enough.
+--  2. RLS select only shows a request to org managers of that exact org
+--     or a platform admin. If the platform-admin rows were never created
+--     in this database (test vs production), the owner saw nothing.
+--     Register iedou@ivibezsolutions.com as platform admin (all three
+--     legacy admin tables) when that auth user exists in this project.
+--  3. Re-assert select/update policies (platform admin sees/decides all
+--     orgs; org owner/admin/manager sees/decides own org).
+--
+-- Idempotent. Run in ivibez-test first, then production. Also appended
+-- to the single 0001_full_schema.sql for fresh/production installs.
+
+-- 1. Notify columns (same as 0009, safe to re-run)
+alter table public.membership_requests add column if not exists notify_status text;
+alter table public.membership_requests add column if not exists notified_at timestamptz;
+alter table public.membership_requests add column if not exists notify_recipients text;
+
+create index if not exists idx_membership_requests_pending
+  on public.membership_requests (requested_at)
+  where coalesce(status, 'pending') = 'pending';
+
+-- 2. Register the platform admin if the auth user exists in this project
+insert into public.platform_admins (user_id)
+select id from auth.users where lower(email) = 'iedou@ivibezsolutions.com'
+on conflict (user_id) do nothing;
+
+insert into public.app_admins (user_id)
+select id from auth.users where lower(email) = 'iedou@ivibezsolutions.com'
+on conflict (user_id) do nothing;
+
+insert into public.admin_users (user_id, role)
+select u.id, 'platform_admin' from auth.users u
+where lower(u.email) = 'iedou@ivibezsolutions.com'
+  and not exists (select 1 from public.admin_users a where a.user_id = u.id);
+
+-- Owner profile: full name + owner role when attached to an org.
+-- (Does not move him between organizations; org attachment is separate.)
+update public.profiles
+set full_name = coalesce(nullif(btrim(full_name), ''), 'Ibrahim Edou'),
+    first_name = coalesce(nullif(btrim(first_name), ''), 'Ibrahim'),
+    last_name = coalesce(nullif(btrim(last_name), ''), 'Edou'),
+    role = case when org_id is not null then 'owner' else role end
+where lower(email) = 'iedou@ivibezsolutions.com';
+
+-- 3. Re-assert RLS (same intent as 0001 hardening; safe to re-run)
+alter table public.membership_requests enable row level security;
+
+drop policy if exists hardening_membership_requests_select on public.membership_requests;
+create policy hardening_membership_requests_select on public.membership_requests for select to authenticated
+  using (user_id = auth.uid() or (org_id = public.current_org_id() and public.is_org_manager()) or public.is_platform_admin());
+
+drop policy if exists hardening_membership_requests_update on public.membership_requests;
+create policy hardening_membership_requests_update on public.membership_requests for update to authenticated
+  using ((org_id = public.current_org_id() and public.is_org_manager()) or public.is_platform_admin())
+  with check ((org_id = public.current_org_id() and public.is_org_manager()) or public.is_platform_admin());
+
+-- Verify (read-only; check the output after running):
+-- select count(*) as pending_requests from public.membership_requests
+--   where coalesce(status,'pending') = 'pending';
+-- select (select count(*) from public.platform_admins) as platform_admins,
+--        (select count(*) from public.app_admins) as app_admins;
+
+-- Begin 0011_email_logs.sql
+-- 0011_email_logs.sql
+-- Email Log (like SONED email_log): every sendRenderedEmail attempt
+-- (lib/email/send.ts) is recorded here via the service-role client —
+-- sent, failed, and not_configured (RESEND_API_KEY unset) alike —
+-- with the rendered HTML/text bodies so an admin can preview exactly
+-- what was sent (System -> Email Log). Secrets are scrubbed from the
+-- stored copy in code before insert (invite tokens, passwords, API
+-- keys never land here); the email actually sent is untouched.
+--
+-- Auth emails (confirm signup, password reset, verification resend)
+-- are sent directly by Supabase Auth, not by this app, so they do
+-- NOT appear here and their bodies cannot be logged. The Email Log
+-- page says so; check Supabase Dashboard -> Authentication -> Logs
+-- (and Resend) for those.
+--
+-- Access: platform admins read everything; an organization
+-- owner/admin reads only rows for their own organization
+-- (organization_id = their profile org). Public-lead emails have
+-- organization_id null and are platform-admin only. Inserts are
+-- service-role only (the sender); no authenticated insert/update/
+-- delete policy exists.
+--
+-- Idempotent. Run in ivibez-test first, then production. Also
+-- appended to the single 0001_full_schema.sql for fresh installs.
+
+create table if not exists public.email_logs (
+  id uuid primary key default gen_random_uuid(),
+  recipient text not null,
+  subject text not null default '',
+  template text not null default 'unknown',
+  status text not null default 'failed'
+    constraint email_logs_status_check
+    check (status in ('sent', 'failed', 'not_configured')),
+  provider_message_id text,
+  error text,
+  body_html text,
+  body_text text,
+  reply_to text,
+  sent_by uuid,
+  sent_by_email text,
+  organization_id uuid
+    references public.organizations (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+-- Re-assert every column so a partial/older table converges.
+alter table public.email_logs add column if not exists recipient text;
+alter table public.email_logs add column if not exists subject text;
+alter table public.email_logs add column if not exists template text;
+alter table public.email_logs add column if not exists status text;
+alter table public.email_logs add column if not exists provider_message_id text;
+alter table public.email_logs add column if not exists error text;
+alter table public.email_logs add column if not exists body_html text;
+alter table public.email_logs add column if not exists body_text text;
+alter table public.email_logs add column if not exists reply_to text;
+alter table public.email_logs add column if not exists sent_by uuid;
+alter table public.email_logs add column if not exists sent_by_email text;
+alter table public.email_logs add column if not exists organization_id uuid;
+alter table public.email_logs add column if not exists created_at timestamptz default now();
+
+create index if not exists idx_email_logs_created_at
+  on public.email_logs (created_at desc);
+create index if not exists idx_email_logs_recipient
+  on public.email_logs (lower(recipient));
+create index if not exists idx_email_logs_status_created
+  on public.email_logs (status, created_at desc);
+create index if not exists idx_email_logs_template_created
+  on public.email_logs (template, created_at desc);
+create index if not exists idx_email_logs_organization_created
+  on public.email_logs (organization_id, created_at desc);
+
+alter table public.email_logs enable row level security;
+
+-- Read: platform admin (all) or org owner/admin (own org only).
+-- current_role_name() / current_org_id() / is_platform_admin() are
+-- SECURITY DEFINER helpers from 0001, so this does not recurse.
+drop policy if exists email_logs_select_admin on public.email_logs;
+create policy email_logs_select_admin on public.email_logs
+  for select to authenticated
+  using (
+    public.is_platform_admin()
+    or (
+      organization_id is not null
+      and organization_id = public.current_org_id()
+      and public.current_role_name() in ('owner', 'admin')
+    )
+  );
+
+-- Insert: service role only. (Supabase service_role also bypasses
+-- RLS; this policy documents/enforces intent for any other path.)
+drop policy if exists email_logs_insert_service_role on public.email_logs;
+create policy email_logs_insert_service_role on public.email_logs
+  for insert to service_role
+  with check (true);
+
+-- No update/delete policies: the log is append-only for everyone
+-- except the service role (which bypasses RLS by design).
+
+-- Verify (read-only; check the output after running):
+-- select status, count(*) from public.email_logs group by status;
+-- select recipient, template, status, created_at
+--   from public.email_logs order by created_at desc limit 5;
+-- End of 0011_email_logs.sql

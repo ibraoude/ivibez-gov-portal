@@ -17,6 +17,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { getPermissions } from '@/lib/permissions/roles';
+import { displayName } from '@/lib/display-name';
 
 /* ===================== Types ===================== */
 
@@ -36,6 +37,7 @@ type MemberRow = {
   org_id: string | null;
   first_name: string | null;
   last_name: string | null;
+  full_name?: string | null;
   created_at: string;
   updated_at: string | null;
 };
@@ -72,11 +74,9 @@ async function parseJsonOrText(res: Response) {
 
 /* ===================== Helpers ===================== */
 
-function fullName(m: Pick<MemberRow, 'first_name' | 'last_name'>) {
-  const fn = (m.first_name || '').trim();
-  const ln = (m.last_name || '').trim();
-  const name = `${fn} ${ln}`.trim();
-  return name || '';
+function fullName(m: MemberRow) {
+  // Actual name; full email only when no name is on file.
+  return displayName(m);
 }
 
 function matchesSearch(m: MemberRow, q: string) {
@@ -242,7 +242,7 @@ function MembersPageContent() {
         let query = supabase
           .from('profiles')
           .select(
-            'id,email,role,org_id,first_name,last_name,created_at,updated_at',
+            'id,email,role,org_id,first_name,last_name,full_name,created_at,updated_at',
             { count: 'exact' }
           )
 

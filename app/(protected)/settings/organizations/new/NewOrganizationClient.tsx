@@ -5,6 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import type { Database } from '@/types/database';
+import {
+  LOGO_ACCEPT, uploadOrgLogo, validateLogoFile,
+} from '@/app/components/backoffice/logo-upload';
 
 type OrganizationInsert = Database['public']['Tables']['organizations']['Insert'];
 
@@ -156,23 +159,25 @@ export default function NewOrganizationPage() {
   }, []);
 
   function onSelectLogo(file?: File | null) {
+    if (logoPreview) URL.revokeObjectURL(logoPreview);
     if (!file) {
       setLogoFile(null);
       setLogoPreview(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-    if (!file.type.startsWith('image/')) {
-      setMsg({ type: 'error', text: 'Please select an image file.' });
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setMsg({ type: 'error', text: 'Max logo size is 5 MB.' });
+    const validationError = validateLogoFile(file);
+    if (validationError) {
+      setLogoFile(null);
+      setLogoPreview(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setMsg({ type: 'error', text: validationError });
       return;
     }
     setMsg(null);
     setLogoFile(file);
-    const url = URL.createObjectURL(file);
-    setLogoPreview(url);
+    // Preview before save: the file uploads only when the org is created.
+    setLogoPreview(URL.createObjectURL(file));
   }
 
   const canSubmit =
@@ -252,32 +257,22 @@ export default function NewOrganizationPage() {
 
     const orgId = org.id as string;
 
+    // Logo uploads to the public 'org-logos' bucket (migration 0008) and
+    // its public URL is saved to organizations.logo_url. A failure here
+    // must stay visible — it used to be overwritten by the success
+    // message + redirect below.
+    let logoError: string | null = null;
     if (logoFile) {
-      const ext = (logoFile.name.split('.').pop() || 'jpg').toLowerCase();
-      const path = `${orgId}/${Date.now()}.${ext}`;
-
-      const { error: uploadErr } = await supabase.storage
-        .from('org-logos')
-        .upload(path, logoFile, { cacheControl: '3600', upsert: true });
-
-      if (uploadErr) {
-        setMsg({ type: 'error', text: 'Organization created, but failed to upload logo.' });
+      const { url, error: uploadError } = await uploadOrgLogo(supabase, orgId, logoFile);
+      if (uploadError || !url) {
+        logoError = uploadError ?? 'Logo upload failed.';
       } else {
-        const { data: pub } = supabase.storage.from('org-logos').getPublicUrl(path);
-        const url = pub?.publicUrl ?? null;
-
-        if (url) {
-          const { error: updateErr } = await supabase
-            .from('organizations')
-            .update({ logo_url: url })
-            .eq('id', orgId);
-
-          if (updateErr) {
-            setMsg({
-              type: 'error',
-              text: 'Organization created, logo uploaded, but failed to save logo URL.',
-            });
-          }
+        const { error: updateErr } = await supabase
+          .from('organizations')
+          .update({ logo_url: url })
+          .eq('id', orgId);
+        if (updateErr) {
+          logoError = `Logo uploaded, but saving its URL to the organization failed: ${updateErr.message}`;
         }
       }
     }
@@ -294,7 +289,22 @@ export default function NewOrganizationPage() {
     if (profileUpdateError) {
       setMsg({
         type: 'error',
-        text: 'Organization created, but failed to attach your profile as owner.',
+        text:
+          'Organization created, but failed to attach your profile as owner.' +
+          (logoError ? ` Logo: ${logoError}` : ''),
+      });
+      setLoading(false);
+      return;
+    }
+
+    if (logoError) {
+      // Stay on this page so the error is seen. The organization exists;
+      // do not create it again — add the logo from Organizations settings.
+      setMsg({
+        type: 'error',
+        text:
+          `Organization created, but the logo was not saved. ${logoError} ` +
+          'Add the logo from Settings → Organizations instead of creating the organization again.',
       });
       setLoading(false);
       return;
@@ -344,6 +354,7 @@ export default function NewOrganizationPage() {
 
         {msg && (
           <div
+            role={msg.type === 'error' ? 'alert' : 'status'}
             className={`rounded-lg p-3 text-sm ${
               msg.type === 'success'
                 ? 'bg-green-50 text-green-800 border border-green-200'
@@ -361,8 +372,8 @@ export default function NewOrganizationPage() {
                 {logoPreview ? (
                   <img
                     src={logoPreview}
-                    alt="Logo preview"
-                    className="h-full w-full object-cover"
+                    alt={`Preview of ${form.name.trim() || 'organization'} logo`}
+                    className="h-full w-full object-contain"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-gray-500 text-xs">
@@ -370,28 +381,34 @@ export default function NewOrganizationPage() {
                   </div>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-2">
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                  className="min-h-11 rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
                   type="button"
+                  aria-describedby="org-logo-hint"
                 >
-                  Upload Logo
+                  {logoPreview ? 'Change Logo' : 'Upload Logo'}
                 </button>
                 {logoPreview && (
                   <button
                     onClick={() => onSelectLogo(null)}
-                    className="rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
+                    className="min-h-11 rounded-lg border border-gray-500 px-3 py-1.5 text-sm shadow-sm hover:bg-gray-50"
                     type="button"
+                    aria-label="Remove selected logo"
                   >
                     Remove
                   </button>
                 )}
               </div>
+              <p id="org-logo-hint" className="max-w-40 text-center text-xs text-gray-500">
+                PNG, JPG, WebP or SVG, up to 2 MB. Preview shows before you save.
+              </p>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={LOGO_ACCEPT}
+                aria-label="Organization logo file"
                 className="hidden"
                 onChange={(e) => onSelectLogo(e.target.files?.[0] ?? null)}
               />
