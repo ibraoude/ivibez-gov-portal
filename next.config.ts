@@ -24,6 +24,12 @@ const nextConfig: NextConfig = {
     // lets type errors (incl. in auth code) ship. See SECURITY-AUDIT.md.
     ignoreBuildErrors: true,
   },
+  async redirects() {
+    return [
+      { source: "/home", destination: "/", permanent: true },
+      { source: "/new-page-1", destination: "/seller-lead-sheet", permanent: true },
+    ];
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

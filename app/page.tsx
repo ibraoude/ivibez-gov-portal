@@ -127,10 +127,10 @@ export default function HomePage() {
 
       <section className="pb-14">
         <div className={wrap}>
-          <div className="flex flex-wrap items-center justify-between gap-6 rounded-[18px] bg-gradient-to-br from-[#0d4a5c] to-[#0e7c86] p-9 text-white">
+          <div className="flex flex-wrap items-center justify-between gap-6 rounded-[18px] bg-gradient-to-br from-[#1B4FBC] to-[#2E7D32] p-9 text-white">
             <div>
               <h2 className="text-3xl font-bold">Have a requirement?</h2>
-              <p className="mt-1.5 text-[#d9f2f3]">
+              <p className="mt-1.5 text-[#E3F2FD]">
                 Tell us the site, scope, and timeline — we will respond with
                 next steps.
               </p>

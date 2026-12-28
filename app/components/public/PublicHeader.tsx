@@ -12,18 +12,18 @@ export default function PublicHeader() {
 
   const linkClass = (href: string) =>
     pathname === href
-      ? "font-semibold text-[#7fe3ea]"
-      : "font-semibold text-[#e7f0f7] transition-colors hover:text-[#7fe3ea]";
+      ? "font-semibold text-[#A5D6A7]"
+      : "font-semibold text-[#e7f0f7] transition-colors hover:text-[#A5D6A7]";
 
   return (
-    <header className="sticky top-0 z-40 bg-[#0a2342]/95 text-white shadow-[0_2px_14px_rgba(0,0,0,0.18)] backdrop-blur">
+    <header className="sticky top-0 z-40 bg-[#123A8F]/95 text-white shadow-[0_2px_14px_rgba(0,0,0,0.18)] backdrop-blur">
       {/*
         Extra right padding keeps the nav clear of the app's floating
         theme toggle (fixed top-right in app/providers.tsx).
       */}
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 py-3.5 pl-5 pr-16 sm:pr-32 2xl:pr-5">
         <Link href="/" className="flex items-center gap-3" aria-label="iVIbeZ Solutions LLC — Home">
-          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#0e7c86] to-[#14a3ad] text-lg font-black text-white">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#2E7D32] to-[#43A047] text-lg font-black text-white">
             iV
           </span>
           <span className="text-lg font-extrabold leading-tight tracking-wide">
@@ -47,7 +47,7 @@ export default function PublicHeader() {
           ))}
           <Link
             href="/login"
-            className="rounded-[10px] bg-[#0e7c86] px-5 py-2.5 font-bold text-white transition-colors hover:bg-[#14a3ad]"
+            className="rounded-[10px] bg-[#2E7D32] px-5 py-2.5 font-bold text-white transition-colors hover:bg-[#43A047]"
           >
             Portal Login
           </Link>
@@ -67,7 +67,7 @@ export default function PublicHeader() {
       {open && (
         <nav
           aria-label="Main"
-          className="flex flex-col items-start gap-4 bg-[#0a2342] px-6 py-5 md:hidden"
+          className="flex flex-col items-start gap-4 bg-[#123A8F] px-6 py-5 md:hidden"
         >
           {NAV_LINKS.map((link) => (
             <Link
@@ -82,7 +82,7 @@ export default function PublicHeader() {
           ))}
           <Link
             href="/login"
-            className="rounded-[10px] bg-[#0e7c86] px-5 py-2.5 font-bold text-white transition-colors hover:bg-[#14a3ad]"
+            className="rounded-[10px] bg-[#2E7D32] px-5 py-2.5 font-bold text-white transition-colors hover:bg-[#43A047]"
             onClick={() => setOpen(false)}
           >
             Portal Login
