@@ -15,12 +15,10 @@ export const FOOTPRINT_LONG =
 
 export const NAV_LINKS = [
   { href: "/", label: "Home" },
-  { href: "/about", label: "About" },
   { href: "/services", label: "Services" },
-  { href: "/property-solutions", label: "Property" },
-  { href: "/facility-solutions", label: "Facilities" },
-  { href: "/government-contracting", label: "Government" },
-  { href: "/faq", label: "FAQ" },
+  { href: "/#clients", label: "Who We Serve" },
+  { href: "/about", label: "About Us" },
+  { href: "/faq", label: "Resources" },
   { href: "/contact", label: "Contact" },
 ] as const;
 
