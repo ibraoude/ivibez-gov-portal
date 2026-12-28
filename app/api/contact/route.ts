@@ -1,17 +1,15 @@
 import { NextResponse } from "next/server";
-import { Resend } from "resend";
 import { createServiceClient } from "@/lib/supabase/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { isEmail, capString, escapeHtml, escapeFilterValue } from "@/lib/security/validate";
+import { isEmail, capString, escapeFilterValue } from "@/lib/security/validate";
+import { adminLeadAlertEmail, contactConfirmationEmail } from "@/lib/email/templates";
+import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
 
 // Public contact form -> dashboard inbox (inbox_messages) + CRM lead +
 // email notification to admin (Contact@ivibezsolutions.com) + confirmation
 // to the sender. NO mailto. If Resend is not configured the message is
 // still saved and flagged queued/not_configured — never lost.
 
-const ADMIN_EMAIL = process.env.CONTACT_NOTIFY_EMAIL || "Contact@ivibezsolutions.com";
-const EMAIL_FROM =
-  process.env.EMAIL_FROM || "iVIbeZ Solutions <Contact@ivibezsolutions.com>";
 
 type EmailStatus = "queued" | "sent" | "failed" | "not_configured";
 
@@ -111,49 +109,23 @@ export async function POST(req: Request) {
       );
     }
 
-    // Email notification (admin) + confirmation (sender). Graceful when
-    // RESEND_API_KEY is unset: message stays saved, flagged not_configured.
-    let adminStatus: EmailStatus = "not_configured";
-    let clientStatus: EmailStatus = "not_configured";
-    if (process.env.RESEND_API_KEY) {
-      const resend = new Resend(process.env.RESEND_API_KEY);
-      try {
-        const { error } = await resend.emails.send({
-          from: EMAIL_FROM,
-          to: ADMIN_EMAIL,
-          replyTo: email,
-          subject: `New website inquiry: ${service || subject || "General"} — ${name}`,
-          html:
-            `<h2>New iVIbeZ website inquiry</h2>` +
-            `<p><strong>Name:</strong> ${escapeHtml(name)}<br>` +
-            (company ? `<strong>Organization:</strong> ${escapeHtml(company)}<br>` : "") +
-            `<strong>Email:</strong> ${escapeHtml(email)}<br>` +
-            (phone ? `<strong>Phone:</strong> ${escapeHtml(phone)}<br>` : "") +
-            (service ? `<strong>Service:</strong> ${escapeHtml(service)}<br>` : "") +
-            `</p><p>${escapeHtml(message).replaceAll("\n", "<br>")}</p>` +
-            `<p>Saved in the dashboard Inbox${crmContactId ? " and CRM as a lead" : ""}.</p>`,
-        });
-        adminStatus = error ? "failed" : "sent";
-      } catch {
-        adminStatus = "failed";
-      }
-      try {
-        const { error } = await resend.emails.send({
-          from: EMAIL_FROM,
-          to: email,
-          subject: "We received your message — iVIbeZ Solutions LLC",
-          html:
-            `<p>Hi ${escapeHtml(name)},</p>` +
-            `<p>Thank you for contacting iVIbeZ Solutions LLC. We received your message` +
-            `${service ? ` about <strong>${escapeHtml(service)}</strong>` : ""} and will reply shortly.</p>` +
-            `<p>For anything urgent, call 302-468-7119.</p>` +
-            `<p>— iVIbeZ Solutions LLC, Maryland</p>`,
-        });
-        clientStatus = error ? "failed" : "sent";
-      } catch {
-        clientStatus = "failed";
-      }
-    }
+    // Email notification (admin) + confirmation (sender), branded
+    // templates with plain-text fallback. Graceful when RESEND_API_KEY
+    // is unset: message stays saved, flagged not_configured.
+    const adminStatus: EmailStatus = await sendRenderedEmail({
+      to: ADMIN_EMAIL,
+      replyTo: email,
+      email: adminLeadAlertEmail({
+        name, email, phone, company, service: service || null,
+        subject: `New website inquiry: ${service || subject || "General"}`,
+        message, sourcePage: "/contact",
+        savedNote: `Saved in the dashboard Inbox${crmContactId ? " and CRM as a lead" : ""}. Reply to this email to reach the sender.`,
+      }),
+    });
+    const clientStatus: EmailStatus = await sendRenderedEmail({
+      to: email,
+      email: contactConfirmationEmail({ name, service: service || null }),
+    });
 
     await supabase
       .from("inbox_messages")

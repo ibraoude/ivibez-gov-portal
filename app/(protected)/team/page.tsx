@@ -5,13 +5,18 @@
 // everyone else in the org gets a read-only list. RLS enforces the same.
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGhost, card,
   PageHeader, Badge, Empty, ErrorNote, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { Avatar } from "@/app/components/backoffice/profile-photo";
+import { displayName, hasRealName } from "@/lib/display-name";
 
 type Member = {
-  id: string; full_name: string | null; email: string | null; role: string | null;
+  id: string; full_name: string | null; first_name: string | null;
+  last_name: string | null; email: string | null; role: string | null;
+  avatar_url?: string | null;
 };
 type Invite = {
   id: string; email: string; role: string; token: string | null;
@@ -47,11 +52,24 @@ export default function TeamPage() {
     if (!profile?.org_id) { setLoaded(true); return; }
     const { data, error: err } = await supabase
       .from("profiles")
-      .select("id,full_name,email,role")
+      .select("id,full_name,first_name,last_name,email,role")
       .eq("org_id", profile.org_id)
       .order("full_name", { ascending: true });
     if (err) setError(err.message);
-    else setMembers(data ?? []);
+    else {
+      // Photos fetched separately: before migration 0008 avatar_url may
+      // not exist — then initials avatars show.
+      const rows = (data ?? []) as Member[];
+      const { data: profs } = await supabase
+        .from("profiles")
+        .select("id, avatar_url")
+        .eq("org_id", profile.org_id);
+      const photos: Record<string, string | null> = {};
+      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
+        photos[p.id] = p.avatar_url;
+      });
+      setMembers(rows.map((m) => ({ ...m, avatar_url: photos[m.id] ?? null })));
+    }
 
     if (profile.isManager) {
       const { data: inv, error: invErr } = await supabase
@@ -198,13 +216,20 @@ export default function TeamPage() {
         ) : (
           <ul className="mt-3 divide-y">
             {members.map((m) => (
-              <li key={m.id} className="flex flex-wrap items-center gap-2 px-5 py-4">
-                <span className="font-semibold text-[#0a1f44]">
-                  {m.full_name || m.email || "Unnamed member"}
-                </span>
+              <li key={m.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
+                <Link
+                  href={`/team/${m.id}`}
+                  className="flex min-h-11 items-center gap-3"
+                  aria-label={`Open profile for ${displayName(m, "team member")}`}
+                >
+                  <Avatar name={displayName(m)} photo={m.avatar_url} />
+                  <span className="font-semibold text-[#0a1f44] underline">
+                    {displayName(m, "Unnamed member")}
+                  </span>
+                </Link>
                 {m.role && <Badge text={m.role} />}
                 {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
-                {m.full_name && m.email && (
+                {hasRealName(m) && m.email && (
                   <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
                 )}
               </li>

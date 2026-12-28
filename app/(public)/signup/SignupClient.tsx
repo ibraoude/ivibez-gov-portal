@@ -8,7 +8,7 @@ import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import { createClient } from "@/lib/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
-import Image from "next/image";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const US_STATES = [
 "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS",
@@ -226,18 +226,18 @@ setLoading(false);
 
 return (
 
-<div className="min-h-screen bg-gray-50 flex items-center justify-center p-6 text-gray-900">
+<div className="min-h-screen bg-gray-50 flex flex-col text-gray-900 dark:bg-[#0b1220] dark:text-[#e6edf7]">
 <a href="#main-content" className="skip-link">Skip to main content</a>
-<main id="main-content" tabIndex={-1} className="w-full max-w-4xl">
-<div className="w-full bg-white shadow-xl rounded-2xl p-6 sm:p-10">
-
+<header className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+<ThemeToggle />
+</header>
+<main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-4xl flex-1 items-center px-4 py-6 sm:px-6">
+<div className="w-full bg-white shadow-xl rounded-2xl p-6 sm:p-10 dark:bg-[#111c30]">
 <div className="flex justify-center mb-4">
-<Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex items-center gap-3">
-<Image src="/logo.png" alt="" width={56} height={56} className="h-14 w-14 object-contain" priority />
-<span className="flex items-baseline">
-<span className="text-4xl font-black text-green-700 tracking-tight">iVibeZ</span>
-<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight">Solutions</span>
-</span>
+{/* Big iVibeZ Solutions logo only (mini wordmark image removed) */}
+<Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
+<span className="text-4xl font-black text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
+<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
 </Link>
 </div>
 

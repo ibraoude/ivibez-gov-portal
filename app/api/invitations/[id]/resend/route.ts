@@ -3,9 +3,10 @@ import { NextResponse } from 'next/server';
 import { NextRequest } from "next/server";  
 import { IdRouteContext } from "@/lib/types/route-context";
 import { secureRoute } from '@/lib/security/secure-route';
-import { Resend } from 'resend';
+import { teamInviteEmail } from '@/lib/email/templates';
+import { sendRenderedEmail } from '@/lib/email/send';
 import { logAudit } from '@/lib/audit/log-audit';
-import { isUuid, escapeHtml } from '@/lib/security/validate';
+import { isUuid } from '@/lib/security/validate';
 
 export const runtime = 'nodejs';
 
@@ -67,26 +68,15 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
         .update({ expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() })
         .eq('id', id).eq('org_id', profile.org_id);
 
-      const resendKey = process.env.RESEND_API_KEY;
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '');
       const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(inv.token || '')}`;
-
-      if (resendKey && appUrl) {
+      if (appUrl) {
         try {
-          const resend = new Resend(resendKey);
-          await resend.emails.send({
-            from: 'Compliance Portal <no-reply@ivibezsolutions.com>',
+          await sendRenderedEmail({
             to: inv.email,
-            subject: 'Invitation reminder',
-            html: `
-              <div style="font-family: Arial, Helvetica, sans-serif; padding: 24px;">
-                <h2 style="margin: 0 0 12px;">Invitation Reminder</h2>
-                <p style="margin: 0 0 16px;">Click the link below to accept your invitation.</p>
-                <a href="${escapeHtml(inviteUrl)}">Accept Invitation</a>
-              </div>
-            `,
+            email: teamInviteEmail({ inviteUrl, role: inv.role ?? null, kind: inv.role === 'vendor' ? 'contractor' : inv.role === 'client' ? 'client' : 'team', expiresDays: 7 }),
           });
-        } catch (e) {
+      } catch (e) {
           // soft-fail email send
           console.error('[invite:resend] email error', e);
         }

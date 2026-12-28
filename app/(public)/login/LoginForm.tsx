@@ -4,8 +4,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
+import ThemeToggle from "@/components/ThemeToggle";
 
 export default function LoginForm({
   inviteToken,
@@ -116,18 +116,19 @@ export default function LoginForm({
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100 px-4 py-10 text-gray-900">
+    <div className="min-h-screen flex flex-col bg-gray-100 text-gray-900 dark:bg-[#0b1220] dark:text-[#e6edf7]">
       <a href="#main-content" className="skip-link">Skip to main content</a>
-      <main id="main-content" tabIndex={-1} className="w-full max-w-[420px]">
-      <div className="bg-white w-full p-8 sm:p-12 rounded-2xl shadow-xl">
-
+      <header className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+        <ThemeToggle />
+      </header>
+      <main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-[420px] flex-1 items-center px-4 py-10">
+      <div className="bg-white w-full p-8 sm:p-12 rounded-2xl shadow-xl dark:bg-[#111c30]">
         <div className="flex justify-center mb-6">
-          <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex items-center gap-3">
-            <Image src="/logo.png" alt="" width={64} height={64} className="h-16 w-16 object-contain" priority />
-            <span className="flex items-baseline">
-              <span className="text-5xl font-black text-green-700 tracking-tight">iVibeZ</span>
-              <span className="ml-3 text-2xl font-bold text-blue-700 tracking-tight">Solutions</span>
-            </span>
+          {/* Big iVibeZ Solutions logo only — the mini /logo.png wordmark
+              duplicated this text at unreadable size, so it is removed. */}
+          <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
+            <span className="text-4xl font-black sm:text-5xl text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
+            <span className="ml-3 text-2xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
           </Link>
         </div>
 

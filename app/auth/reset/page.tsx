@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import Link from "next/link";
+import ThemeToggle from "@/components/ThemeToggle";
 
 export default function ResetPasswordPage() {
   const supabase = createClient();
@@ -43,13 +45,24 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100 px-4 py-10 text-gray-900">
+    <div className="min-h-screen flex flex-col bg-gray-100 text-gray-900 dark:bg-[#0b1220] dark:text-[#e6edf7]">
       <a href="#main-content" className="skip-link">Skip to main content</a>
-      <main id="main-content" tabIndex={-1} className="w-full max-w-[420px]">
+      <header className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+        <ThemeToggle />
+      </header>
+      <main id="main-content" tabIndex={-1} className="mx-auto flex w-full max-w-[420px] flex-1 items-center px-4 py-10">
       <form
         onSubmit={handleUpdate}
-        className="bg-white w-full p-8 sm:p-12 rounded-2xl shadow-xl space-y-4"
+        className="bg-white w-full p-8 sm:p-12 rounded-2xl shadow-xl space-y-4 dark:bg-[#111c30]"
       >
+        {/* Big iVibeZ Solutions logo only (no mini wordmark image) */}
+        <div className="flex justify-center">
+          <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
+            <span className="text-4xl font-black sm:text-5xl tracking-tight text-green-700 dark:text-green-400">iVibeZ</span>
+            <span className="ml-3 text-2xl font-bold tracking-tight text-blue-700 dark:text-blue-400">Solutions</span>
+          </Link>
+        </div>
+
         <h1 className="text-2xl font-semibold text-center">
           Set a new password
         </h1>

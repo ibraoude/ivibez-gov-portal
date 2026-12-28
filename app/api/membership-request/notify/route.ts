@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Resend } from "resend";
+import { membershipRequestAdminEmail } from "@/lib/email/templates";
+import { sendRenderedEmail } from "@/lib/email/send";
 import { createClient } from "@/lib/supabase/server";
 import { createUserClient } from "@/lib/supabase/user";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { isUuid, escapeHtml } from "@/lib/security/validate";
+import { isUuid } from "@/lib/security/validate";
 
 // Previously unauthenticated: anyone could POST any org_id/user_id and make
 // the portal email that org's owner, with the requester's (attacker-chosen)
@@ -72,23 +73,15 @@ export async function POST(req: NextRequest) {
       requester?.email ||
       "A user";
 
-    const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
     if (!process.env.RESEND_API_KEY) {
       console.error("[membership-request/notify] RESEND_API_KEY not set");
       return NextResponse.json({ error: "Email failed to send" }, { status: 500 });
     }
-    const resend = new Resend(process.env.RESEND_API_KEY);
-    const { error: emailError } = await resend.emails.send({
-      from: "Portal <noreply@ivibezsolutions.com>",
+    const emailStatus = await sendRenderedEmail({
       to: owner.email,
-      subject: "New membership request",
-      html: `
-        <h2>New Organization Membership Request</h2>
-        <p><strong>${escapeHtml(requesterName)}</strong> requested to join your organization.</p>
-        <p>Please review the request in your dashboard.</p>
-        <p><a href="${escapeHtml(appUrl)}/dashboard/membership-requests">Review Request</a></p>
-      `,
+      email: membershipRequestAdminEmail({ requesterName, requesterEmail: requester?.email ?? null }),
     });
+    const emailError = emailStatus !== "sent";
     if (emailError) {
       console.error("[membership-request/notify] email failed:", emailError);
       return NextResponse.json({ error: "Email failed to send" }, { status: 500 });

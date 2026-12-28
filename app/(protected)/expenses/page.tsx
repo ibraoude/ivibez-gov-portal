@@ -7,13 +7,20 @@
 // migration 0005 enforces the same rule server-side. The expenses table
 // comes from migration 0005; until it runs this page shows a plain
 // "not set up yet" message instead of breaking.
+//
+// Receipts: image/PDF upload (max 10 MB) to the PRIVATE Supabase bucket
+// 'expense-receipts' at {user_id}/{uuid}-{filename} (migration 0008).
+// expenses.receipt_url stores that storage path; viewing uses a
+// 60-minute signed URL. Legacy receipt_url values starting with
+// http(s):// are old pasted links and open directly.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { displayName, hasRealName } from "@/lib/display-name";
 
 type Expense = {
   id: string; org_id: string | null; employee_id: string | null;
@@ -30,9 +37,39 @@ const CATEGORIES = [
 ];
 
 const RECEIPT_THRESHOLD = 75;
-const receiptMissing = (amount: number, receiptUrl: string) =>
-  amount > RECEIPT_THRESHOLD && !receiptUrl.trim();
-const receiptMessage = `A receipt link is required for expenses over $${RECEIPT_THRESHOLD}.`;
+const RECEIPT_BUCKET = "expense-receipts";
+const RECEIPT_MAX_BYTES = 10 * 1024 * 1024; // 10 MB, mirrors migration 0008
+const receiptMissing = (amount: number, receipt: string) =>
+  amount > RECEIPT_THRESHOLD && !receipt.trim();
+const receiptMessage = `A receipt is required for expenses over $${RECEIPT_THRESHOLD}.`;
+
+// Legacy rows hold a pasted http(s) link; new rows hold a storage path.
+const isLegacyReceiptLink = (receipt: string) => /^https?:\/\//i.test(receipt.trim());
+
+function receiptDisplayName(receipt: string): string {
+  if (isLegacyReceiptLink(receipt)) return "Linked receipt";
+  const base = receipt.split("/").pop() ?? receipt;
+  return base.replace(/^[0-9a-f]{8}-[0-9a-f-]{27,}-/i, "") || "Receipt";
+}
+
+function validateReceiptFile(file: File): string {
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  if (!file.type.startsWith("image/") && !isPdf) {
+    return "Receipt must be an image or a PDF.";
+  }
+  if (file.size > RECEIPT_MAX_BYTES) {
+    return "Receipt must be 10 MB or smaller.";
+  }
+  if (file.size === 0) return "That receipt file is empty.";
+  return "";
+}
+
+function receiptStoragePath(userId: string, file: File): string {
+  const safeName =
+    file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^\.+/, "").slice(0, 100) ||
+    "receipt";
+  return `${userId}/${crypto.randomUUID()}-${safeName}`;
+}
 
 const isMissingTable = (msg: string) =>
   /expenses|does not exist|schema cache|relation/i.test(msg);
@@ -48,6 +85,14 @@ export default function ExpensesPage() {
   const [notSetUp, setNotSetUp] = useState(false);
   const [notice, setNotice] = useState("");
   const [formError, setFormError] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [receiptFileError, setReceiptFileError] = useState("");
+  // Stored path removed/replaced in the form; deleted from the bucket only
+  // after the expense saves, so cancelling an edit keeps the old receipt.
+  const [removedReceiptPath, setRemovedReceiptPath] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [openingReceiptId, setOpeningReceiptId] = useState<string | null>(null);
+  const receiptInputRef = useRef<HTMLInputElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({
     expense_date: new Date().toISOString().slice(0, 10),
@@ -82,10 +127,27 @@ export default function ExpensesPage() {
         supabase.from("expenses").select("*")
           .in("status", ["submitted", "approved"])
           .order("submitted_at", { ascending: true }).limit(100),
-        supabase.from("employees").select("id, full_name"),
+        supabase.from("employees").select("id, full_name, profile_id, email"),
       ]);
       const map: Record<string, string> = {};
-      (roster ?? []).forEach((e: { id: string; full_name: string }) => { map[e.id] = e.full_name; });
+      const rosterRows = (roster ?? []) as {
+        id: string; full_name: string; profile_id: string | null; email: string | null;
+      }[];
+      rosterRows.forEach((e) => { map[e.id] = displayName(e, "Employee"); });
+      // Prefer the linked profile's actual full name.
+      const profileIds = rosterRows
+        .map((e) => e.profile_id)
+        .filter((id): id is string => Boolean(id));
+      if (profileIds.length > 0) {
+        const { data: nameRows } = await supabase.from("profiles")
+          .select("id, first_name, last_name, full_name, email")
+          .in("id", profileIds);
+        const byProfile = new Map((nameRows ?? []).map((r) => [r.id, r]));
+        rosterRows.forEach((e) => {
+          const linked = e.profile_id ? byProfile.get(e.profile_id) : null;
+          if (hasRealName(linked)) map[e.id] = displayName(linked);
+        });
+      }
       setNames(map);
       // No self-approval: own expenses are excluded from the queue.
       setQueue(
@@ -100,61 +162,173 @@ export default function ExpensesPage() {
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
-  function validate(amount: number, receiptUrl: string): boolean {
+  function validate(amount: number): boolean {
     if (!(amount > 0)) {
       setFormError("Enter an amount greater than $0.");
       return false;
     }
-    if (receiptMissing(amount, receiptUrl)) {
+    // A newly chosen file counts, as does the receipt already on the row.
+    if (receiptMissing(amount, receiptFile ? receiptFile.name : form.receipt_url)) {
       setFormError(receiptMessage);
       return false;
+    }
+    if (receiptFile) {
+      const fileError = validateReceiptFile(receiptFile);
+      if (fileError) {
+        setReceiptFileError(fileError);
+        return false;
+      }
     }
     setFormError("");
     return true;
   }
 
-  async function saveDraft(ev: React.FormEvent) {
-    ev.preventDefault();
-    if (!profile) return;
-    const amount = Number(form.amount);
-    if (!form.expense_date || !validate(amount, form.receipt_url)) return;
-    setError("");
-    setNotice("");
-    const fields = {
-      expense_date: form.expense_date,
-      category: form.category || null,
-      vendor: form.vendor || null,
-      amount,
-      description: form.description || null,
-      receipt_url: form.receipt_url.trim() || null,
-    };
-    let err: { message: string } | null = null;
-    if (editingId) {
-      ({ error: err } = await supabase.from("expenses")
-        .update(fields).eq("id", editingId).in("status", ["draft", "rejected"]));
-    } else {
-      ({ error: err } = await supabase.from("expenses").insert({
-        ...fields,
-        org_id: profile.org_id,
-        employee_id: employeeId,
-        profile_id: profile.id,
-        status: "draft",
-      }));
-    }
-    if (err) {
-      if (isMissingTable(err.message)) setNotSetUp(true);
-      else setError(err.message);
+  function clearReceiptSelection() {
+    setReceiptFile(null);
+    setReceiptFileError("");
+    if (receiptInputRef.current) receiptInputRef.current.value = "";
+  }
+
+  function resetForm() {
+    setEditingId(null);
+    setForm((f) => ({ ...f, vendor: "", amount: "", description: "", receipt_url: "" }));
+    clearReceiptSelection();
+    setRemovedReceiptPath(null);
+    setFormError("");
+  }
+
+  function onReceiptChange(file: File | null) {
+    if (!file) {
+      clearReceiptSelection();
       return;
     }
-    setEditingId(null);
-    setForm({ ...form, vendor: "", amount: "", description: "", receipt_url: "" });
-    setNotice("Expense saved as draft. Submit it when ready.");
-    load();
+    const fileError = validateReceiptFile(file);
+    setReceiptFileError(fileError);
+    setReceiptFile(fileError ? null : file);
+    if (fileError && receiptInputRef.current) receiptInputRef.current.value = "";
+  }
+
+  // Remove the receipt already saved on the row being edited. The stored
+  // file itself is deleted only after the expense saves (see saveDraft).
+  function removeCurrentReceipt() {
+    const current = form.receipt_url.trim();
+    if (current && !isLegacyReceiptLink(current)) setRemovedReceiptPath(current);
+    setForm((f) => ({ ...f, receipt_url: "" }));
+  }
+
+  // View a receipt: legacy http(s) links open directly; stored paths get a
+  // 60-minute signed URL from the private bucket.
+  async function openReceipt(receipt: string, expenseId?: string) {
+    const value = receipt.trim();
+    if (!value) return;
+    if (isLegacyReceiptLink(value)) {
+      window.open(value, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // Open the tab inside the click so popup blockers allow it, then point
+    // it at the signed URL once Supabase returns it.
+    const win = window.open("", "_blank");
+    if (win) win.opener = null;
+    setOpeningReceiptId(expenseId ?? "form");
+    setError("");
+    const { data, error: err } = await supabase.storage
+      .from(RECEIPT_BUCKET)
+      .createSignedUrl(value, 3600);
+    setOpeningReceiptId(null);
+    if (err || !data?.signedUrl) {
+      win?.close();
+      setError(
+        `Could not open that receipt${err ? `: ${err.message}` : ""}. ` +
+        "If uploads were just set up, migration 0008 may not have run in this database yet."
+      );
+      return;
+    }
+    if (win) win.location.href = data.signedUrl;
+    else window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+  }
+
+  async function saveDraft(ev: React.FormEvent) {
+    ev.preventDefault();
+    if (!profile || saving) return;
+    const amount = Number(form.amount);
+    if (!form.expense_date || !validate(amount)) return;
+    setError("");
+    setNotice("");
+    setSaving(true);
+    try {
+      // Upload first; if the upload fails the expense is not saved without
+      // its receipt. If the DB write then fails, remove the orphan upload.
+      let receiptValue = form.receipt_url.trim() || null;
+      let uploadedPath: string | null = null;
+      if (receiptFile) {
+        uploadedPath = receiptStoragePath(profile.id, receiptFile);
+        const { error: uploadErr } = await supabase.storage
+          .from(RECEIPT_BUCKET)
+          .upload(uploadedPath, receiptFile, {
+            upsert: false,
+            contentType: receiptFile.type || "application/octet-stream",
+          });
+        if (uploadErr) {
+          setError(
+            `Receipt upload failed: ${uploadErr.message}. ` +
+            "If this is the first upload, run supabase/migrations/0008 " +
+            "(expense-receipts bucket) in this database, then try again."
+          );
+          return;
+        }
+        receiptValue = uploadedPath;
+      }
+      const fields = {
+        expense_date: form.expense_date,
+        category: form.category || null,
+        vendor: form.vendor || null,
+        amount,
+        description: form.description || null,
+        receipt_url: receiptValue,
+      };
+      let err: { message: string } | null = null;
+      if (editingId) {
+        ({ error: err } = await supabase.from("expenses")
+          .update(fields).eq("id", editingId).in("status", ["draft", "rejected"]));
+      } else {
+        ({ error: err } = await supabase.from("expenses").insert({
+          ...fields,
+          org_id: profile.org_id,
+          employee_id: employeeId,
+          profile_id: profile.id,
+          status: "draft",
+        }));
+      }
+      if (err) {
+        if (uploadedPath) {
+          await supabase.storage.from(RECEIPT_BUCKET).remove([uploadedPath]);
+        }
+        if (isMissingTable(err.message)) setNotSetUp(true);
+        else if (/expenses_receipt_over_75_check/i.test(err.message)) setError(receiptMessage);
+        else setError(err.message);
+        return;
+      }
+      // Saved: now delete a removed/replaced old receipt file (best effort;
+      // a leftover private file is harmless if this fails).
+      const stalePath =
+        removedReceiptPath ??
+        (uploadedPath && form.receipt_url.trim() && !isLegacyReceiptLink(form.receipt_url)
+          ? form.receipt_url.trim()
+          : null);
+      if (stalePath && stalePath !== uploadedPath) {
+        await supabase.storage.from(RECEIPT_BUCKET).remove([stalePath]);
+      }
+      resetForm();
+      setNotice("Expense saved as draft. Submit it when ready.");
+      load();
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function submitExpense(x: Expense) {
     if (receiptMissing(Number(x.amount), x.receipt_url ?? "")) {
-      setError(`${receiptMessage} Add a receipt link to the ${fmtDate(x.expense_date)} expense first.`);
+      setError(`${receiptMessage} Edit the ${fmtDate(x.expense_date)} expense and upload a receipt first.`);
       return;
     }
     setError("");
@@ -172,7 +346,14 @@ export default function ExpensesPage() {
     const { error: err } = await supabase.from("expenses")
       .delete().eq("id", x.id).in("status", ["draft", "rejected"]);
     if (err) setError(err.message);
-    else load();
+    else {
+      // Best effort: remove the stored receipt file with its expense.
+      if (x.receipt_url && !isLegacyReceiptLink(x.receipt_url)) {
+        await supabase.storage.from(RECEIPT_BUCKET).remove([x.receipt_url]);
+      }
+      if (editingId === x.id) resetForm();
+      load();
+    }
   }
 
   // Manager queue actions. Own expenses never reach here (filtered out in
@@ -199,13 +380,14 @@ export default function ExpensesPage() {
 
   const amountNum = Number(form.amount) || 0;
   const showReceiptError =
-    formError === receiptMessage || receiptMissing(amountNum, form.receipt_url);
+    formError === receiptMessage ||
+    receiptMissing(amountNum, receiptFile ? receiptFile.name : form.receipt_url);
 
   return (
     <div className="mx-auto max-w-7xl p-6">
       <PageHeader
         title="Expenses"
-        sub={`Your expense drafts and submissions. A receipt link is required over $${RECEIPT_THRESHOLD}. Another manager approves — no self-approval.`}
+        sub={`Your expense drafts and submissions. A receipt upload is required over $${RECEIPT_THRESHOLD}. Another manager approves — no self-approval.`}
       />
       {error && (
         <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -278,11 +460,13 @@ export default function ExpensesPage() {
                         <td className="px-4 py-3">{money(x.amount)}</td>
                         <td className="px-4 py-3">
                           {x.receipt_url ? (
-                            <a href={x.receipt_url} target="_blank" rel="noreferrer"
-                              className="font-semibold text-emerald-700 underline"
+                            <button type="button"
+                              className="min-h-11 font-semibold text-emerald-700 underline disabled:opacity-50"
+                              disabled={openingReceiptId === x.id}
+                              onClick={() => openReceipt(x.receipt_url ?? "", x.id)}
                               aria-label={`Open receipt for ${x.category ?? "expense"} on ${fmtDate(x.expense_date)}`}>
-                              Receipt
-                            </a>
+                              {openingReceiptId === x.id ? "Opening…" : "Receipt"}
+                            </button>
                           ) : Number(x.amount) > RECEIPT_THRESHOLD ? (
                             <span className="font-semibold text-red-700">Required &gt; ${RECEIPT_THRESHOLD}</span>
                           ) : (
@@ -313,6 +497,8 @@ export default function ExpensesPage() {
                                     description: x.description ?? "",
                                     receipt_url: x.receipt_url ?? "",
                                   });
+                                  clearReceiptSelection();
+                                  setRemovedReceiptPath(null);
                                   setFormError("");
                                 }}>Edit</button>
                               <button type="button" className={btnGreen}
@@ -369,11 +555,13 @@ export default function ExpensesPage() {
                           <td className="px-4 py-3">{money(x.amount)}</td>
                           <td className="px-4 py-3">
                             {x.receipt_url ? (
-                              <a href={x.receipt_url} target="_blank" rel="noreferrer"
-                                className="font-semibold text-emerald-700 underline"
+                              <button type="button"
+                                className="min-h-11 font-semibold text-emerald-700 underline disabled:opacity-50"
+                                disabled={openingReceiptId === x.id}
+                                onClick={() => openReceipt(x.receipt_url ?? "", x.id)}
                                 aria-label={`Open receipt from ${who} on ${fmtDate(x.expense_date)}`}>
-                                Receipt
-                              </a>
+                                {openingReceiptId === x.id ? "Opening…" : "Receipt"}
+                              </button>
                             ) : "—"}
                           </td>
                           <td className="px-4 py-3"><Badge text={x.status} /></td>
@@ -411,7 +599,7 @@ export default function ExpensesPage() {
             {editingId ? "Edit expense" : "New expense"}
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Saved as a draft. Receipt link required over ${RECEIPT_THRESHOLD}.
+            Saved as a draft. Receipt upload required over ${RECEIPT_THRESHOLD}.
           </p>
           <label htmlFor="expense-date" className={label}>Date *</label>
           <input id="expense-date" type="date" required className={input}
@@ -441,36 +629,79 @@ export default function ExpensesPage() {
             value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })} />
           <label htmlFor="expense-receipt" className={label}>
-            Receipt link{amountNum > RECEIPT_THRESHOLD ? " *" : ""}
+            Receipt photo or PDF{amountNum > RECEIPT_THRESHOLD ? " *" : ""}
           </label>
-          <input id="expense-receipt" type="url" className={input}
-            placeholder="https://…"
-            value={form.receipt_url}
-            aria-invalid={showReceiptError || undefined}
-            aria-describedby={showReceiptError ? "expense-receipt-error" : "expense-receipt-hint"}
-            onChange={(e) => setForm({ ...form, receipt_url: e.target.value })} />
-          {showReceiptError ? (
+          {form.receipt_url.trim() && !receiptFile && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 break-all text-slate-700">
+                Current receipt: {receiptDisplayName(form.receipt_url)}
+              </span>
+              <button type="button"
+                className="min-h-11 font-semibold text-emerald-700 underline disabled:opacity-50"
+                disabled={openingReceiptId === "form"}
+                onClick={() => openReceipt(form.receipt_url)}
+                aria-label="Open current receipt">
+                {openingReceiptId === "form" ? "Opening…" : "View"}
+              </button>
+              <button type="button"
+                className="min-h-11 font-semibold text-red-700 underline"
+                onClick={removeCurrentReceipt}
+                aria-label="Remove current receipt">
+                Remove
+              </button>
+            </div>
+          )}
+          <input id="expense-receipt" type="file" ref={receiptInputRef}
+            accept="image/*,.pdf"
+            className={`${input} min-h-11 file:mr-3 file:rounded file:border-0 file:bg-[#0a1f44] file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-white`}
+            aria-invalid={showReceiptError || receiptFileError ? true : undefined}
+            aria-describedby={[
+              showReceiptError ? "expense-receipt-error" : "",
+              receiptFileError ? "expense-receipt-file-error" : "",
+              "expense-receipt-hint",
+            ].filter(Boolean).join(" ")}
+            onChange={(e) => onReceiptChange(e.target.files?.[0] ?? null)} />
+          {receiptFile && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 break-all text-slate-700" role="status">
+                {form.receipt_url.trim() ? "Replaces current receipt: " : "Selected: "}
+                {receiptFile.name} ({(receiptFile.size / (1024 * 1024)).toFixed(1)} MB)
+              </span>
+              <button type="button"
+                className="min-h-11 font-semibold text-red-700 underline"
+                onClick={clearReceiptSelection}
+                aria-label="Remove selected receipt file">
+                Remove
+              </button>
+            </div>
+          )}
+          {showReceiptError && (
             <p id="expense-receipt-error" role="alert" className="mt-1 text-sm text-red-700">
               {receiptMessage}
             </p>
-          ) : (
-            <p id="expense-receipt-hint" className="mt-1 text-xs text-slate-500">
-              Paste a link to the receipt photo/file. Required over ${RECEIPT_THRESHOLD}.
+          )}
+          {receiptFileError && (
+            <p id="expense-receipt-file-error" role="alert" className="mt-1 text-sm text-red-700">
+              {receiptFileError}
             </p>
           )}
+          <p id="expense-receipt-hint" className="mt-1 text-xs text-slate-500">
+            Image or PDF, up to 10 MB. Required over ${RECEIPT_THRESHOLD}.
+            Stored privately — only you and an approving manager can view it.
+          </p>
           {formError && formError !== receiptMessage && (
             <p role="alert" className="mt-2 text-sm text-red-700">{formError}</p>
           )}
-          <button className={`${btnPrimary} mt-5 w-full`} type="submit">
-            {editingId ? "Save changes" : "Save draft"}
+          <button className={`${btnPrimary} mt-5 min-h-11 w-full`} type="submit"
+            disabled={saving} aria-busy={saving || undefined}>
+            {saving
+              ? receiptFile ? "Uploading receipt…" : "Saving…"
+              : editingId ? "Save changes" : "Save draft"}
           </button>
           {editingId && (
-            <button type="button" className={`${btnGhost} mt-2 w-full`}
-              onClick={() => {
-                setEditingId(null);
-                setForm({ ...form, vendor: "", amount: "", description: "", receipt_url: "" });
-                setFormError("");
-              }}>
+            <button type="button" className={`${btnGhost} mt-2 min-h-11 w-full`}
+              disabled={saving}
+              onClick={resetForm}>
               Cancel edit
             </button>
           )}

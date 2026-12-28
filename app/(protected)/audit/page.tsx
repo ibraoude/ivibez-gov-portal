@@ -47,7 +47,6 @@ function AuditPageContent() {
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<"all" | "insert" | "update" | "delete">("all");
   const [page, setPage] = useState(1);
-  const [dark, setDark] = useState(false);
   const [orgFilter, setOrgFilter] = useState("");
 
 
@@ -205,11 +204,7 @@ function AuditPageContent() {
 
 
   return (
-    <div
-      className={`${
-        dark ? "bg-gray-950 text-gray-100" : "bg-gray-50 text-gray-900"
-      } min-h-screen p-8 transition-colors duration-300`}
-    >
+    <div className="min-h-screen bg-gray-50 p-8 text-gray-900 transition-colors duration-300 dark:bg-[#0b1220] dark:text-[#e6edf7]">
       <div className="max-w-6xl mx-auto">
         {/* HEADER */}
         <div className="flex justify-between items-center mb-8">
@@ -217,12 +212,6 @@ function AuditPageContent() {
             <h1 className="text-3xl font-bold">Platform Audit Logs</h1>
             <p className="text-sm opacity-70">Real-time immutable system history</p>
           </div>
-          <button
-            onClick={() => setDark(!dark)}
-            className="px-4 py-2 rounded bg-indigo-600 text-white"
-          >
-            {dark ? "Light Mode" : "Dark Mode"}
-          </button>
         </div>
 
         {/* ANALYTICS */}
@@ -278,16 +267,10 @@ function AuditPageContent() {
 
         {/* TABLE */}
         <div tabIndex={0} role="region" aria-label="Scrollable table"
-          className={`${
-            dark ? "bg-gray-900 border border-gray-800" : "bg-white"
-          } rounded-xl shadow-lg overflow-x-auto transition-colors`}
+          className="overflow-x-auto rounded-xl bg-white shadow-lg transition-colors dark:border dark:border-[#2b3d5c] dark:bg-[#111c30]"
         >
           <table className="w-full text-sm"><caption className="sr-only">Audit table</caption>
-            <thead
-              className={`${
-                dark ? "bg-gray-800 text-gray-200" : "bg-gray-100 text-gray-700"
-              } text-left`}
-            >
+            <thead className="bg-gray-100 text-left text-gray-700 dark:bg-[#16233c] dark:text-[#e6edf7]">
               <tr>
                 <th scope="col" className="p-3">Date</th>
                 <th scope="col" className="p-3">Action</th>
@@ -300,9 +283,7 @@ function AuditPageContent() {
               {paginated.map((log) => (
                 <tr
                   key={log.id}
-                  className={`${
-                    dark ? "border-gray-800 hover:bg-gray-800" : "border-gray-200 hover:bg-gray-50"
-                  } border-t transition`}
+                  className="border-t border-gray-200 transition hover:bg-gray-50 dark:border-[#2b3d5c] dark:hover:bg-[#16233c]"
                 >
                   <td className="p-3">{new Date(log.created_at).toLocaleString()}</td>
                   <td className="p-3">

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import type { Role } from "@/lib/permissions/roles";
+import { greetingFirstName } from "@/lib/display-name";
 
 import {
   FileText,
@@ -26,6 +27,9 @@ interface AppUser {
   email: string;
   role: Role;
   org_id: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  full_name?: string | null;
 }
 
 interface ServiceRequest {
@@ -96,7 +100,7 @@ export default function RequestsPage() {
 
         const { data: profile, error: profileError } = await supabase
           .from('profiles')
-          .select('role, org_id')
+          .select('role, org_id, first_name, last_name, full_name')
           .eq('id', authUser.id)
           .single();
 
@@ -111,6 +115,9 @@ export default function RequestsPage() {
           email: authUser.email!,
           role: (profile.role ?? 'client') as Role,
           org_id: profile.org_id ?? null,
+          first_name: profile.first_name ?? null,
+          last_name: profile.last_name ?? null,
+          full_name: profile.full_name ?? null,
         });
 
         await Promise.all([fetchRequests(), fetchContracts()]);
@@ -372,7 +379,7 @@ export default function RequestsPage() {
   if (!user) {
     return <div className="p-6">No user found</div>;
   }
-  const firstName = user.email?.split('@')[0] ?? 'User';
+  const firstName = greetingFirstName(user, 'there');
   const isAdminRole = ['owner','admin','manager'].includes(user.role); // New Request is public-side only; admin manages list
 
   return (

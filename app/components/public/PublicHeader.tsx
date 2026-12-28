@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CAGE, NAICS_PAGES, SERVICE_MENU, UEI } from "./content";
+import ThemeToggle from "@/components/ThemeToggle";
 
 /**
  * Public header: big logo, primary nav, Services mega-dropdown
@@ -179,16 +180,19 @@ export default function PublicHeader() {
           </ul>
         </nav>
 
-        <button
-          type="button"
-          className="hamburger"
-          aria-label={mobileOpen ? "Close menu" : "Open menu"}
-          aria-expanded={mobileOpen}
-          aria-controls="mobile-menu"
-          onClick={() => setMobileOpen((v) => !v)}
-        >
-          <span /><span /><span />
-        </button>
+        <div className="navbar-actions">
+          <ThemeToggle />
+          <button
+            type="button"
+            className="hamburger"
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-menu"
+            onClick={() => setMobileOpen((v) => !v)}
+          >
+            <span /><span /><span />
+          </button>
+        </div>
       </div>
 
       <div id="mobile-menu" className={`mobile-menu${mobileOpen ? " open" : ""}`}>

@@ -6,6 +6,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCallback, useEffect, useState } from "react";
 import { getSidebarLinks, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
+import ThemeToggle from "@/components/ThemeToggle";
+import { Avatar } from "@/app/components/backoffice/profile-photo";
+import { displayName, hasRealName } from "@/lib/display-name";
 
 const supabase = createClient();
 
@@ -28,6 +31,7 @@ const EMPLOYEE_NAV: SidebarItem[] = [
   { label: "My Work", href: "/my-work", group: "Finance" },
   { label: "Expenses", href: "/expenses", group: "Finance" },
   { label: "CRM", href: "/crm", group: "CRM & Requests" },
+  { label: "My Profile", href: "/settings/profile", group: "People" },
 ];
 
 type View = "admin" | "employee";
@@ -38,6 +42,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
   const [role, setRole] = useState<Role | null>(null);
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [orgId, setOrgId] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [hasEmployee, setHasEmployee] = useState(false);
@@ -76,7 +81,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
           await Promise.all([
             supabase
               .from("profiles")
-              .select("role, org_id, full_name, email")
+              .select("role, org_id, full_name, first_name, last_name, email")
               .eq("id", data.user.id)
               .maybeSingle(),
             supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).maybeSingle(),
@@ -93,7 +98,8 @@ export default function ClientShell({ children }: { children: React.ReactNode })
         if (!cancelled) {
           setRole(effective);
           setOrgId(profile?.org_id ?? null);
-          setFullName(profile?.full_name ?? "");
+          // Actual full name only; email shows on its own line below.
+          setFullName(hasRealName(profile) ? displayName(profile) : "");
           if (profile?.email) setEmail(profile.email);
           const emp = Boolean(employee);
           setHasEmployee(emp);
@@ -114,6 +120,30 @@ export default function ClientShell({ children }: { children: React.ReactNode })
       cancelled = true;
     };
   }, []);
+
+  // Profile photo for the header/sidebar. Fetched separately (and on
+  // navigation, so a just-uploaded photo shows) because before migration
+  // 0008 profiles.avatar_url may not exist — that must not break the
+  // role/profile load above; initials show instead.
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    supabase
+      .from("profiles")
+      .select("avatar_url")
+      .eq("id", userId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled) {
+          setAvatarUrl(
+            (data as { avatar_url?: string | null } | null)?.avatar_url ?? null
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, pathname]);
 
   // Unread inbox badge (managers only — inbox RLS is manager-only too).
   // Refreshes on every navigation, so triaging in /inbox then moving on
@@ -148,10 +178,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
     if (!userId || enabling) return;
     setEnabling(true);
     setEnableError("");
-    const name =
-      fullName.trim() ||
-      (email ? email.split("@")[0].replace(/[._-]+/g, " ").trim() : "") ||
-      "Employee";
+    const name = fullName.trim() || "Employee";
     const { error } = await supabase.from("employees").insert({
       org_id: orgId,
       profile_id: userId,
@@ -212,7 +239,9 @@ export default function ClientShell({ children }: { children: React.ReactNode })
         />
       )}
       <aside className="relative z-40 flex shrink-0 flex-col bg-[#0a1f44] text-white md:sticky md:top-0 md:h-screen md:w-72">
-        <div className="flex items-start justify-between gap-3 px-6 pb-4 pt-6">
+        {/* Top header bar: logo left, light/dark toggle top-right
+            (visible on mobile next to the hamburger, and on desktop) */}
+        <div className="flex items-start justify-between gap-2 px-4 pb-4 pt-5 sm:px-6 sm:pt-6">
           <div>
           <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="block">
             <span className="flex items-center gap-3">
@@ -221,11 +250,11 @@ export default function ClientShell({ children }: { children: React.ReactNode })
                 alt="iVIbeZ Solutions"
                 width={56}
                 height={56}
-                className="h-14 w-14 rounded-xl bg-white object-contain p-1"
+                className="h-11 w-11 rounded-xl bg-[#ffffff] object-contain p-1 sm:h-14 sm:w-14"
                 priority
               />
               <span>
-                <span className="block text-xl font-bold leading-tight tracking-tight">
+                <span className="block text-base font-bold leading-tight tracking-tight sm:text-xl">
                   iVIbeZ <span className="text-emerald-400">Solutions</span>
                 </span>
                 <span className="block text-xs uppercase tracking-widest text-slate-300">
@@ -238,6 +267,8 @@ export default function ClientShell({ children }: { children: React.ReactNode })
             ← Back to website
           </Link>
           </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <ThemeToggle variant="on-dark" />
           <button
             type="button"
             aria-expanded={mobileOpen}
@@ -248,6 +279,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
           >
             <span aria-hidden="true">{mobileOpen ? "×" : "☰"}</span>
           </button>
+          </div>
         </div>
 
         {/* Drawer on mobile (fixed, slides in over the overlay);
@@ -272,12 +304,26 @@ export default function ClientShell({ children }: { children: React.ReactNode })
           </button>
         </div>
         <div className="px-6 pb-4 pt-2 md:pt-0">
-          {(role || email) && (
-            <p className="mt-4 truncate text-sm text-slate-300">
-              {role ? ROLE_LABEL[role] : ""}
-              {role && email ? " · " : ""}
-              {email}
-            </p>
+          {(fullName || role || email) && (
+            <Link
+              href="/settings/profile"
+              className="mt-4 flex min-h-11 items-center gap-3 rounded-lg hover:bg-white/10"
+              aria-label="Open my profile"
+            >
+              <Avatar name={fullName || email} photo={avatarUrl} />
+              <div className="min-w-0">
+                {fullName && (
+                  <p className="truncate text-sm font-semibold text-white">{fullName}</p>
+                )}
+                {(role || email) && (
+                  <p className="truncate text-sm text-slate-300">
+                    {role ? ROLE_LABEL[role] : ""}
+                    {role && email ? " · " : ""}
+                    {email}
+                  </p>
+                )}
+              </div>
+            </Link>
           )}
 
           {canSwitch && (
@@ -296,7 +342,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
                   className={[
                     "flex-1 rounded-md px-3 py-1.5 text-sm font-medium capitalize transition",
                     view === v
-                      ? "bg-white font-semibold text-[#0a1f44]"
+                      ? "bg-[#ffffff] font-semibold text-[#0a1f44]"
                       : "text-slate-200 hover:bg-white/10 hover:text-white",
                   ].join(" ")}
                 >
@@ -367,7 +413,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
                           className={[
                             "flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-sm transition",
                             isActive(item.href)
-                              ? "bg-white font-semibold text-[#0a1f44] shadow-[inset_3px_0_0_#10b981]"
+                              ? "bg-[#ffffff] font-semibold text-[#0a1f44] shadow-[inset_3px_0_0_#10b981]"
                               : "text-slate-200 hover:bg-white/10 hover:text-white",
                           ].join(" ")}
                         >

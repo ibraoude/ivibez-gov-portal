@@ -6,6 +6,7 @@
 
 import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { displayName } from "@/lib/display-name";
 
 export const supabase = createClient();
 
@@ -14,6 +15,11 @@ export type Profile = {
   email: string | null;
   role: string | null;
   org_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  full_name: string | null;
+  /** Actual full name; full email only when no name is on file. */
+  displayName: string;
   isAdmin: boolean; // owner/admin (or platform admin) — pay rates, deletes
   isManager: boolean; // owner/admin/manager
 };
@@ -28,7 +34,7 @@ export function useProfile() {
         const { data } = await supabase.auth.getUser();
         if (!data.user) return;
         const [{ data: p }, { data: platformAdmin }] = await Promise.all([
-          supabase.from("profiles").select("id,email,role,org_id").eq("id", data.user.id).maybeSingle(),
+          supabase.from("profiles").select("id,email,role,org_id,first_name,last_name,full_name").eq("id", data.user.id).maybeSingle(),
           supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).maybeSingle(),
         ]);
         if (cancelled) return;
@@ -38,6 +44,15 @@ export function useProfile() {
           email: p?.email ?? data.user.email ?? null,
           role,
           org_id: p?.org_id ?? null,
+          first_name: p?.first_name ?? null,
+          last_name: p?.last_name ?? null,
+          full_name: p?.full_name ?? null,
+          displayName: displayName({
+            first_name: p?.first_name,
+            last_name: p?.last_name,
+            full_name: p?.full_name,
+            email: p?.email ?? data.user.email,
+          }),
           isAdmin: role === "owner" || role === "admin",
           isManager: role === "owner" || role === "admin" || role === "manager",
         });
