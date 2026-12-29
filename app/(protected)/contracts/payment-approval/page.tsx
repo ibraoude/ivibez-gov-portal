@@ -111,7 +111,7 @@ function PaymentApprovalList() {
   if (!canApprovePayments) {
     return (
       <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Payment Approvals</h1>
+        <h1 className="text-2xl font-semibold">Approve Contractor Payouts</h1>
         <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-slate-600">
             Payment approvals are available to owner, admin, and manager
@@ -126,8 +126,9 @@ function PaymentApprovalList() {
     <div className="p-6 space-y-8">
 
       <h1 className="text-2xl font-semibold">
-        Payment Approvals
+        Approve Contractor Payouts
       </h1>
+      <p className="mt-1 text-sm text-slate-600">Money OUT — approve payment to a contractor/vendor after their completion is approved. Client invoices (money IN) are under Billing — Client Invoices.</p>
       {isManagerOnly && (
         <p className="text-sm text-gray-600">Showing contracts assigned to you.</p>
       )}
@@ -162,10 +163,10 @@ function PaymentApprovalList() {
       <div className="rounded-xl border bg-white overflow-hidden">
 
         <div className="px-4 py-3 border-b font-medium">
-          Pending Payment Approvals
+          Pending Approve Contractor Payouts
         </div>
 
-        <table className="w-full text-sm"><caption className="sr-only">Payment Approval table</caption>
+        <table className="w-full text-sm"><caption className="sr-only">Approve Contractor Payout table</caption>
 
           <thead className="bg-gray-50 text-left">
             <tr>
@@ -271,7 +272,7 @@ function PaymentApprovalList() {
 
         <div className="rounded-xl border bg-white overflow-hidden">
 
-          <table className="w-full text-sm"><caption className="sr-only">Payment Approval table</caption>
+          <table className="w-full text-sm"><caption className="sr-only">Approve Contractor Payout table</caption>
 
             <thead className="bg-gray-50 text-left">
 

@@ -15,6 +15,7 @@ type Payment = {
   payment_status: string | null;
   paid_at: string | null;
   vendor_id: string | null;
+  contract_id: string | null;
   contracts: {
     contract_number: string | null;
   } | null;
@@ -69,6 +70,7 @@ function PaymentsPage() {
           payment_status,
           paid_at,
           vendor_id,
+          contract_id,
           contracts (
             contract_number
           )
@@ -147,6 +149,18 @@ function PaymentsPage() {
 
       if (error) throw error;
 
+      // Keep the contract's own payment_status in sync — the Approve
+      // Contractor Payouts queue reads contracts, this page reads
+      // contract_payments; updating only one left the other pending.
+      const row = payments.find((p) => p.id === paymentId);
+      if (row?.contract_id) {
+        await supabase.from("contracts_visible").update({
+          payment_status: "paid",
+          paid_at: new Date().toISOString(),
+          paid_by: user.id,
+        }).eq("id", row.contract_id);
+      }
+
       // Email the vendor their contract was paid (no amount; this is
       // a payout TO the vendor, not a client payment receipt).
       notifyStatusEmail("vendor_payment", paymentId);
@@ -217,8 +231,9 @@ function PaymentsPage() {
     <div className="p-6 space-y-10">
 
       <h1 className="text-2xl font-semibold">
-        Payments Management
+        Contractor Payouts
       </h1>
+      <p className="text-sm text-slate-600">Money OUT — what iVIbeZ pays contractors/vendors for completed contracts. Client money IN is under Billing — Client Invoices. Approve pending payouts under Approve Contractor Payouts.</p>
       {/* FINANCE OVERVIEW */}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

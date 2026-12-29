@@ -82,6 +82,14 @@ function PaymentApprovalPage() {
       return;
     }
 
+    // Keep contract_payments in sync — Contractor Payouts / My Payouts
+    // read that table; updating only the contract left it pending there.
+    await supabase.from("contract_payments").update({
+      payment_status: "paid",
+      paid_at: new Date().toISOString(),
+      paid_by: profile.id,
+    }).eq("contract_id", contractId);
+
     // Email the vendor their contract was paid (no amount).
     notifyStatusEmail("contract_payment", contractId);
 
@@ -94,7 +102,7 @@ function PaymentApprovalPage() {
     });
 
     setSaving(false);
-    router.push("/contracts");
+    router.push("/contracts/payment-approval");
   }
 
   if (profileLoading) {
@@ -103,7 +111,7 @@ function PaymentApprovalPage() {
   if (!canApprovePayments) {
     return (
       <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Payment Approval</h1>
+        <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
         <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-slate-600">
             Payment approvals are available to owner, admin, and manager
@@ -116,7 +124,7 @@ function PaymentApprovalPage() {
   if (notFound) {
     return (
       <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Payment Approval</h1>
+        <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
         <p className="mt-4 text-sm text-slate-600">
           Contract not found{isManagerOnly ? " or not assigned to you" : ""}.
         </p>
@@ -126,7 +134,7 @@ function PaymentApprovalPage() {
 
   return (
     <div className="max-w-3xl p-6 space-y-6">
-      <h1 className="text-2xl font-semibold">Payment Approval</h1>
+      <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
 
       {error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">

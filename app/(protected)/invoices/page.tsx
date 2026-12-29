@@ -12,7 +12,7 @@
 // amounts for them. Until the invoices migration runs, a plain
 // "not set up yet" message shows instead of breaking.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   supabase, useProfile, input, btnPrimary, btnGreen, btnGhost, card, Field,
@@ -207,6 +207,26 @@ export default function InvoicesPage() {
   });
   const [editItems, setEditItems] = useState<InvoiceLineItem[]>([blankItem()]);
   const [editError, setEditError] = useState("");
+  const editFormRef = useRef<HTMLFormElement | null>(null);
+
+  // Manual payment (cash/check/ACH/wire received outside Stripe).
+  const [payingId, setPayingId] = useState<string | null>(null);
+  const [payForm, setPayForm] = useState({
+    amount: "", method: "check", paid_at: today(), reference: "", note: "",
+    send_receipt: true,
+  });
+  const [payError, setPayError] = useState("");
+  const payFormRef = useRef<HTMLFormElement | null>(null);
+
+  // The edit / record-payment forms render below the invoice preview —
+  // scroll them into view and focus, otherwise clicking the button
+  // looks like nothing happened.
+  useEffect(() => {
+    if (editingId) editFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editingId]);
+  useEffect(() => {
+    if (payingId) payFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [payingId]);
 
   const canUse = Boolean(profile?.canSeeValues); // owner/admin/manager, not employee view
   const managerOnly = Boolean(profile?.isManagerOnly);
@@ -376,7 +396,8 @@ export default function InvoicesPage() {
   }
 
   async function startEdit(inv: Invoice) {
-    if (busy) return;
+    if (busy) { setError("Please wait for the current action to finish, then click Edit again."); return; }
+    setPayingId(null);
     setError(""); setNotice(""); setEditError("");
     // List rows have no line items — make sure the form is prefilled
     // from the real detail, not an empty shell.
@@ -702,6 +723,52 @@ export default function InvoicesPage() {
     }
   }
 
+  function startRecordPayment(inv: Invoice) {
+    setEditingId(null); setPayError(""); setError(""); setNotice("");
+    setPayForm({
+      amount: inv.balance_due > 0 ? String(inv.balance_due) : "",
+      method: "check", paid_at: today(), reference: "", note: "",
+      send_receipt: true,
+    });
+    setPayingId(inv.id);
+  }
+
+  async function recordPayment(inv: Invoice) {
+    if (busy) return;
+    const amount = Number(payForm.amount);
+    if (!(amount > 0)) { setPayError("Enter the amount received."); return; }
+    if (amount > inv.balance_due + 0.001) {
+      setPayError(`Amount is more than the balance due (${money(inv.balance_due)}).`);
+      return;
+    }
+    if (!payForm.paid_at) { setPayError("Enter the date the payment was received."); return; }
+    setPayError(""); setBusy(`record-pay-${inv.id}`);
+    const api = await invoiceApi(`/api/invoices/${inv.id}/record-payment`, {
+      method: "POST",
+      body: {
+        amount, method: payForm.method, paidAt: payForm.paid_at,
+        reference: payForm.reference.trim(), note: payForm.note.trim(),
+        sendReceipt: payForm.send_receipt,
+      },
+    }).catch(() => null);
+    setBusy("");
+    if (!api?.ok) {
+      setPayError(String(api?.data?.error ?? "Could not record the payment. Try again."));
+      return;
+    }
+    setPayingId(null);
+    const receipt = api.data.receiptEmail;
+    setNotice(
+      `Recorded ${money(amount)} ${payForm.method.toUpperCase()} payment on ${invoiceLabel(inv)}.` +
+      (payForm.send_receipt
+        ? receipt === "sent"
+          ? " Receipt emailed to the client (see Email Log)."
+          : " Receipt email did not go out — check the Email Log."
+        : ""),
+    );
+    load();
+  }
+
   async function setStatus(inv: Invoice, status: "paid" | "void" | "draft") {
     if (busy) return;
     const verb = status === "paid" ? "mark paid" : status === "void" ? "void" : "move back to draft";
@@ -747,10 +814,10 @@ export default function InvoicesPage() {
   return (
     <div className="mx-auto max-w-7xl p-4 sm:p-6">
       <PageHeader
-        title={managerOnly ? "Assigned invoices" : "Invoices"}
+        title={managerOnly ? "Assigned invoices" : "Billing — Client Invoices"}
         sub={managerOnly
           ? "Invoices assigned to you. Create, send, and remind from here."
-          : "Create, send, and track client invoices. Clients pay by signed link or in their portal."}
+          : "Money IN — create, send, and track client invoices. Clients pay by card (Stripe) via signed link/portal, or record cash/check/ACH/wire with Record payment. Contractor payouts (money OUT) are under Contractor Payouts."}
       />
       {error && <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
       {notice && <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
@@ -912,11 +979,11 @@ export default function InvoicesPage() {
                   {shown.map((inv) => (
                     <tr key={inv.id}
                       className={`cursor-pointer border-b hover:bg-slate-50 ${selectedId === inv.id ? "bg-emerald-50" : ""}`}
-                      onClick={() => { setSelectedId(inv.id); setEditingId(null); }}>
+                      onClick={() => { setSelectedId(inv.id); setEditingId(null); setPayingId(null); }}>
                       <td className="px-3 py-2 font-semibold text-[#0a1f44]">
                         <button type="button" className="underline-offset-2 hover:underline"
                           aria-label={`View invoice ${invoiceLabel(inv)}`}
-                          onClick={() => { setSelectedId(inv.id); setEditingId(null); }}>{invoiceLabel(inv)}</button>
+                          onClick={() => { setSelectedId(inv.id); setEditingId(null); setPayingId(null); }}>{invoiceLabel(inv)}</button>
                         <span className="block text-xs font-normal text-slate-500">
                           {inv.contract_id ? "From contract" : inv.service_request_id ? "From request" : "Manual"}
                         </span>
@@ -942,7 +1009,7 @@ export default function InvoicesPage() {
               <InvoiceView invoice={selected} showPay={false} />
               <InvoicePaymentsList invoiceId={selected.id} />
               {editingId === selected.id && isEditable(selected) ? (
-                <form className={card} aria-labelledby="edit-invoice"
+                <form ref={editFormRef} className={card} aria-labelledby="edit-invoice"
                   onSubmit={(e) => { e.preventDefault(); saveEdit(selected, false); }}>
                   <h2 id="edit-invoice" className="font-bold text-[#0a1f44]">
                     Edit invoice {invoiceLabel(selected)}
@@ -1073,9 +1140,13 @@ export default function InvoicesPage() {
                       onClick={() => sendOrRemind(selected, "remind")}>
                       {busy === `remind-${selected.id}` ? "Sending…" : "Send reminder"}
                     </button>
-                    <button type="button" className={btnGhost} disabled={busy !== ""}
-                      onClick={() => setStatus(selected, "paid")}>Mark paid</button>
                   </>
+                )}
+                {selected.balance_due > 0 && selected.status !== "void" && (
+                  <button type="button" className={btnGreen} disabled={busy !== ""}
+                    onClick={() => startRecordPayment(selected)}>
+                    Record payment
+                  </button>
                 )}
                 <button type="button" className={btnGhost} onClick={() => copyLink(selected)}>
                   Copy payment link
@@ -1101,6 +1172,62 @@ export default function InvoicesPage() {
                   <Link href="/email-log" className="font-semibold underline">Email Log</Link>.
                 </p>
               </div>
+              )}
+              {payingId === selected.id && selected.balance_due > 0 && (
+                <form ref={payFormRef} className={card} aria-labelledby="record-payment"
+                  onSubmit={(e) => { e.preventDefault(); recordPayment(selected); }}>
+                  <h2 id="record-payment" className="font-bold text-[#0a1f44]">
+                    Record payment — {invoiceLabel(selected)}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    For money received outside Stripe (cash, check, ACH, wire).
+                    Balance due {money(selected.balance_due)}. A partial amount
+                    leaves the rest outstanding.
+                    {selected.status === "draft" && " This draft will be marked sent (no email) so the payment counts."}
+                  </p>
+                  <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                    <Field label="Amount received ($)" required>
+                      <input className={input} type="number" min="0.01" step="0.01"
+                        value={payForm.amount}
+                        onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} />
+                    </Field>
+                    <Field label="How did they pay?" required>
+                      <select className={input} value={payForm.method}
+                        onChange={(e) => setPayForm({ ...payForm, method: e.target.value })}>
+                        <option value="cash">Cash</option>
+                        <option value="check">Check</option>
+                        <option value="ach">ACH</option>
+                        <option value="wire">Wire</option>
+                        <option value="other">Other</option>
+                      </select>
+                    </Field>
+                    <Field label="Date received" required>
+                      <input className={input} type="date" value={payForm.paid_at} max={today()}
+                        onChange={(e) => setPayForm({ ...payForm, paid_at: e.target.value })} />
+                    </Field>
+                    <Field label="Reference" hint="Check number, ACH/wire confirmation…">
+                      <input className={input} value={payForm.reference} maxLength={120}
+                        onChange={(e) => setPayForm({ ...payForm, reference: e.target.value })} />
+                    </Field>
+                  </div>
+                  <Field label="Note">
+                    <textarea className={input} rows={2} maxLength={500} value={payForm.note}
+                      onChange={(e) => setPayForm({ ...payForm, note: e.target.value })} />
+                  </Field>
+                  <label className="mt-3 flex min-h-[44px] items-center gap-2 text-sm">
+                    <input type="checkbox" className="h-5 w-5" checked={payForm.send_receipt}
+                      onChange={(e) => setPayForm({ ...payForm, send_receipt: e.target.checked })} />
+                    Email receipt to client (tracked in Email Log)
+                  </label>
+                  {payError && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{payError}</p>}
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button type="submit" className={btnGreen} disabled={busy !== ""}>
+                      {busy === `record-pay-${selected.id}` ? "Recording…" : "Save payment"}
+                    </button>
+                    <button type="button" className={btnGhost} disabled={busy !== ""}
+                      onClick={() => { setPayingId(null); setPayError(""); }}>Cancel</button>
+                  </div>
+                </form>
               )}
             </>
           ) : (

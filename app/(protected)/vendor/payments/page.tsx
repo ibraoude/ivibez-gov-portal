@@ -73,7 +73,8 @@ function PaymentsPage() {
 
   return (
     <div className="p-6 space-y-6">
-      <h1 className="text-2xl font-semibold">Payments</h1>
+      <h1 className="text-2xl font-semibold">My Payouts</h1>
+      <p className="text-sm text-slate-600">Payments iVIbeZ has made (or owes) to you for your contracts.</p>
 
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">

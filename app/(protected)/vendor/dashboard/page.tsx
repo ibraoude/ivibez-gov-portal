@@ -305,7 +305,8 @@ export default function VendorDashboard() {
   return (
     <ProtectedPage permission="viewDashboard">
       <div className="p-6 space-y-10">
-        <h1 className="text-2xl font-semibold">Vendor Dashboard</h1>
+        <h1 className="text-2xl font-semibold">My Contractor Dashboard</h1>
+        <p className="text-sm text-slate-600">Your contracts and payouts as a contractor/vendor. This is your own view only.</p>
 
         {pageError && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
