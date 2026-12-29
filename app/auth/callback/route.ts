@@ -10,8 +10,7 @@
 // /auth/verified, which shows the resend form.
 
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { createServerClient } from "@supabase/ssr";
+import { createClient } from "@/lib/supabase/server";
 import { notifyBestEffort, notifyWelcomeOnce } from "@/lib/email/notify";
 import { safeRelativePath } from "@/lib/security/safe-redirect";
 
@@ -46,21 +45,9 @@ export async function GET(request: Request) {
     return NextResponse.redirect(destination);
   }
 
-  const cookieStore = await cookies();
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll: () => cookieStore.getAll(),
-        setAll: (cookiesToSet) => {
-          cookiesToSet.forEach(({ name, value, options }) =>
-            cookieStore.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
+  // Shared SSR client: getAll/setAll persist the exchanged session
+  // cookies on this route handler's redirect response.
+  const supabase = await createClient();
 
   let failed = false;
   if (tokenHash && type) {

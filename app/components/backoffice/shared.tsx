@@ -4,7 +4,7 @@
 // iVIbeZ navy #0a1f44 + green accent. RLS enforces access server-side;
 // role flags here only control what controls are shown.
 
-import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { displayName } from "@/lib/display-name";
 
@@ -110,19 +110,26 @@ export function useProfile() {
   }, []);
   // Derive visibility flags from role + current view. Employee view masks
   // values/counts even for an admin; a plain member never sees them.
-  const effective: Profile | null = profile
-    ? {
-        ...profile,
-        employeeView,
-        canSeeValues:
-          !employeeView &&
-          (profile.role === "owner" || profile.role === "admin" || profile.role === "manager"),
-        canSeeAllValues:
-          !employeeView && (profile.role === "owner" || profile.role === "admin"),
-        canSeeCounts:
-          !employeeView && (profile.role === "owner" || profile.role === "admin"),
-      }
-    : null;
+  // MUST be memoized: a fresh object every render made every page with
+  // useEffect(..., [profile]) refetch in an infinite loop (Employees
+  // flicker + hammered Supabase -> "TypeError: Failed to fetch").
+  const effective: Profile | null = useMemo(
+    () =>
+      profile
+        ? {
+            ...profile,
+            employeeView,
+            canSeeValues:
+              !employeeView &&
+              (profile.role === "owner" || profile.role === "admin" || profile.role === "manager"),
+            canSeeAllValues:
+              !employeeView && (profile.role === "owner" || profile.role === "admin"),
+            canSeeCounts:
+              !employeeView && (profile.role === "owner" || profile.role === "admin"),
+          }
+        : null,
+    [profile, employeeView]
+  );
   return { profile: effective, loading };
 }
 

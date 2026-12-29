@@ -1,8 +1,7 @@
 
 // app/(protected)/dashboard/page.tsx
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { createServerClient } from "@supabase/ssr";
+import { createClient } from "@/lib/supabase/server";
 import DashboardClient from "./DashboardClient";
 import ProtectedPage from "@/components/auth/ProtectedPage";
 import type { Metadata } from "next";
@@ -31,20 +30,7 @@ interface GovernmentContract {
 }
 
 export default async function Page() {
-  const cookieStore = await cookies();
-
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return cookieStore.getAll();
-        },
-        setAll() {},
-      },
-    }
-  );
+  const supabase = await createClient();
 
   // Server-side auth check (no spinner)
   const {

@@ -2,18 +2,29 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-// Defence-in-depth only: API routes and RLS enforce authorization on their
-// own. This gate keeps unauthenticated visitors out of every back-office
-// prefix and sends org-less users to organization setup.
-// (Previously: several prefixes were missing, prefetch requests bypassed
-// the gate entirely, and org_id was read from an unverified JWT cookie
-// that could crash the proxy on malformed input.)
+// Two jobs:
+// 1. Session refresh on EVERY request (public pages included). This is
+//    the Supabase SSR contract: getUser() rotates an expiring access
+//    token and setAll writes the new cookies to the response. When
+//    refresh only ran on protected prefixes, a token expiring while
+//    the user browsed public pages was never rotated, Server
+//    Components could not persist it either (cookies are read-only
+//    during render), and the stale refresh token eventually failed —
+//    random logouts. Redirects below copy the refreshed cookies over;
+//    returning a bare NextResponse.redirect() would drop them.
+// 2. Defence-in-depth gate: API routes and RLS enforce authorization
+//    on their own. This keeps unauthenticated visitors out of every
+//    back-office prefix and sends org-less users to organization
+//    setup. (Previously: several prefixes were missing, prefetch
+//    requests bypassed the gate entirely, and org_id was read from an
+//    unverified JWT cookie that could crash the proxy on malformed
+//    input.)
 const PROTECTED_PREFIXES = [
   "/dashboard", "/contracts", "/awards", "/requests", "/reports",
   "/settings", "/audit", "/invitations", "/payments", "/billing",
   "/vendor", "/whoami", "/crm", "/proposals", "/employees", "/contractors", "/inbox",
   "/my-work", "/expenses", "/client", "/contractor", "/contractor-applications",
-  "/team", "/notifications", "/invoices",
+  "/team", "/notifications", "/invoices", "/email-log",
 ] as const;
 
 export async function proxy(req: NextRequest) {
@@ -21,14 +32,19 @@ export async function proxy(req: NextRequest) {
   // Signed invoice pay links (migration 0017) are public by design: the
   // hashed token + expiry check in the API is the auth, no account
   // needed. Everything else under /invoices stays protected.
-  if (pathname.startsWith("/invoices/pay/")) return NextResponse.next();
   const isProtected =
-    // Signed-link invoice payment (/invoices/pay/[id]?token=…) is public.
     !pathname.startsWith("/invoices/pay/") &&
     PROTECTED_PREFIXES.some(
       (p) => pathname === p || pathname.startsWith(p + "/")
     );
-  if (!isProtected) return NextResponse.next();
+
+  // No Supabase auth cookie => no session to refresh. Skip the Auth
+  // round-trip for anonymous traffic (public pages, webhooks, cron);
+  // the gate below still applies to protected prefixes.
+  const hasAuthCookie = req.cookies
+    .getAll()
+    .some((c) => c.name.startsWith("sb-") && c.name.includes("-auth-token"));
+  if (!hasAuthCookie && !isProtected) return NextResponse.next();
 
   let res = NextResponse.next({ request: req });
   const supabase = createServerClient(
@@ -48,12 +64,24 @@ export async function proxy(req: NextRequest) {
     }
   );
 
-  // getUser() verifies the token with Supabase Auth (not just cookie decode).
+  // getUser() verifies the token with Supabase Auth (not just cookie
+  // decode) and triggers the refresh-token rotation persisted above.
   const { data: { user } } = await supabase.auth.getUser();
+
+  // Redirects must carry any cookies setAll just wrote, or the
+  // rotated session is lost and the user is logged out next request.
+  const redirectWithCookies = (url: URL) => {
+    const redirect = NextResponse.redirect(url);
+    res.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
+    return redirect;
+  };
+
+  if (!isProtected) return res;
+
   if (!user) {
     const login = new URL("/login", req.url);
     login.searchParams.set("returnTo", pathname + search);
-    return NextResponse.redirect(login);
+    return redirectWithCookies(login);
   }
 
   // Org-less users finish setup first. They are sent to onboarding to
@@ -68,24 +96,19 @@ export async function proxy(req: NextRequest) {
       const { data: platformAdmin } = await supabase
         .from("admin_users").select("user_id").eq("user_id", user.id).maybeSingle();
       if (!platformAdmin) {
-        return NextResponse.redirect(new URL("/dashboard/onboarding", req.url));
+        return redirectWithCookies(new URL("/dashboard/onboarding", req.url));
       }
     }
   }
   return res;
 }
 
-// Literal list (Next.js reads matcher statically) — keep in sync with
-// PROTECTED_PREFIXES above.
+// Run on every route except static assets and image files, so the
+// session refresh above also covers public pages (/, /login, /seller…).
+// The protected-prefix gate inside proxy() decides what is gated;
+// anonymous requests without an auth cookie return immediately.
 export const config = {
   matcher: [
-    "/dashboard/:path*", "/contracts/:path*", "/awards/:path*",
-    "/requests/:path*", "/reports/:path*", "/settings/:path*",
-    "/audit/:path*", "/invitations/:path*", "/payments/:path*",
-    "/billing/:path*", "/vendor/:path*", "/whoami/:path*",
-    "/crm/:path*", "/proposals/:path*", "/employees/:path*",
-    "/contractors/:path*", "/inbox/:path*", "/my-work/:path*", "/expenses/:path*",
-    "/client/:path*", "/contractor/:path*", "/contractor-applications/:path*",
-    "/team/:path*", "/notifications/:path*", "/invoices/:path*",
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|pdf|txt|xml)$).*)",
   ],
 };

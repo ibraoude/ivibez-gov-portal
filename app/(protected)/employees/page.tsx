@@ -9,7 +9,7 @@
 // RLS owner/admin ONLY. Linked profile names/photos come from
 // profiles_directory (no email/phone).
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
@@ -60,54 +60,91 @@ export default function EmployeesPage() {
   const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
 
   const isAdmin = Boolean(profile?.isAdmin);
-  const load = useCallback(async () => {
-    if (!isAdmin) return; // roster is admin-only; query nothing
-    const [e, t, p] = await Promise.all([
-      supabase.from("employees").select("*").order("full_name"),
-      supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
-      supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
-    ]);
-    if (e.error) setError(e.error.message); else { setEmployees(e.data ?? []); setError(""); }
-    // Profile photos, fetched separately: before migration 0008 the
-    // avatar_url column may not exist — then initials avatars show.
-    const profileIds = (e.data ?? [])
-      .map((r: Employee) => r.profile_id)
-      .filter((id: string | null): id is string => Boolean(id));
-    if (profileIds.length > 0) {
-      const { data: nameRows } = await supabase
-        .from("profiles_directory")
-        .select("id, first_name, last_name, full_name, avatar_url")
-        .in("id", profileIds);
-      const map: Record<string, string | null> = {};
-      const names: Record<string, NameLike> = {};
-      (nameRows ?? []).forEach(
-        (p: { id: string; avatar_url: string | null } & NonNullable<NameLike>) => {
-          map[p.id] = p.avatar_url;
-          names[p.id] = p;
+  const profileId = profile?.id ?? null;
+  const loadingRef = useRef(false);
+  const load = useCallback(async (attempt = 0): Promise<void> => {
+    if (!isAdmin || loadingRef.current) return; // roster admin-only; no overlap
+    loadingRef.current = true;
+    try {
+      const [e, t, p] = await Promise.all([
+        supabase.from("employees").select("*").order("full_name"),
+        supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
+        supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
+      ]);
+      const firstError = e.error ?? t.error ?? p.error;
+      if (firstError) throw firstError;
+      setEmployees(e.data ?? []);
+      setTimesheets(t.data ?? []);
+      setPayments(p.data ?? []);
+      setError("");
+      // Linked profile names/photos. profiles_directory (0016) first;
+      // fall back to profiles so names still show pre-0016.
+      const profileIds = (e.data ?? [])
+        .map((r: Employee) => r.profile_id)
+        .filter((id: string | null): id is string => Boolean(id));
+      if (profileIds.length > 0) {
+        let { data: nameRows, error: nameErr } = await supabase
+          .from("profiles_directory")
+          .select("id, first_name, last_name, full_name, avatar_url")
+          .in("id", profileIds);
+        if (nameErr || !nameRows?.length) {
+          const fb = await supabase
+            .from("profiles")
+            .select("id, first_name, last_name, full_name, avatar_url")
+            .in("id", profileIds);
+          if (!fb.error && fb.data?.length) nameRows = fb.data;
         }
-      );
-      setPhotos(map);
-      setProfileNames(names);
-    } else {
-      setPhotos({});
-      setProfileNames({});
-    }
-    if (!t.error) setTimesheets(t.data ?? []);
-    if (!p.error) setPayments(p.data ?? []);
-    if (isAdmin) {
-      const { data } = await supabase.from("employee_pay").select("*");
-      const map: Record<string, Pay> = {};
-      (data ?? []).forEach((r: Pay) => { map[r.employee_id] = r; });
-      setPay(map);
+        const map: Record<string, string | null> = {};
+        const names: Record<string, NameLike> = {};
+        (nameRows ?? []).forEach(
+          (r: { id: string; avatar_url: string | null } & NonNullable<NameLike>) => {
+            map[r.id] = r.avatar_url;
+            names[r.id] = r;
+          }
+        );
+        setPhotos(map);
+        setProfileNames(names);
+      } else {
+        setPhotos({});
+        setProfileNames({});
+      }
+      const { data: payRows } = await supabase.from("employee_pay").select("*");
+      const payMap: Record<string, Pay> = {};
+      (payRows ?? []).forEach((r: Pay) => { payMap[r.employee_id] = r; });
+      setPay(payMap);
+    } catch (err) {
+      // Network hiccup ("TypeError: Failed to fetch"): retry with backoff,
+      // keep showing last good data, never raw-error banner / flicker.
+      const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
+      const isNetwork = /failed to fetch|network|fetch/i.test(msg);
+      loadingRef.current = false;
+      if (isNetwork && attempt < 2) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2000));
+        return load(attempt + 1);
+      }
+      setError(isNetwork
+        ? "Connection hiccup — showing last loaded data. Check your connection and refresh."
+        : msg);
+      return;
+    } finally {
+      loadingRef.current = false;
     }
   }, [isAdmin]);
 
-  useEffect(() => { if (profile) load(); }, [profile, load]);
+  // Depend on stable primitives only — never the profile object identity.
+  useEffect(() => { if (profileId && isAdmin) load(); }, [profileId, isAdmin, load]);
 
   // Actual full name from the linked profile when known.
   const empName = (e: Employee) => {
     const linked = e.profile_id ? profileNames[e.profile_id] : null;
-    return hasRealName(linked) ? displayName(linked) : displayName(e, "—");
+    if (hasRealName(linked)) return displayName(linked);
+    // Own employee record: use my profile name even if the employee row
+    // was created with the email prefix ("iedou") as its name.
+    const isSelf =
+      (e.profile_id && e.profile_id === profile?.id) ||
+      (e.email && profile?.email && e.email.toLowerCase() === profile.email.toLowerCase());
+    if (isSelf && profile && hasRealName(profile)) return profile.displayName;
+    return displayName(e, "—");
   };
   const nameOf = (id: string | null) => {
     const e = employees.find((x) => x.id === id);
