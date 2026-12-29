@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
 import { isEmail, capString, escapeFilterValue } from "@/lib/security/validate";
 import { adminLeadAlertEmail, contactConfirmationEmail } from "@/lib/email/templates";
 import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
@@ -29,6 +30,18 @@ export async function POST(req: Request) {
     // Honeypot: bots fill the hidden field; pretend success, store nothing.
     if (typeof body.website === "string" && body.website.trim()) {
       return NextResponse.json({ ok: true });
+    }
+
+    // reCAPTCHA v3 (action "contact"), same pattern as seller-lead/signup:
+    // skipped only when keys are unset outside production; fail closed
+    // in production. Rate limit + honeypot above still apply.
+    const captcha = await verifyPublicCaptcha({
+      token: body.recaptchaToken ?? body.captchaToken,
+      expectedAction: "contact",
+      remoteip: getClientIp(req),
+    });
+    if (!captcha.ok) {
+      return NextResponse.json({ error: captcha.error }, { status: captcha.status });
     }
 
     const name = capString(body.name, 200);

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { setOptions, importLibrary } from "@googlemaps/js-api-loader";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 import { createClient } from "@/lib/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
@@ -71,7 +72,7 @@ const supabase = createClient();
 // The token must survive signup, email verification, and login, or the
 // invitation stays pending and they land in a portal with no record.
 const inviteToken = searchParams.get("inviteToken")?.trim() || null;
-const explicitReturnTo = searchParams.get("returnTo");
+const explicitReturnTo = safeRelativePath(searchParams.get("returnTo"));
 const inviteAcceptPath = inviteToken
   ? `/invite/accept?token=${encodeURIComponent(inviteToken)}`
   : null;

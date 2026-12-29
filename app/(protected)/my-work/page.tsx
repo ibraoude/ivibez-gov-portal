@@ -574,7 +574,7 @@ export default function MyWorkPage() {
               Entries on {fmtDay(selectedDate)}
             </h2>
             {selectedEntries.length === 0 ? (
-              <p className="mt-2 text-sm text-slate-400">No entry yet for this day.</p>
+              <p className="mt-2 text-sm text-slate-600">No entry yet for this day.</p>
             ) : (
               <ul className="mt-3 space-y-3">
                 {selectedEntries.map((t) => {
@@ -587,7 +587,7 @@ export default function MyWorkPage() {
                           {ENTRY_TYPE_META[entryTypeOf(t)].symbol} {ENTRY_TYPE_META[entryTypeOf(t)].label}
                         </span>
                         <Badge text={t.status} />
-                        {locked && <span className="text-xs text-slate-400">Locked after submission</span>}
+                        {locked && <span className="text-xs text-slate-600">Locked after submission</span>}
                       </p>
                       <p className="mt-1 break-words text-slate-500">{t.description ?? "—"}</p>
                       {t.status === "rejected" && t.rejection_reason && (

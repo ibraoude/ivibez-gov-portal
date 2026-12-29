@@ -5,6 +5,7 @@
 // one of the paths that stranded invited contractors/clients. Keep the
 // route only as a redirect so old links keep working, preserving token.
 import { redirect } from "next/navigation";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,7 @@ export default async function AcceptInvitePage({ searchParams }: Props) {
   }
 
   const qs = new URLSearchParams({ token });
-  if (params.returnTo) qs.set("returnTo", params.returnTo);
+  const returnTo = safeRelativePath(params.returnTo);
+  if (returnTo) qs.set("returnTo", returnTo);
   redirect(`/invite/accept?${qs.toString()}`);
 }

@@ -4,7 +4,9 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 
 export async function GET(req: Request) {
   try {
-    if (!(await checkRateLimit(req, "GET:/api/me/permissions", 60))) {
+    // Auth required below; bucket name was copy-pasted from
+    // /api/me/permissions, so the two endpoints shared one limit.
+    if (!(await checkRateLimit(req, "GET:/api/providers", 30))) {
       return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
     }
     const authHeader = req.headers.get("authorization") || "";

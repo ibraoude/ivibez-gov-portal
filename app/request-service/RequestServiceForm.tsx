@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { getRecaptchaTokenOrEmpty } from "@/lib/security/recaptcha-client";
 const GOV_ENTITIES=["Federal agency","State","County","City / Municipality","School district","Public authority / utility","Military installation","Other"];
 const SERVICES=["Professional Services","Property & Real Estate Services","Facility Solutions / Janitorial","Government Contracting","Technology / IT Services","Secure Data Destruction","Paper & Facility Supplies","Environmental / Waste Support","Construction & Renovation Support","Other / Not sure"];
 const input="w-full rounded-lg border border-gray-500 px-3 py-3 text-base";
@@ -8,7 +9,7 @@ export default function RequestServiceForm(){
  const [type,setType]=useState("commercial"); const [service,setService]=useState(""); useEffect(()=>{const s=new URLSearchParams(window.location.search).get("service"); if(s&&SERVICES.includes(s)) setService(s);},[]); const [busy,setBusy]=useState(false);
  const [done,setDone]=useState<string|null>(null); const [error,setError]=useState("");
  async function submit(e:React.FormEvent<HTMLFormElement>){e.preventDefault();setBusy(true);setError("");
-  const fd=new FormData(e.currentTarget); const body:Object=Object.fromEntries(fd.entries());
+  const fd=new FormData(e.currentTarget); const body:Record<string,unknown>={...Object.fromEntries(fd.entries()),recaptchaToken:await getRecaptchaTokenOrEmpty("service_request")};
   try{const r=await fetch("/api/service-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
    const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||"Could not submit. Please call 302-468-7119.");
    setDone(d.tracking_id||"received");}catch(err){setError(err instanceof Error?err.message:"Could not submit.");}finally{setBusy(false)}}
@@ -19,7 +20,7 @@ export default function RequestServiceForm(){
  return <form onSubmit={submit} className="grid gap-4 rounded-2xl bg-white p-5 shadow sm:p-8">
   <fieldset><legend className="mb-2 font-semibold">I am requesting as</legend>
    <div className="flex flex-wrap gap-2">{[["commercial","Commercial company"],["individual","Individual"],["government","Government / agency"]].map(([v,l])=>
-   <label key={v} className={`cursor-pointer rounded-full border px-4 py-2 ${type===v?"bg-[#0a1f44] text-white":"bg-white"}`}>
+   <label key={v} className={`inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 py-2 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#15803d] ${type===v?"bg-[#0a1f44] text-white":"bg-white"}`}>
     <input className="sr-only" type="radio" name="requester_type" value={v} checked={type===v} onChange={()=>setType(v)}/>{l}</label>)}</div></fieldset>
   <div className="grid gap-4 sm:grid-cols-2">
    <label>Full name *<input required name="name" autoComplete="name" className={input}/></label>

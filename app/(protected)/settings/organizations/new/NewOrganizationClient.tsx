@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { safeRelativePathOr } from '@/lib/security/safe-redirect';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import type { Database } from '@/types/database';
 import {
@@ -311,7 +312,7 @@ export default function NewOrganizationPage() {
     }
 
     setMsg({ type: 'success', text: 'Organization created. Redirecting…' });
-    router.replace(returnTo.startsWith('/') ? returnTo : '/dashboard');
+    router.replace(safeRelativePathOr(returnTo, '/dashboard'));
   }
 
   if (isPlatformAdmin === null) {

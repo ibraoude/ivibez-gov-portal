@@ -6,6 +6,8 @@ import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { logAudit } from "@/lib/audit/log-audit";
 import { verifyEmailEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
+import { captureError } from "@/lib/monitoring";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 
 function fail(error: string, status: number, field?: string, code?: string) {
   return NextResponse.json({ error, field, code }, { status });
@@ -187,16 +189,14 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
       "https://www.ivibezsolutions.com"
     ).replace(/\/+$/, "");
     // Only internal paths may ride along to the post-verify login.
-    const safeReturnTo =
-      typeof returnTo === "string" &&
-      returnTo.startsWith("/") &&
-      !returnTo.startsWith("//") &&
-      returnTo.length <= 500
-        ? returnTo
-        : null;
+    const safeReturnTo = safeRelativePath(returnTo);
+    // Land on the dedicated confirmation page, not /login: if this
+    // URL is missing from the Supabase redirect allowlist, Supabase
+    // silently falls back to the Site URL (homepage). /auth/verified
+    // handles the token/session and offers Login + resend.
     const redirectTo =
-      `${appUrl}/login?verified=1` +
-      (safeReturnTo ? `&returnTo=${encodeURIComponent(safeReturnTo)}` : "");
+      `${appUrl}/auth/verified` +
+      (safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : "");
 
     let verifyUrl: string | null = null;
     const link = await supabase.auth.admin.generateLink({
@@ -278,7 +278,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
     );
 
   } catch (err: any) {
-    console.error("signup route error", err);
+    captureError(err, { route: "api/signup" });
 return fail("Signup server error. Please try again in a few minutes.", 500, undefined, "server_error");
   }
 }

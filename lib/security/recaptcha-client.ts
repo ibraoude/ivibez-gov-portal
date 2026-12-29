@@ -78,3 +78,19 @@ export async function getRecaptchaToken(action: string): Promise<string> {
   if (!token) throw new Error("Failed to generate reCAPTCHA token");
   return token;
 }
+
+/**
+ * Token for public forms, seller-lead style: returns "" instead of
+ * throwing when the site key is unset or the script fails to load.
+ * The server decides what an empty token means (skip in dev,
+ * fail closed in production — see verifyPublicCaptcha), and the form
+ * surfaces the server's error message rather than crashing here.
+ */
+export async function getRecaptchaTokenOrEmpty(action: string): Promise<string> {
+  if (!process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY) return "";
+  try {
+    return await getRecaptchaToken(action);
+  } catch {
+    return "";
+  }
+}

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
 import { useProfile } from "@/app/components/backoffice/shared";
 import { displayName } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 const supabase = createClient();
 
@@ -146,6 +147,9 @@ function PaymentsPage() {
 
       if (error) throw error;
 
+      // Email the vendor their contract was paid (no amount; this is
+      // a payout TO the vendor, not a client payment receipt).
+      notifyStatusEmail("vendor_payment", paymentId);
       await loadPayments();
 
     } catch (err: any) {

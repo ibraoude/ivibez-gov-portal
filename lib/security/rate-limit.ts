@@ -22,6 +22,14 @@ export const redis: any = hasUpstash
           return hit.value;
         },
         async set(key: string, value: string, opts?: { ex?: number }) {
+          // Bound the fallback store (also backs the paid-lookup cache):
+          // evict oldest entries instead of growing without limit.
+          if (!store.has(key) && store.size >= 5000) {
+            for (const oldest of store.keys()) {
+              store.delete(oldest);
+              if (store.size < 4500) break;
+            }
+          }
           store.set(key, { value, expires: Date.now() + (opts?.ex ?? 60) * 1000 });
           return "OK";
         },

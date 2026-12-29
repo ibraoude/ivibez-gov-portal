@@ -36,11 +36,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Load reCAPTCHA v3 once, globally */}
+        {/* reCAPTCHA v3, loaded lazily (idle) so it does not block first paint */}
         {siteKey && (
           <Script
             src={`https://www.google.com/recaptcha/api.js?render=${siteKey}`}
-            strategy="afterInteractive"
+            strategy="lazyOnload"
           />
         )}
       </head>

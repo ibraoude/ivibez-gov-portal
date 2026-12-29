@@ -6,6 +6,7 @@ import { isUuid, safeFileName, isAllowedUpload, MAX_UPLOAD_FILES } from "@/lib/s
 import { logAudit } from "@/lib/audit/log-audit";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
 import { CONTRACT_ACTIVITY_TYPES } from "@/lib/contracts/activity-types";
+import { notifyBestEffort, notifyContractStatus } from "@/lib/email/notify";
 
 /** Generate a unique tracking id like CON-2026-4821-ABCD */
 function generateTrackingId(prefix = "CON") {
@@ -234,6 +235,15 @@ export async function POST(req: NextRequest) {
       }
 
       await logAudit({ supabase, org_id, user_id: user.id, action: "contract_created", entity_type: "contract", entity_id: contractId, metadata: { contract_number } });
+
+      // Email the client (or assigned owner) the contract is active.
+      // Non-blocking; no amount in the email. Self is skipped server-side.
+      await notifyBestEffort("contract", (svc) =>
+        notifyContractStatus(svc, contractId, {
+          id: user.id, email: user.email ?? null,
+          orgId: org_id, role: profile.role ?? null, isPlatformAdmin,
+        }, { trusted: true })
+      );
 
       // 5) Return success payload
       return {

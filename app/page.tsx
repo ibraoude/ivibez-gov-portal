@@ -43,10 +43,10 @@ const PILLARS = [
   },
   {
     title: "Facility Solutions",
-    body: "Janitorial, grounds, environmental, and operational support for government and commercial facilities.",
+    body: "Janitorial, building, environmental, and operational support for government and commercial facilities.",
     items: [
       "Janitorial & custodial services",
-      "Landscaping & grounds maintenance",
+      "Specialty building services",
       "Environmental & waste support",
       "Facility support & site services",
       "General maintenance support",
@@ -145,7 +145,7 @@ const RESOURCES = [
     kicker: "NAICS Guide",
     title: "Facility services by NAICS code",
     body: "How our registered NAICS capabilities map to janitorial, facility, environmental, and supply requirements.",
-    href: "/facility-services",
+    href: "/government-contracting",
     cta: "View NAICS capabilities",
   },
   {

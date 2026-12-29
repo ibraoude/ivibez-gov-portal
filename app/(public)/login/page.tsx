@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createServerClient } from "@supabase/ssr";
 import LoginForm from "./LoginForm";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 import type { Metadata } from "next";
 
 // IV-10: distinct page title (was inheriting the homepage title).
@@ -17,10 +18,9 @@ type LoginSearchParams = {
 };
 
 function safeReturnTo(value?: string): string | null {
-  if (!value) return null;
-  if (!value.startsWith("/") || value.startsWith("//")) return null;
-  if (value === "/login" || value.startsWith("/login?") || value.startsWith("/login/")) return null;
-  return value;
+  // Same-origin relative only (rejects "//host", "/\host", encoded
+  // forms); /login itself is blocked to avoid a redirect loop.
+  return safeRelativePath(value, { blockedPrefixes: ["/login"] });
 }
 
 function inviteTokenFromReturnTo(returnTo: string | null): string | undefined {

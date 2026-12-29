@@ -20,6 +20,7 @@ import { Resend } from "resend";
 import type { RenderedEmail } from "./templates";
 import { escapeHtml } from "./templates";
 import { createServiceClient } from "@/lib/supabase/service";
+import { captureError } from "@/lib/monitoring";
 
 export type EmailSendStatus = "sent" | "failed" | "not_configured";
 
@@ -189,7 +190,7 @@ export async function sendRenderedEmail(params: {
         `${error.name ? `${error.name}: ` : ""}${error.message ?? "Resend error"}`,
         params.redactValues ?? []
       ).slice(0, 1000);
-      console.error(`[email] failed (${template}): ${message}`);
+      captureError(new Error(message), { route: "lib/email/send", template });
       await logEmailAttempt({
         ...base,
         status: "failed",
@@ -210,7 +211,7 @@ export async function sendRenderedEmail(params: {
       e instanceof Error ? e.message : String(e),
       params.redactValues ?? []
     ).slice(0, 1000);
-    console.error(`[email] failed (${template}): ${message}`);
+    captureError(new Error(message), { route: "lib/email/send", template });
     await logEmailAttempt({
       ...base,
       status: "failed",

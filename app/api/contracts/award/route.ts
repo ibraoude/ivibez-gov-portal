@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { secureRoute } from "@/lib/security/secure-route";
 import { logAudit } from "@/lib/audit/log-audit";
 import { isUuid } from "@/lib/security/validate";
+import { notifyBestEffort, notifyContractStatus } from "@/lib/email/notify";
 
 export const runtime = "nodejs";
 
@@ -184,6 +185,17 @@ export async function POST(req: NextRequest) {
           },
         });
       } catch {}
+
+      // Email the contract owner (request submitter) it is active.
+      // Non-blocking; no amount. Already-awarded retries returned above.
+      if (contractId) {
+        await notifyBestEffort("contract", (svc) =>
+          notifyContractStatus(svc, contractId, {
+            id: user.id, email: user.email ?? null,
+            orgId, role: profile?.role ?? null,
+          }, { trusted: true })
+        );
+      }
 
       return NextResponse.json({
         success: true,

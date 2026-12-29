@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 // Completion review actions (admin org-wide, manager assigned-contract).
 // Contract reads/writes go through contracts_visible: final_amount is
@@ -86,6 +87,9 @@ export async function approveSubmission(
     console.log("Payment successfully created");
   }
 
+  // Email the vendor the completion decision (no amount).
+  notifyStatusEmail("contract_completion", contractId);
+
   /* ACTIVITY LOG */
 
   await supabase.from("contract_activity").insert({
@@ -138,6 +142,9 @@ export async function requestRevision(
   if (!revisedRows?.length) {
     throw new Error("Contract not found or not assigned to you");
   }
+
+  // Email the vendor that revision is needed (no amount).
+  notifyStatusEmail("contract_completion", contractId);
 
   await supabase.from("contract_activity").insert({
     contract_id: contractId,

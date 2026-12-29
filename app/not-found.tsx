@@ -11,7 +11,7 @@ export default function NotFound() {
         <Link
           href="/"
           aria-label="iVIbeZ Solutions — Back to website"
-          className="mb-6 flex items-center justify-center gap-3"
+          className="mb-6 flex items-center justify-center gap-3 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-2"
         >
           <Image src="/logo.png" alt="" width={56} height={56} className="h-14 w-14 object-contain" priority />
           <span className="flex items-baseline">
@@ -26,13 +26,13 @@ export default function NotFound() {
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
           <Link
             href="/"
-            className="rounded-xl bg-green-700 px-5 py-3 font-semibold text-white transition hover:bg-green-800"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-green-700 px-5 py-3 font-semibold text-white transition hover:bg-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-2"
           >
             Go to homepage
           </Link>
           <Link
             href="/login"
-            className="rounded-xl border border-gray-500 px-5 py-3 font-semibold transition hover:bg-gray-50"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-gray-500 px-5 py-3 font-semibold transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-2"
           >
             Log in
           </Link>

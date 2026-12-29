@@ -5,6 +5,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { membershipApprovedEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
 import { isUuid } from "@/lib/security/validate";
+import { captureError } from "@/lib/monitoring";
 
 // Membership requests admin API.
 //
@@ -133,7 +134,7 @@ export async function GET(req: NextRequest) {
       }),
     });
   } catch (e: any) {
-    console.error("[membership-requests] GET error:", e?.message ?? e);
+    captureError(e, { route: "api/membership-requests", method: "GET" });
     return NextResponse.json({ error: "Failed to load membership requests" }, { status: 500 });
   }
 }
@@ -237,7 +238,7 @@ export async function POST(req: NextRequest) {
     console.log(`[membership-requests] ${action} request=${id} org=${request.org_id} by=${user.id} email=${emailStatus ?? "n/a"}`);
     return NextResponse.json({ ok: true, action, emailStatus });
   } catch (e: any) {
-    console.error("[membership-requests] POST error:", e?.message ?? e);
+    captureError(e, { route: "api/membership-requests", method: "POST" });
     return NextResponse.json({ error: "Failed to update membership request" }, { status: 500 });
   }
 }

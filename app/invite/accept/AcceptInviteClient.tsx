@@ -6,6 +6,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import ThemeToggle from "@/components/ThemeToggle";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 
 type Status = "loading" | "needs_auth" | "success" | "already" | "error";
 
@@ -24,9 +25,7 @@ function landingForRole(role?: string | null): string {
 }
 
 function safeLanding(value: unknown): string | null {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
-    ? value
-    : null;
+  return safeRelativePath(value);
 }
 
 function clearStoredInviteToken() {

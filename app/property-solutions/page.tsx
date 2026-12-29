@@ -35,7 +35,7 @@ export default function Page() {
               we are committed to delivering professional service with integrity, transparency, and care.
             </p>
             <div className="hero-buttons" style={{ marginTop: 28 }}>
-              <Link href="/contact-us" className="btn btn-primary">→ Talk to Our Team</Link>
+              <Link href="/contact" className="btn btn-primary">→ Talk to Our Team</Link>
               <Link href="/real-estate-services" className="btn btn-primary">→ Learn More</Link>
             </div>
           </div>
@@ -64,7 +64,7 @@ export default function Page() {
           <div className="prop-referral">
             <div>
               <h2>Sellers, realtors &amp; investors — start here</h2>
-              <p>Cash offers for sellers, partnership for realtors, managed opportunities for investors. Refer a seller and earn $500 at closing.</p>
+              <p>Cash offers for sellers, partnership for realtors, managed opportunities for investors. Refer a seller and earn $500 at closing. <Link href="/referral-terms" className="text-link on-dark">Referral terms</Link></p>
             </div>
             <div className="hero-buttons">
               <Link href="/seller" className="btn btn-primary">Sellers</Link>

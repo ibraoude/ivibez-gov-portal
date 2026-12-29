@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import ThemeToggle from "@/components/ThemeToggle";
+import { safeRelativePath, safeRelativePathOr } from "@/lib/security/safe-redirect";
 
 export default function LoginForm({
   inviteToken,
@@ -104,14 +105,12 @@ export default function LoginForm({
       return;
     }
     if (defaultReturnTo?.startsWith("/invite/accept")) {
-      router.replace(defaultReturnTo);
+      router.replace(safeRelativePathOr(defaultReturnTo, "/dashboard"));
       return;
     }
 
     const safeLanding = (value: unknown): string | null =>
-      typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
-        ? value
-        : null;
+      safeRelativePath(value);
     const landingForRole = (role: unknown): string =>
       role === "client" ? "/client"
       : role === "vendor" || role === "contractor" ? "/contractor"
@@ -145,7 +144,9 @@ export default function LoginForm({
     } catch { /* repair is best-effort — never block login */ }
 
     // 3) Existing behaviour: client/vendor portal, else returnTo/dashboard.
-    let landing = defaultReturnTo;
+    // Re-validate here even though the server page already did: the
+    // prop must never be able to send the browser off-site.
+    let landing = safeRelativePathOr(defaultReturnTo, "/dashboard");
     if (defaultReturnTo === "/dashboard" || !defaultReturnTo) {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
@@ -155,7 +156,7 @@ export default function LoginForm({
       }
     }
 
-    router.replace(landing || "/dashboard");
+    router.replace(safeRelativePathOr(landing, "/dashboard"));
   }
 
   async function handleResendVerification() {

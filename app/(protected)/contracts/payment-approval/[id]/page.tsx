@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useParams, useRouter } from "next/navigation";
 import { useProfile } from "@/app/components/backoffice/shared";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 
 
@@ -80,6 +81,9 @@ function PaymentApprovalPage() {
       setError(updErr?.message || "That contract is not assigned to you, so it was not marked paid.");
       return;
     }
+
+    // Email the vendor their contract was paid (no amount).
+    notifyStatusEmail("contract_payment", contractId);
 
     await supabase.from("contract_activity").insert({
       contract_id: contractId,

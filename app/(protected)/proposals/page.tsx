@@ -21,6 +21,7 @@ import {
   PageHeader, Stat, Badge, Empty, Field, money,
 } from "@/app/components/backoffice/shared";
 import { displayName } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 type Proposal = {
   id: string;
@@ -363,6 +364,11 @@ export default function ProposalsPage() {
         if (err) { setError(err.message); return; }
         savedId = inserted?.id ?? null;
       }
+      // Email the proposal owner on a status change (server re-reads
+      // the row and skips self/draft; no values in the email).
+      if (savedId && form.status !== (editing?.status ?? "draft")) {
+        notifyStatusEmail("proposal", savedId);
+      }
       setNotice(editing ? `“${form.title.trim()}” updated.` : `“${form.title.trim()}” added.`);
       const staged = stagedFiles;
       resetForm();
@@ -385,6 +391,7 @@ export default function ProposalsPage() {
       .from("proposals_visible").update({ status }).eq("id", p.id).select("id");
     if (err) { setError(err.message); return; }
     if (!updatedRows?.length) { setError("That proposal is not assigned to you, so it was not updated."); return; }
+    if (status !== p.status) notifyStatusEmail("proposal", p.id);
     setProposals((prev) =>
       prev.map((x) => (x.id === p.id ? { ...x, status } : x))
     );

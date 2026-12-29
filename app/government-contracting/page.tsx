@@ -13,7 +13,7 @@ import {
 } from "../components/public/content";
 
 const DESCRIPTION =
-  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. NAICS 561210, 561720, 424130, 561790, 561730, 562111, 562119, 531390, 236220, 562999. Download our capability statement.";
+  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. Primary NAICS 561210, plus 561720, 424130, 561790, 561990, and 562111. Download our capability statement.";
 
 export const metadata: Metadata = seoMetadata({title:"Government Contracting — SAM.gov Registered, UEI FBS8CKY5EDS5",description:"SAM.gov-registered prime contractor for facility, janitorial, waste, paper supplies, and professional services. UEI FBS8CKY5EDS5, CAGE 19VS8, serving MD, DC, VA, DE, PA, and NJ.",path:"/government-contracting",keywords:["sell my house fast Maryland","iVIbeZ Solutions","Maryland services"]});
 

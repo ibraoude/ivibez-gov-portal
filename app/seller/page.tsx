@@ -28,7 +28,7 @@ export default function Page() {
             <blockquote className="prop-quote">
               “Looking for new ways to make extra cash? Refer a seller and
               receive $500 when the deal is closed.”{" "}
-              <Link href="/referral-form">Refer someone today →</Link>
+              <Link href="/referral-form">Refer someone today →</Link>{" "}(<Link href="/referral-terms">referral terms</Link>)
             </blockquote>
           </div>
         </section>

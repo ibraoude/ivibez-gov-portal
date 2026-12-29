@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
 import { isEmail, capString } from "@/lib/security/validate";
 import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 export async function POST(req:Request){
  if(!(await checkRateLimit(req,"POST:/api/service-request",10))) return NextResponse.json({error:"Too many requests. Please try again later."},{status:429});
  const body=await req.json().catch(()=>null); if(!body||typeof body!=="object") return NextResponse.json({error:"Invalid request."},{status:400});
  if(typeof body.hp==="string"&&body.hp.trim()) return NextResponse.json({ok:true,tracking_id:"received"});
+ // reCAPTCHA v3 (action "service_request"); see /api/contact.
+ const captcha=await verifyPublicCaptcha({token:body.recaptchaToken??body.captchaToken,expectedAction:"service_request",remoteip:getClientIp(req)});
+ if(!captcha.ok) return NextResponse.json({error:captcha.error},{status:captcha.status});
  const name=capString(body.name,200), email=capString(body.email,254), service=capString(body.service,200), description=capString(body.description,5000);
  const type=["commercial","individual","government"].includes(body.requester_type)?body.requester_type:"commercial";
  const GOV=["Federal agency","State","County","City / Municipality","School district","Public authority / utility","Military installation","Other"];

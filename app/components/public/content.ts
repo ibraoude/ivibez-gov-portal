@@ -36,7 +36,7 @@ export const SERVICE_MENU = [
   {
     href: "/facility-solutions",
     label: "Facility Solutions",
-    description: "Janitorial, grounds, environmental, and site support",
+    description: "Janitorial, building, environmental, and site support",
   },
   {
     href: "/government-contracting",
@@ -74,18 +74,8 @@ export const NAICS_PAGES = [
     description: "Industrial and Personal Service Paper Merchant Wholesalers",
   },
   { code: "561790", description: "Other Services to Buildings and Dwellings" },
-  { code: "561730", description: "Landscaping Services" },
+  { code: "561990", description: "All Other Support Services" },
   { code: "562111", description: "Solid Waste Collection" },
-  { code: "562119", description: "Other Waste Collection" },
-  { code: "531390", description: "Other Activities Related to Real Estate" },
-  {
-    code: "236220",
-    description: "Commercial and Institutional Building Construction",
-  },
-  {
-    code: "562999",
-    description: "All Other Miscellaneous Waste Management Services",
-  },
 ] as const;
 
 export const FOOTER_LINKS = [
@@ -93,10 +83,11 @@ export const FOOTER_LINKS = [
   { href: "/realtors", label: "Realtors" },
   { href: "/investors", label: "Investors" },
   { href: "/real-estate-services", label: "Real Estate Services" },
-  { href: "/facility-services", label: "Facility Services by NAICS" },
-  { href: "/gov-home", label: "Government Services" },
+  { href: "/facility-solutions", label: "Facility Solutions" },
+  { href: "/government-contracting", label: "Government Contracting" },
   { href: "/appointments", label: "Appointments" },
   { href: "/referral-form", label: "Refer a Seller ($500)" },
+  { href: "/referral-terms", label: "Referral Terms" },
   { href: "/reviews", label: "Reviews & Referrals" },
   { href: "/contact-us-gov", label: "Contracting Inquiries" },
   { href: "/privacy", label: "Privacy" },

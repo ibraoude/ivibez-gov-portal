@@ -21,6 +21,7 @@ import {
   PageHeader, Stat, Badge, Empty, money, fmtDate,
 } from "@/app/components/backoffice/shared";
 import { displayName, hasRealName } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 type Expense = {
   id: string; org_id: string | null; employee_id: string | null;
@@ -368,7 +369,11 @@ export default function ExpensesPage() {
     if (status === "reimbursed") patch.reimbursed_at = new Date().toISOString();
     const { error: err } = await supabase.from("expenses").update(patch).eq("id", x.id);
     if (err) setError(err.message);
-    else load();
+    else {
+      // Email the submitter their decision (own amount only).
+      notifyStatusEmail("expense", x.id);
+      load();
+    }
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;

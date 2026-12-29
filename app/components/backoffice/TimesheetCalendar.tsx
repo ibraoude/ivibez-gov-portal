@@ -342,9 +342,9 @@ export default function TimesheetCalendar({
                         ? "border-emerald-700 bg-emerald-50 ring-2 ring-emerald-700/50"
                         : "border-slate-200 bg-white hover:border-slate-400"
                     } ${date === today ? "shadow-[inset_0_0_0_1px_#0a1f44]" : ""} ${
-                      beyondWindow ? "cursor-not-allowed bg-slate-50 text-slate-400"
+                      beyondWindow ? "cursor-not-allowed bg-slate-50 text-slate-600"
                         : isFuture ? "border-dashed bg-cyan-50/50" : ""
-                    } ${view === "month" && !inMonth && !beyondWindow ? "text-slate-400" : "text-slate-800"}`}
+                    } ${view === "month" && !inMonth && !beyondWindow ? "text-slate-600" : "text-slate-800"}`}
                   >
                     <span className="flex min-w-0 items-center justify-between gap-1">
                       <span className={`text-xs font-semibold ${date === today ? "text-[#0a1f44] underline" : ""}`}>
@@ -390,7 +390,7 @@ export default function TimesheetCalendar({
                     {view === "week" && (
                       <span className="min-w-0 space-y-1" aria-hidden="true">
                         {dayEntries.length === 0 ? (
-                          <span className="block text-xs text-slate-400">No entry</span>
+                          <span className="block text-xs text-slate-600">No entry</span>
                         ) : dayEntries.map((e) => (
                           <span key={e.id} className="block min-w-0 text-xs">
                             <span className="font-semibold">{e.hours} hrs</span>{" "}

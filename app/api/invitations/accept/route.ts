@@ -8,6 +8,8 @@ import {
   authenticateBearerUser,
   lookupInvitationForAccept,
 } from "@/lib/invitations/apply";
+import { notifyBestEffort, notifyWelcomeOnce } from "@/lib/email/notify";
+import { captureError } from "@/lib/monitoring";
 
 export const runtime = "nodejs";
 
@@ -70,13 +72,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
 
+    // One-time welcome (deduped per address; users who already got it
+    // at email verification are skipped). Non-blocking.
+    if (user.email) {
+      await notifyBestEffort("welcome", async (svc) => {
+        const { data: profile } = await svc
+          .from("profiles")
+          .select("first_name,full_name,org_id")
+          .eq("id", user.id)
+          .maybeSingle();
+        return notifyWelcomeOnce(svc, {
+          userId: user.id,
+          email: user.email,
+          name: profile?.first_name ?? profile?.full_name ?? null,
+          orgId: profile?.org_id ?? null,
+        });
+      });
+    }
+
     return NextResponse.json({
       success: true,
       role: result.role,
       landing: result.landing,
     });
   } catch (e) {
-    console.error("[invitations/accept] error:", e);
+    captureError(e, { route: "api/invitations/accept" });
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

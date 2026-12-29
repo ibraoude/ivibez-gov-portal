@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getRecaptchaTokenOrEmpty } from "@/lib/security/recaptcha-client";
 
 const STORAGE_KEY = "ivibez_seller_lead_draft_v3";
 type RepeatKey = "additions" | "defects" | "upgrades" | "owedItems";
@@ -157,7 +158,8 @@ export default function SellerLeadForm() {
     if (!d.propertyAddress || !d.city || !d.state) { failValidation("Enter the street address, city, and state first, then run Lookup.", !d.propertyAddress ? "propertyAddress" : !d.city ? "city" : "state"); return; }
     setError(""); setLookupState("loading");
     try {
-      const res = await fetch("/api/property-lookup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ property_address: d.propertyAddress, city: d.city, state: d.state, zip: d.zip }) });
+      const recaptchaToken = await getRecaptchaTokenOrEmpty("property_lookup");
+      const res = await fetch("/api/property-lookup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ property_address: d.propertyAddress, city: d.city, state: d.state, zip: d.zip, recaptchaToken }) });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.property) { setError("We could not find public records for that address. You can continue and enter the details manually."); setLookupState("idle"); return; }
       const p = data.property;
@@ -171,9 +173,7 @@ export default function SellerLeadForm() {
     for (let s = 0; s < 5; s++) { const [e, f] = validateStep(s); if (e) { setStep(s); failValidation(e, f); return; } }
     setError(""); setErrorField(""); setSubmitting(true);
     try {
-      let captchaToken = "";
-      const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
-      if (siteKey && window.grecaptcha) captchaToken = await window.grecaptcha.execute(siteKey, { action: "seller_lead" });
+      const captchaToken = await getRecaptchaTokenOrEmpty("seller_lead");
       const extras = [
         d.motivation && `Motivation: ${d.motivation}`, d.ownersOnTitle && `Owners on title: ${d.ownersOnTitle}`,
         d.mortgageHolder && `Mortgage holder: ${d.mortgageHolder}`, d.style && `Style: ${d.style}`,

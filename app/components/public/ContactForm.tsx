@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getRecaptchaTokenOrEmpty } from "@/lib/security/recaptcha-client";
 
 const labelClass = "mb-1.5 mt-5 block text-sm font-semibold text-[#0A1F44]";
 const inputClass =
@@ -26,6 +27,7 @@ export default function ContactForm() {
     setState("sending");
     setError("");
     try {
+      const recaptchaToken = await getRecaptchaTokenOrEmpty("contact");
       const res = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -37,6 +39,7 @@ export default function ContactForm() {
           service: get("service"),
           message: get("message"),
           website: get("website"),
+          recaptchaToken,
           source_page: window.location.pathname,
         }),
       });

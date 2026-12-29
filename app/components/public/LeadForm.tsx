@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { getRecaptchaTokenOrEmpty } from "@/lib/security/recaptcha-client";
 
 export type LeadField = { name: string; label: string; type?: string; required?: boolean; textarea?: boolean; autoComplete?: string };
 
@@ -37,6 +38,7 @@ export default function LeadForm({ subject, fields, submitLabel = "Send Message"
     setState("sending");
     setError("");
     try {
+      const recaptchaToken = await getRecaptchaTokenOrEmpty("contact");
       const res = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -51,6 +53,7 @@ export default function LeadForm({ subject, fields, submitLabel = "Send Message"
           subject,
           message,
           website: get("website"),
+          recaptchaToken,
           source_page: window.location.pathname,
         }),
       });

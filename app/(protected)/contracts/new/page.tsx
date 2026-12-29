@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useRef } from "react";
+import { useId, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { createClient} from "@/lib/supabase/client"; // client-side supabase (session)
@@ -293,11 +293,13 @@ function Section({ title, icon, children }: { title: string; icon: React.ReactNo
 function Field(
   props: React.InputHTMLAttributes<HTMLInputElement> & { label: string }
 ) {
-  const { label, ...rest } = props;
+  const { label, id: idProp, ...rest } = props;
+  const generatedId = useId();
+  const id = idProp ?? generatedId;
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor="field" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <input id="field"
+      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <input id={id}
         {...rest}
         className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
       />
@@ -308,11 +310,13 @@ function Field(
 function FieldArea(
   props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }
 ) {
-  const { label, ...rest } = props;
+  const { label, id: idProp, ...rest } = props;
+  const generatedId = useId();
+  const id = idProp ?? generatedId;
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor="field-2" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <textarea id="field-2"
+      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <textarea id={id}
         {...rest}
         className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
       />
@@ -333,10 +337,11 @@ function Select({
   onChange: React.ChangeEventHandler<HTMLSelectElement>;
   options: { value: string; label: string }[];
 }) {
+  const id = useId();
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor="field-3" className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <select id="field-3"
+      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
+      <select id={id}
         name={name}
         value={value}
         onChange={onChange}

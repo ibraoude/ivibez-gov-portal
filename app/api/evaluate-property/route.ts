@@ -1,29 +1,41 @@
-async function geocodeAddress(address: string) {
-  if (!process.env.GOOGLE_MAPS_SERVER_KEY) {
-    throw new Error("Missing GOOGLE_MAPS_SERVER_KEY");
+type GeocodeResult = {
+  formattedAddress: string;
+  lat: number;
+  lng: number;
+  state: string | null;
+  county: string | null;
+  city: string | null;
+};
+
+async function geocodeAddress(address: string): Promise<GeocodeResult> {
+  // Paid Google lookup: serve repeats from cache (30 days — an
+  // address's geocode does not move) instead of spending quota.
+  const cacheInput = normalizeLookupInput(address);
+  const cached = await getCachedLookup<GeocodeResult>("google-geocode", cacheInput);
+  if (cached) return cached;
+
+  const serverKey = process.env.GOOGLE_MAPS_SERVER_KEY;
+  if (!serverKey) {
+    throw new Error("Geocoding is not configured");
   }
 
-  const res = await fetch(
-    `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
-      address
-    )}&key=${process.env.GOOGLE_MAPS_SERVER_KEY}`,
-    { cache: "no-store" } // prevent caching during dev
-  );
+  const url = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+  url.searchParams.set("address", address);
+  url.searchParams.set("key", serverKey);
+
+  const res = await fetch(url.toString(), { cache: "no-store" });
 
   if (!res.ok) {
-    throw new Error(`Google API HTTP error: ${res.status}`);
+    // Status only: the request URL carries the server key, and
+    // upstream error_message can echo account details — neither is
+    // logged or returned to the client.
+    throw new Error(`Geocoding failed (HTTP ${res.status})`);
   }
 
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
 
-  if (data.status !== "OK") {
-    throw new Error(
-      `Geocoding failed: ${data.status} - ${data.error_message || "No message"}`
-    );
-  }
-
-  if (!data.results || data.results.length === 0) {
-    throw new Error("No geocoding results found");
+  if (!data || data.status !== "OK" || !data.results?.length) {
+    throw new Error(`Geocoding failed (${data?.status ?? "no response"})`);
   }
 
   const result = data.results[0];
@@ -33,7 +45,7 @@ async function geocodeAddress(address: string) {
   const getComponent = (type: string) =>
     components.find((c: any) => c.types.includes(type))?.long_name || null;
 
-  return {
+  const geo: GeocodeResult = {
     formattedAddress: result.formatted_address,
     lat: result.geometry.location.lat,
     lng: result.geometry.location.lng,
@@ -41,10 +53,18 @@ async function geocodeAddress(address: string) {
     county: getComponent("administrative_area_level_2"),
     city: getComponent("locality"),
   };
+  await setCachedLookup("google-geocode", cacheInput, geo, 30 * 86_400);
+  return geo;
 }
 
 import { NextResponse } from "next/server";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
+import {
+  getCachedLookup,
+  setCachedLookup,
+  normalizeLookupInput,
+} from "@/lib/security/paid-lookup-cache";
 
 type FinishQuality = "basic" | "standard" | "premium" | "luxury";
 type PropertyType = "single-family" | "multi-family" | "commercial" | "mixed-use";
@@ -78,6 +98,7 @@ type RequestBody = {
 };
 
 function clamp(n: number, min: number, max: number) {
+  if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, n));
 }
 
@@ -219,12 +240,23 @@ function getFinancingModel(strategy: string) {
 
 export async function POST(req: Request) {
   try {
-    // Public + calls a paid Google API: rate-limit hard. See SECURITY-AUDIT.md
-    // (consider requiring auth/captcha if this is not a public calculator).
-    if (!(await checkRateLimit(req, "POST:/api/evaluate-property", 10))) {
+    // Public + calls a paid Google API: strict rate limit (5/min/IP)
+    // + reCAPTCHA v3 (action "evaluate_property", fail closed in
+    // production when keys are unset) + geocode cache above.
+    if (!(await checkRateLimit(req, "POST:/api/evaluate-property", 5))) {
       return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
     }
-    const body = (await req.json().catch(() => null)) as RequestBody | null;
+    const body = (await req.json().catch(() => null)) as
+      | (RequestBody & { recaptchaToken?: unknown; captchaToken?: unknown })
+      | null;
+    const captcha = await verifyPublicCaptcha({
+      token: body?.recaptchaToken ?? body?.captchaToken,
+      expectedAction: "evaluate_property",
+      remoteip: getClientIp(req),
+    });
+    if (!captcha.ok) {
+      return NextResponse.json({ error: captcha.error }, { status: captcha.status });
+    }
 
     if (!body?.address?.trim() || body.address.length > 300) {
       return NextResponse.json({ error: "Address is required" }, { status: 400 });
@@ -476,7 +508,10 @@ export async function POST(req: Request) {
       risks,
     });
   } catch (error) {
-    console.error("Server error:", error);
+    console.error(
+      "[evaluate-property] error:",
+      error instanceof Error ? error.message : "unknown"
+    );
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import PublicShell, { eyebrow, heroSection, wrap } from "../components/public/PublicShell";
+import { getRecaptchaTokenOrEmpty } from "@/lib/security/recaptcha-client";
 
 const labelClass = "mb-1.5 mt-5 block text-sm font-semibold text-[#0A1F44]";
 const inputClass =
@@ -41,6 +42,7 @@ export default function ContractorApplyPage() {
     if (state === "sending") return;
     setState("sending"); setError("");
     try {
+      const recaptchaToken = await getRecaptchaTokenOrEmpty("contractor_apply");
       const res = await fetch("/api/contractor-applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -49,7 +51,7 @@ export default function ContractorApplyPage() {
           email: form.email, phone: form.phone, trade: form.trade,
           service_area: form.service_area, license_info: form.license_info,
           insurance_info: form.insurance_info, experience: form.experience,
-          website: form.website, hp: form.hp,
+          website: form.website, hp: form.hp, recaptchaToken,
         }),
       });
       const data = await res.json().catch(() => ({}));

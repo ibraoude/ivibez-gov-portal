@@ -8,6 +8,7 @@ import { secureRoute } from "@/lib/security/secure-route";
 import { isUuid, safeFileName, isAllowedUpload, MAX_UPLOAD_FILES } from "@/lib/security/validate";
 import { logAudit } from "@/lib/audit/log-audit";
 import { CONTRACT_STATUS_FLOW } from "@/lib/contracts/status-flow";
+import { notifyBestEffort, notifyContractStatus } from "@/lib/email/notify";
 
 export const runtime = "nodejs";
 
@@ -39,7 +40,7 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       // final_amount is masked for members and is not read here.
       const { data: existing, error: getErr } = await supabase
         .from("contracts_visible")
-        .select("id, org_id, owner_id, vendor_id, client_id")
+        .select("id, org_id, owner_id, vendor_id, client_id, status")
         .eq("id", id)
         .maybeSingle();
 
@@ -173,6 +174,17 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       }
 
       await logAudit({ supabase, org_id: existing.org_id, user_id: user.id, action: "contract_updated", entity_type: "contract", entity_id: id, metadata: { uploaded: uploads.length } });
+
+      // Email client/vendor/owner only when the status actually
+      // changed. Non-blocking; no amount in the email.
+      if (patch.status && patch.status !== existing.status) {
+        await notifyBestEffort("contract", (svc) =>
+          notifyContractStatus(svc, id, {
+            id: user.id, email: user.email ?? null,
+            orgId: existing.org_id, role: profile.role ?? null, isPlatformAdmin,
+          }, { trusted: true })
+        );
+      }
       return { ok: true, uploaded: uploads.length };
     }
   );

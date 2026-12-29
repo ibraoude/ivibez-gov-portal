@@ -21,6 +21,7 @@ import TimesheetCalendar, {
 } from "@/app/components/backoffice/TimesheetCalendar";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName, type NameLike } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 type Employee = {
   id: string; full_name: string; email: string | null; phone: string | null;
@@ -188,7 +189,12 @@ export default function EmployeesPage() {
     const { error: err } = await supabase.from("timesheets").update({
       status, approved_by: profile.id, approved_at: new Date().toISOString(),
     }).eq("id", t.id);
-    if (err) setError(err.message); else load();
+    if (err) setError(err.message);
+    else {
+      // Email the employee the decision (hours only, never pay).
+      notifyStatusEmail("timesheet", t.id);
+      load();
+    }
   }
 
   async function addPayment(ev: React.FormEvent) {

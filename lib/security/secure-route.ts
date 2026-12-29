@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { rateLimiter, redis, getClientIp } from "@/lib/security/rate-limit";
+import { captureError } from "@/lib/monitoring";
 
 /** Throw this for user-facing errors; any other throw becomes a generic 500. */
 export class RouteError extends Error {
@@ -318,7 +319,7 @@ export async function secureRoute(
     if (e instanceof RouteError) {
       return NextResponse.json({ error: e.message }, { status: e.status });
     }
-    console.error("[secureRoute] unhandled error:", e);
+    captureError(e, { route: "secureRoute", method: req.method });
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }
