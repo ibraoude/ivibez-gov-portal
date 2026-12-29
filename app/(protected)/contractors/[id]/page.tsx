@@ -13,6 +13,8 @@ import {
   supabase, useProfile, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { ContractorDocumentsPanel } from "@/app/components/backoffice/contractor-documents";
+import { ContractorAgreementAdmin } from "@/app/components/backoffice/contractor-agreement";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName } from "@/lib/display-name";
 
@@ -246,53 +248,14 @@ export default function ContractorProfilePage() {
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <section
-          aria-labelledby="contractor-documents"
-          tabIndex={0}
-          className={`${card} overflow-x-auto p-0`}
-        >
-          <h2 id="contractor-documents" className="px-5 pt-5 font-bold text-[#0a1f44]">
-            Documents &amp; expiry
-          </h2>
-          {docs.length === 0 ? (
-            <Empty text="No documents recorded." />
-          ) : (
-            <table className="mt-3 w-full text-left text-sm">
-              <caption className="sr-only">
-                Documents for {contractor.company_name}
-              </caption>
-              <thead>
-                <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  <th scope="col" className="px-4 py-3">Document</th>
-                  <th scope="col" className="px-4 py-3">Expiry</th>
-                  <th scope="col" className="px-4 py-3">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {docs.map((d) => (
-                  <tr key={d.id} className="border-b">
-                    <td className="px-4 py-3">
-                      <span className="font-semibold capitalize text-[#0a1f44]">
-                        {d.doc_type}: {d.title}
-                      </span>
-                      {d.file_url && (
-                        <a
-                          href={d.file_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block min-h-11 content-center font-semibold text-emerald-700 underline"
-                          aria-label={`Open document ${d.title} (opens in new tab)`}
-                        >
-                          Open document
-                        </a>
-                      )}
-                    </td>
-                    <td className="px-4 py-3"><Expiry date={d.expiry_date} /></td>
-                    <td className="px-4 py-3"><Badge text={d.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <section aria-labelledby="contractor-documents" className={card}>
+          <h2 id="contractor-documents" className="sr-only">Documents and expiry</h2>
+          <ContractorDocumentsPanel contractor={contractor}
+            isAdmin={Boolean(profile?.isAdmin)} onChanged={load} />
+          {profile?.isAdmin && (
+            <div className="mt-6 border-t pt-4">
+              <ContractorAgreementAdmin contractor={contractor} onChanged={load} />
+            </div>
           )}
         </section>
 

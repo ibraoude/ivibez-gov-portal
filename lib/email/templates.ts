@@ -599,3 +599,136 @@ export function expenseDecisionEmail(p: {
   });
   return { subject: `Expense ${p.decision}: ${p.description}`, html, text };
 }
+
+/* ---------------- Contractor documents + agreement (0021) ----------------
+   Document contents (W-9 TIN, insurance details) NEVER go in email —
+   only the type, title, expiry and review outcome, with a portal link. */
+
+export function contractorDocumentUploadedAdminEmail(p: {
+  contractorName: string; docTypeLabel: string; title: string;
+  expiryDate?: string | null; contractorId: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Contractor document awaiting review",
+    paragraphs: [
+      `${p.contractorName} uploaded a document for review. Open the contractor record to preview the file and approve or reject it.`,
+    ],
+    details: detailRows([
+      ["Contractor", p.contractorName],
+      ["Document", `${p.docTypeLabel}: ${p.title}`],
+      ["Expiry", p.expiryDate ?? null],
+    ]),
+    cta: { label: "Review document", path: `/login?returnTo=/contractors/${p.contractorId}` },
+  });
+  return { subject: `Document to review: ${p.docTypeLabel} — ${p.contractorName}`, html, text };
+}
+
+export function contractorDocumentReceivedEmail(p: {
+  name?: string | null; docTypeLabel: string; title: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Document received",
+    paragraphs: [
+      greeting(p.name),
+      `We received your ${p.docTypeLabel.toLowerCase()} ("${p.title}"). It is now pending review — we will email you when it is approved or if anything else is needed. You can see its status any time in your contractor portal.`,
+    ],
+    details: detailRows([["Document", `${p.docTypeLabel}: ${p.title}`], ["Status", "Pending review"]]),
+    cta: { label: "Open contractor portal", path: "/login?returnTo=/contractor" },
+  });
+  return { subject: `Received: ${p.docTypeLabel} pending review`, html, text };
+}
+
+export function contractorDocumentDecisionEmail(p: {
+  name?: string | null; docTypeLabel: string; title: string;
+  decision: "approved" | "rejected"; note?: string | null;
+  expiryDate?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Document ${p.decision}`,
+    paragraphs: [
+      greeting(p.name),
+      p.decision === "approved"
+        ? `Your ${p.docTypeLabel.toLowerCase()} ("${p.title}") was approved and is now on file.`
+        : `Your ${p.docTypeLabel.toLowerCase()} ("${p.title}") could not be approved.${p.note ? ` Reason: ${p.note}` : ""} Please upload a corrected copy in your contractor portal.`,
+    ],
+    details: detailRows([
+      ["Document", `${p.docTypeLabel}: ${p.title}`],
+      ["Decision", p.decision],
+      ["Expiry", p.expiryDate ?? null],
+      ["Note", p.note ?? null],
+    ]),
+    cta: { label: "Open contractor portal", path: "/login?returnTo=/contractor" },
+  });
+  return { subject: `Document ${p.decision}: ${p.docTypeLabel}`, html, text };
+}
+
+export function contractorAgreementSentEmail(p: {
+  name?: string | null; title: string; signUrl: string; expiresAt?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Please sign your subcontractor agreement",
+    paragraphs: [
+      greeting(p.name),
+      `iVIbeZ Solutions has sent you the ${p.title} to review and sign electronically. The secure link below opens the full agreement — no account or login is needed. Type your full legal name to sign.`,
+      p.expiresAt
+        ? `This link expires on ${new Date(p.expiresAt).toLocaleDateString("en-US")}. If it expires, contact us and we will send a new one.`
+        : "If the link stops working, contact us and we will send a new one.",
+    ],
+    details: detailRows([["Agreement", p.title]]),
+    cta: { label: "Review and sign agreement", path: p.signUrl },
+  });
+  return { subject: `Action needed: sign your ${p.title}`, html, text };
+}
+
+export function contractorAgreementSignedAdminEmail(p: {
+  contractorName: string; title: string; signerName: string;
+  signedAt: string; contractorId: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Subcontractor agreement signed",
+    paragraphs: [
+      `${p.signerName} signed the ${p.title} for ${p.contractorName}. The signed record (name, date/time and IP address) is saved on the contractor profile.`,
+    ],
+    details: detailRows([
+      ["Contractor", p.contractorName],
+      ["Agreement", p.title],
+      ["Signed by", p.signerName],
+      ["Signed at", new Date(p.signedAt).toLocaleString("en-US")],
+    ]),
+    cta: { label: "Open contractor record", path: `/login?returnTo=/contractors/${p.contractorId}` },
+  });
+  return { subject: `Agreement signed: ${p.contractorName}`, html, text };
+}
+
+export function contractorAgreementSignedEmail(p: {
+  name?: string | null; title: string; signerName: string; signedAt: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Agreement signed — thank you",
+    paragraphs: [
+      greeting(p.name),
+      `Your signed ${p.title} is on file with iVIbeZ Solutions. You can view it any time in your contractor portal. Next, make sure your W-9, insurance certificate and any required license are uploaded there so we can mark your onboarding complete.`,
+    ],
+    details: detailRows([
+      ["Agreement", p.title],
+      ["Signed by", p.signerName],
+      ["Signed at", new Date(p.signedAt).toLocaleString("en-US")],
+    ]),
+    cta: { label: "Open contractor portal", path: "/login?returnTo=/contractor" },
+  });
+  return { subject: `Signed: ${p.title}`, html, text };
+}
+
+export function contractorAgreementDeclinedAdminEmail(p: {
+  contractorName: string; title: string; note?: string | null; contractorId: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Subcontractor agreement declined",
+    paragraphs: [
+      `${p.contractorName} declined the ${p.title}.${p.note ? ` Their note: ${p.note}` : ""} Follow up before assigning work.`,
+    ],
+    details: detailRows([["Contractor", p.contractorName], ["Agreement", p.title], ["Note", p.note ?? null]]),
+    cta: { label: "Open contractor record", path: `/login?returnTo=/contractors/${p.contractorId}` },
+  });
+  return { subject: `Agreement declined: ${p.contractorName}`, html, text };
+}

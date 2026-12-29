@@ -11,6 +11,8 @@ import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { ContractorDocumentsPanel } from "@/app/components/backoffice/contractor-documents";
+import { ContractorAgreementAdmin } from "@/app/components/backoffice/contractor-agreement";
 
 type Contractor = {
   id: string; profile_id: string | null;
@@ -38,7 +40,6 @@ export default function ContractorsPage() {
   const [selected, setSelected] = useState<Contractor | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState({ company_name: "", contact_name: "", email: "", phone: "", trade: "", payout_method: "" });
-  const [docForm, setDocForm] = useState({ doc_type: "insurance", title: "", expiry_date: "", file_url: "" });
   const [asForm, setAsForm] = useState({ title: "", client_name: "", location: "", start_date: "", end_date: "", amount: "" });
 
   const load = useCallback(async () => {
@@ -105,19 +106,6 @@ export default function ContractorsPage() {
     setContractors((prev) => prev.map((x) => (x.id === c.id ? updated : x)));
   }
 
-  async function addDoc(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected || !profile) return;
-    const { error: err } = await supabase.from("contractor_documents").insert({
-      org_id: profile.org_id, contractor_id: selected.id, doc_type: docForm.doc_type,
-      title: docForm.title.trim(), expiry_date: docForm.expiry_date || null,
-      file_url: docForm.file_url || null, status: "received", created_by: profile.id,
-    });
-    if (err) { setError(err.message); return; }
-    setDocForm({ doc_type: "insurance", title: "", expiry_date: "", file_url: "" });
-    load();
-  }
-
   async function addAssignment(e: React.FormEvent) {
     e.preventDefault();
     if (!selected || !profile) return;
@@ -140,7 +128,6 @@ export default function ContractorsPage() {
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  const selDocs = docs.filter((d) => d.contractor_id === selected?.id);
   const selAssignments = assignments.filter((a) => a.contractor_id === selected?.id);
 
   return (
@@ -242,39 +229,15 @@ export default function ContractorsPage() {
               </div>
 
               <div className={card}>
-                <h3 className="font-bold text-[#0a1f44]">Documents &amp; certifications</h3>
-                {selDocs.length === 0 ? <Empty text="No documents recorded." /> : (
-                  <ul className="mt-3 space-y-2 text-sm">
-                    {selDocs.map((d) => (
-                      <li key={d.id} className="flex items-center gap-2">
-                        <span className="capitalize">{d.doc_type}: {d.title}</span>
-                        {d.file_url && <a className="inline-flex min-h-6 items-center text-emerald-700 underline" href={d.file_url} target="_blank" rel="noopener noreferrer" aria-label={`Open document ${d.title} (opens in new tab)`}>Open document</a>}
-                        <span className={`ml-auto text-xs ${soon(d.expiry_date) ? "font-semibold text-red-700" : "text-slate-500"}`}>
-                          exp. {fmtDate(d.expiry_date)}
-                        </span>
-                        <Badge text={d.status} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <form onSubmit={addDoc}>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div><label htmlFor="type" className={label}>Type</label>
-                      <select id="type" className={input} value={docForm.doc_type} onChange={(e) => setDocForm({ ...docForm, doc_type: e.target.value })}>
-                        <option value="insurance">Insurance</option><option value="license">License</option>
-                        <option value="w9">W-9</option><option value="agreement">Agreement</option>
-                        <option value="cert">Certification</option><option value="other">Other</option>
-                      </select></div>
-                    <div><label htmlFor="expiry" className={label}>Expiry</label>
-                      <input id="expiry" type="date" className={input} value={docForm.expiry_date} onChange={(e) => setDocForm({ ...docForm, expiry_date: e.target.value })} /></div>
-                  </div>
-                  <label htmlFor="title" className={label}>Title *</label>
-                  <input id="title" required className={input} value={docForm.title} onChange={(e) => setDocForm({ ...docForm, title: e.target.value })} />
-                  <label htmlFor="file-link-optional" className={label}>File link (optional)</label>
-                  <input id="file-link-optional" className={input} placeholder="https://…" value={docForm.file_url} onChange={(e) => setDocForm({ ...docForm, file_url: e.target.value })} />
-                  <button className={`${btnPrimary} mt-4`} type="submit">Add document</button>
-                </form>
+                <ContractorDocumentsPanel contractor={selected}
+                  isAdmin={Boolean(profile?.isAdmin)} onChanged={load} />
               </div>
+
+              {profile?.isAdmin && (
+                <div className={card}>
+                  <ContractorAgreementAdmin contractor={selected} onChanged={load} />
+                </div>
+              )}
 
               <div className={card}>
                 <h3 className="font-bold text-[#0a1f44]">Assignments &amp; payouts</h3>

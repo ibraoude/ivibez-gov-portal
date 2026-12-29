@@ -11,9 +11,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  supabase, useProfile, input, btnPrimary, btnGreen, card, Field,
+  supabase, useProfile, input, btnGreen, card, Field,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { ContractorDocumentsPanel } from "@/app/components/backoffice/contractor-documents";
+import { ContractorAgreementPortal } from "@/app/components/backoffice/contractor-agreement";
 
 type Contractor = {
   id: string; org_id: string | null; profile_id: string | null;
@@ -52,7 +54,6 @@ export default function ContractorPortalPage() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState({ company_name: "", contact_name: "", phone: "", trade: "", payout_method: "" });
-  const [docForm, setDocForm] = useState({ doc_type: "insurance", title: "", expiry_date: "", file_url: "" });
 
   const load = useCallback(async () => {
     if (!profile) return;
@@ -92,9 +93,6 @@ export default function ContractorPortalPage() {
   const shownAssignments = useMemo(() => assignments.filter((a) =>
     !q || [a.title, a.client_name, a.location, a.status, a.payout_status]
       .some((v) => v?.toLowerCase().includes(q))), [assignments, q]);
-  const shownDocs = useMemo(() => docs.filter((d) =>
-    !q || [d.title, d.doc_type, d.status].some((v) => v?.toLowerCase().includes(q))), [docs, q]);
-
   const paidOut = assignments.filter((a) => a.payout_status === "paid")
     .reduce((s, a) => s + Number(a.payout_amount ?? a.amount ?? 0), 0)
     + payments.filter((p) => p.payment_status === "paid")
@@ -121,27 +119,6 @@ export default function ContractorPortalPage() {
     setBusy(false);
     if (err) { setError(err.message); return; }
     setNotice("Profile saved.");
-    load();
-  }
-
-  async function addDoc(e: React.FormEvent) {
-    e.preventDefault();
-    if (!contractor || !profile || busy) return;
-    if (docForm.file_url && !/^https?:\/\//i.test(docForm.file_url.trim())) {
-      setError("Document link must start with http:// or https://."); return;
-    }
-    setBusy(true); setError(""); setNotice("");
-    const { error: err } = await supabase.from("contractor_documents").insert({
-      org_id: contractor.org_id ?? profile.org_id, contractor_id: contractor.id,
-      doc_type: docForm.doc_type, title: docForm.title.trim(),
-      expiry_date: docForm.expiry_date || null,
-      file_url: docForm.file_url.trim() || null,
-      status: "received", created_by: profile.id,
-    });
-    setBusy(false);
-    if (err) { setError(err.message); return; }
-    setNotice("Document added.");
-    setDocForm({ doc_type: "insurance", title: "", expiry_date: "", file_url: "" });
     load();
   }
 
@@ -252,61 +229,13 @@ export default function ContractorPortalPage() {
               </section>
 
               <section className={card} aria-labelledby="contractor-docs">
-                <h2 id="contractor-docs" className="font-bold text-[#0a1f44]">Documents &amp; certifications</h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  W-9 {contractor.w9_on_file ? "on file ✓" : "not on file ✗"} · Agreement{" "}
-                  {contractor.agreement_signed ? "signed ✓" : "not signed ✗"} · Insurance exp.{" "}
-                  <span className={soon(contractor.insurance_expiry) ? "font-semibold text-red-700" : ""}>
-                    {fmtDate(contractor.insurance_expiry)}</span> · License exp.{" "}
-                  <span className={soon(contractor.license_expiry) ? "font-semibold text-red-700" : ""}>
-                    {fmtDate(contractor.license_expiry)}</span>
-                </p>
-                {shownDocs.length === 0
-                  ? <Empty text={docs.length ? "No documents match your search." : "No documents recorded yet. Add your insurance, license or W-9 below."} />
-                  : <ul className="mt-3 space-y-2 text-sm">
-                      {shownDocs.map((d) => (
-                        <li key={d.id} className="flex flex-wrap items-center gap-2">
-                          <span className="min-w-0 break-words capitalize">{d.doc_type}: {d.title}</span>
-                          {d.file_url && /^https?:\/\//i.test(d.file_url) && (
-                            <a className="inline-flex min-h-6 items-center text-emerald-700 underline"
-                              href={d.file_url} target="_blank" rel="noopener noreferrer"
-                              aria-label={`Open document ${d.title} (opens in new tab)`}>Open</a>
-                          )}
-                          <span className={`ml-auto text-xs ${soon(d.expiry_date) ? "font-semibold text-red-700" : "text-slate-500"}`}>
-                            exp. {fmtDate(d.expiry_date)}
-                          </span>
-                          <Badge text={d.status} />
-                        </li>
-                      ))}
-                    </ul>}
-                <form onSubmit={addDoc} className="mt-4 border-t pt-2">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Type">
-                      <select className={input} value={docForm.doc_type}
-                        onChange={(e) => setDocForm({ ...docForm, doc_type: e.target.value })}>
-                        <option value="insurance">Insurance</option>
-                        <option value="license">License</option>
-                        <option value="w9">W-9</option>
-                        <option value="agreement">Agreement</option>
-                        <option value="cert">Certification</option>
-                        <option value="other">Other</option>
-                      </select>
-                    </Field>
-                    <Field label="Expiry">
-                      <input type="date" className={input} value={docForm.expiry_date}
-                        onChange={(e) => setDocForm({ ...docForm, expiry_date: e.target.value })} />
-                    </Field>
-                  </div>
-                  <Field label="Title" required>
-                    <input className={input} value={docForm.title} maxLength={300}
-                      onChange={(e) => setDocForm({ ...docForm, title: e.target.value })} />
-                  </Field>
-                  <Field label="File link (optional)" hint="Link to the document, e.g. a shared-drive URL.">
-                    <input className={input} placeholder="https://…" value={docForm.file_url}
-                      onChange={(e) => setDocForm({ ...docForm, file_url: e.target.value })} />
-                  </Field>
-                  <button className={`${btnPrimary} mt-4`} type="submit" disabled={busy}>Add document</button>
-                </form>
+                <ContractorDocumentsPanel contractor={contractor} isAdmin={false} onChanged={load} />
+              </section>
+
+              <section className={card} aria-labelledby="contractor-agreement">
+                <h2 id="contractor-agreement" className="sr-only">Subcontractor agreement</h2>
+                <ContractorAgreementPortal contractorId={contractor.id}
+                  agreementSigned={contractor.agreement_signed} onChanged={load} />
               </section>
             </div>
 

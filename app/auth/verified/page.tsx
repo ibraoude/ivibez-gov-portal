@@ -35,6 +35,10 @@ export default function EmailVerifiedPage() {
   const [resending, setResending] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [resendError, setResendError] = useState<string | null>(null);
+  // Role landing after verification: contractor -> /contractor,
+  // client -> /client, staff -> /dashboard. Null until known.
+  const [portalHref, setPortalHref] = useState<string | null>(null);
+  const [portalLabel, setPortalLabel] = useState("Go to Login");
   const ran = useRef(false);
 
   useEffect(() => {
@@ -121,6 +125,59 @@ export default function EmailVerifiedPage() {
         if (hadCredential) notifyStatusEmail("welcome");
         setVerifiedEmail(user.email ?? null);
         if (user.email) setEmail(user.email);
+
+        // Complete any pending invitation for this email right now
+        // (contractor/client/employee) and claim signed-link records,
+        // so the button below lands in the correct portal with the
+        // record attached — no token needs to survive in the URL.
+        let landing: string | null = null;
+        let role: string | null = null;
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          const accessToken = session?.access_token;
+          if (accessToken) {
+            const headers = {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            };
+            try {
+              await fetch("/api/access/claim", { method: "POST", headers, body: "{}" });
+            } catch { /* best-effort */ }
+            try {
+              const res = await fetch("/api/invitations/repair-pending", {
+                method: "POST", headers, body: "{}",
+              });
+              if (res.ok) {
+                const result = await res.json().catch(() => null);
+                if (result?.repaired) {
+                  landing = safeReturnTo(result.landing ?? null);
+                  role = typeof result.role === "string" ? result.role : null;
+                  try { window.localStorage.removeItem("ivibez_invite_token"); } catch { /* ignore */ }
+                }
+              }
+            } catch { /* best-effort — login retries the repair */ }
+          }
+        } catch { /* best-effort */ }
+
+        if (!role) {
+          const { data: profile } = await supabase
+            .from("profiles").select("role").eq("id", user.id).maybeSingle();
+          role = typeof profile?.role === "string" ? profile.role : null;
+        }
+        // An explicit non-invite returnTo (old links) still wins;
+        // invite-accept returnTo is superseded by the repair above.
+        const explicit = next && !next.startsWith("/invite/accept") ? next : null;
+        const href =
+          explicit ?? landing ??
+          (role === "client" ? "/client"
+            : role === "vendor" || role === "contractor" ? "/contractor"
+            : "/dashboard");
+        setPortalHref(href);
+        setPortalLabel(
+          href === "/contractor" ? "Go to Contractor Portal"
+            : href === "/client" ? "Go to Client Portal"
+            : "Continue to your account"
+        );
         setStatus("success");
       } else if (user) {
         // Signed in but email still unconfirmed — offer a resend.
@@ -150,9 +207,9 @@ export default function EmailVerifiedPage() {
       type: "signup",
       email: normalized,
       options: {
-        emailRedirectTo:
-          `${window.location.origin}/auth/verified` +
-          (returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""),
+        // Bare URL only — query strings break Supabase's redirect
+        // allowlist match and dump the user on the homepage.
+        emailRedirectTo: `${window.location.origin}/auth/verified`,
       },
     });
     setResending(false);
@@ -238,13 +295,13 @@ export default function EmailVerifiedPage() {
                 {verifiedEmail
                   ? `${verifiedEmail} is confirmed. `
                   : "Your email address is confirmed. "}
-                You can now log in to your iVIbeZ Solutions account.
+                Your iVIbeZ Solutions account is ready.
               </p>
               <Link
-                href={loginHref}
+                href={portalHref ?? loginHref}
                 className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-green-700 px-4 py-3 font-semibold text-white hover:bg-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-2 dark:bg-green-600 dark:hover:bg-green-500"
               >
-                Go to Login
+                {portalLabel}
               </Link>
             </div>
           )}

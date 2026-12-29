@@ -5,6 +5,7 @@ import Script from "next/script";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import Providers from "./providers"; // client providers (theme + motion)
+import AuthHashRedirect from "./components/AuthHashRedirect";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
@@ -50,6 +51,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen
                     bg-gray-50 text-gray-900`}
       >
+        <AuthHashRedirect />
         <Providers>
           <div className="min-h-screen">{children}</div>
         </Providers>
