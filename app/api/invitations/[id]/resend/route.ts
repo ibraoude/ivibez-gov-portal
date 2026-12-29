@@ -41,65 +41,94 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
     {
       requireCaptcha: false,
       requireOrg: false,
-      requiredRoles: ['owner', 'admin', 'manager'],
+      requiredRoles: ['owner', 'admin'],
       logCaptcha: false,
     },
     async ({ supabase, profile, user }) => {
       const id = await extractId(req, context.params);
       if (!id || !isUuid(id)) return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
-      if (!profile.org_id) return NextResponse.json({ error: 'No org' }, { status: 403 });
 
-      // Load invitation within org
+      // Load invitation, then authorize: owner/admin of its org, or
+      // platform admin (secureRoute already enforced owner/admin role
+      // or platform admin; this scopes it to the invitation's org).
       const { data: inv, error } = await supabase
         .from('invitations')
-        .select('id, email, token, expires_at, accepted_at, revoked_at, org_id')
+        .select('*')
         .eq('id', id)
-        .eq('org_id', profile.org_id)
         .single();
 
       if (error || !inv) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+      const [{ data: platformAdmin }, { data: adminUser }] = await Promise.all([
+        supabase.from('platform_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
+        supabase.from('admin_users').select('user_id').eq('user_id', user.id).maybeSingle(),
+      ]);
+      const isPlatformAdmin = !!platformAdmin || !!adminUser;
+      if (!isPlatformAdmin && profile.org_id !== inv.org_id) {
+        return NextResponse.json({ error: 'You can only resend invitations for your own organization' }, { status: 403 });
+      }
 
       // Only resend for pending/expired (not accepted/revoked)
       if (inv.accepted_at || inv.revoked_at) {
         return NextResponse.json({ error: 'Invitation not resendable' }, { status: 409 });
       }
 
-      await supabase.from('invitations')
-        .update({ expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() })
-        .eq('id', id).eq('org_id', profile.org_id);
-
-      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '');
+      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://www.ivibezsolutions.com').replace(/\/+$/, '');
       const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(inv.token || '')}`;
-      if (appUrl) {
-        try {
-          await sendRenderedEmail({
-            to: inv.email,
-            email: teamInviteEmail({ inviteUrl, role: inv.role ?? null, kind: inv.role === 'vendor' ? 'contractor' : inv.role === 'client' ? 'client' : 'team', expiresDays: 7 }),
-            template: 'team_invite_resend',
-            organizationId: profile.org_id,
-            sentBy: user.id,
-            // Invite token must never land in email_logs (0011).
-            redactValues: [inv.token, inviteUrl].filter(Boolean),
-          });
+      const [{ data: org }, { data: inviter }] = await Promise.all([
+        supabase.from('organizations').select('name').eq('id', inv.org_id).maybeSingle(),
+        supabase.from('profiles').select('full_name, first_name, last_name').eq('id', user.id).maybeSingle(),
+      ]);
+      // Recorded in Email Log (email_logs, 0011) by sendRenderedEmail.
+      let emailStatus = 'failed';
+      try {
+        emailStatus = await sendRenderedEmail({
+          to: inv.email,
+          email: teamInviteEmail({
+            inviteUrl,
+            role: inv.role ?? null,
+            kind: inv.role === 'vendor' ? 'contractor' : inv.role === 'client' ? 'client' : 'team',
+            expiresDays: 7,
+            orgName: org?.name ?? null,
+            inviterName:
+              inviter?.full_name ||
+              [inviter?.first_name, inviter?.last_name].filter(Boolean).join(' ') ||
+              null,
+            inviteeName: inv.invitee_name ?? null,
+          }),
+          template: 'team_invite_resend',
+          organizationId: inv.org_id,
+          sentBy: user.id,
+          // Invite token must never land in email_logs (0011).
+          redactValues: [inv.token, inviteUrl].filter(Boolean),
+        });
       } catch (e) {
-          // soft-fail email send
-          console.error('[invite:resend] email error', e);
-        }
+        console.error('[invite:resend] email error', e);
       }
+
+      // Track resend: count, time, delivery result, renewed expiry (0012).
+      await supabase.from('invitations')
+        .update({
+          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          resend_count: (inv.resend_count ?? 0) + 1,
+          last_resent_at: new Date().toISOString(),
+          last_email_status: emailStatus,
+        })
+        .eq('id', id);
 
       try {
         await logAudit({
           supabase,
-          org_id: profile.org_id,
+          org_id: inv.org_id,
           user_id: user.id,
           action: 'invite_resent',
           entity_type: 'invitation',
           entity_id: id,
-          metadata: { email: inv.email },
+          metadata: { email: inv.email, resend_count: (inv.resend_count ?? 0) + 1, email_status: emailStatus },
         });
       } catch {}
 
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({ ok: true, email_status: emailStatus, resend_count: (inv.resend_count ?? 0) + 1, status: 'pending' });
     }
   );
 }

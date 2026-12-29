@@ -245,6 +245,7 @@ export function teamInviteEmail(p: {
   orgName?: string | null;
   role?: string | null;
   inviterName?: string | null;
+  inviteeName?: string | null;
   kind?: "team" | "contractor" | "client";
   expiresDays?: number;
 }): RenderedEmail {
@@ -254,7 +255,7 @@ export function teamInviteEmail(p: {
   const { html, text } = renderEmailLayout({
     heading: "You're invited to iVIbeZ Solutions",
     paragraphs: [
-      greeting(null),
+      greeting(p.inviteeName),
       `${p.inviterName ? `${p.inviterName} has` : "You have been"} invited you to join ${p.orgName ?? EMAIL_BRAND.name} on the iVIbeZ ${what}${p.role ? ` as ${p.role}` : ""}.`,
       `This invitation link expires in ${p.expiresDays ?? 7} days. If you were not expecting this invitation, you can ignore this email.`,
     ],

@@ -9,6 +9,7 @@ import { getPermissions, Role } from '@/lib/permissions/roles';
 import {
   LOGO_ACCEPT, uploadOrgLogo, validateLogoFile,
 } from '@/app/components/backoffice/logo-upload';
+import OrgInvitePeople from '@/app/components/backoffice/OrgInvitePeople';
 
 import {
   Building2,
@@ -19,8 +20,6 @@ import {
   AlertTriangle,
   Shield,
   Plus,
-  Copy,
-  Send,
   Search,
 } from 'lucide-react';
 
@@ -76,17 +75,6 @@ function toStr(v?: string | null): string {
   return (v ?? '').trim();
 }
 
-// Build invite URL like https://your-app.com/signup?org_id=...
-function buildInviteUrl(orgId: string) {
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://your-app.example.com'; // fallback for SSR/pre-render
-  const url = new URL('/signup', origin);
-  url.searchParams.set('org_id', orgId);
-  return url.toString();
-}
-
 /* =========================================================
    Page
    ========================================================= */
@@ -132,9 +120,6 @@ export default function OrganizationsDirectoryPage() {
     postal_code: '',
     country: '',
   });
-
-  // Invite
-  const [inviteEmail, setInviteEmail] = useState<string>('');
 
   // UI state
   const [loading, setLoading] = useState(true);
@@ -610,16 +595,6 @@ export default function OrganizationsDirectoryPage() {
     });
   }
 
-  // Invite link copy
-  function copyInviteLink() {
-    if (!organization) return;
-    const url = buildInviteUrl(organization.id);
-    navigator.clipboard
-      .writeText(url)
-      .then(() => setMessage({ type: 'success', text: 'Invite link copied to clipboard.' }))
-      .catch(() => setMessage({ type: 'error', text: 'Could not copy link.' }));
-  }
-
   /* =========================================================
      Derived: filtered rows
      ========================================================= */
@@ -1016,38 +991,21 @@ export default function OrganizationsDirectoryPage() {
                 </div>
               </SectionCard>
 
-              {/* INVITE CLIENTS */}
-              <SectionCard title="Invite Clients" description="Share a signup link to let clients join this organization.">
-                <div className="grid gap-3 md:grid-cols-[1fr,auto,auto] items-center">
-                  <input aria-label="Client email (optional)"
-                    type="email"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="client@example.com (optional)"
-                    className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
-                  />
-                  <button
-                    onClick={copyInviteLink}
-                    className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
-                  >
-                    <Copy className="h-4 w-4" /> Copy Invite Link
-                  </button>
-                  <a
-                    href={`mailto:${encodeURIComponent(inviteEmail)}?subject=${encodeURIComponent(
-                      'Invitation to join organization'
-                    )}&body=${encodeURIComponent(
-                      `You have been invited to join ${draft?.name ?? 'our organization'}.\n\nUse this link to sign up:\n${buildInviteUrl(
-                        organization.id
-                      )}\n`
-                    )}`}
-                    className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-3 py-2 text-sm shadow-sm hover:bg-gray-50"
-                  >
-                    <Send className="h-4 w-4" /> Email Link
-                  </a>
-                </div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Tip: The link encodes <code>org_id</code>. Your signup screen should attach new accounts to that org after verification.
-                </div>
+              {/* INVITE PEOPLE — sent from the app, no Outlook/mailto */}
+              <SectionCard
+                title="Invite People"
+                description="Invite team members, clients, or contractors. The invitation email is sent directly from the app."
+              >
+                <OrgInvitePeople
+                  orgId={organization.id}
+                  orgName={organization.name}
+                  orgOptions={isGlobalAdmin ? orgList.map((o) => ({ id: o.id, name: o.name })) : undefined}
+                  canInvite={
+                    isGlobalAdmin ||
+                    ((profile?.role === 'owner' || profile?.role === 'admin') &&
+                      profile?.org_id === organization.id)
+                  }
+                />
               </SectionCard>
 
               {/* SAVE BAR */}
