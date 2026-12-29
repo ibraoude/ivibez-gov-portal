@@ -33,6 +33,43 @@ type Proposal = {
 
 type OwnerOption = { id: string; email: string | null };
 
+type ProposalFile = {
+  id: string;
+  proposal_id: string;
+  org_id: string | null;
+  file_name: string;
+  file_name_key: string;
+  storage_path: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  uploaded_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+const FILE_BUCKET = "proposal-files";
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const FILE_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+const fileExt = (name: string) =>
+  name.trim().toLowerCase().split(".").pop() ?? "";
+const fileKey = (name: string) => name.trim().toLowerCase();
+/** Deterministic object name: re-uploading the same file name replaces it. */
+const storageName = (name: string) =>
+  fileKey(name).replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+  "proposal-file";
+function fmtBytes(v: number | null | undefined) {
+  if (v == null) return "—";
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 const STATUSES = [
   "draft", "in_review", "submitted", "won", "lost", "no_bid", "withdrawn",
 ] as const;
@@ -88,6 +125,11 @@ export default function ProposalsPage() {
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState<Proposal | null>(null);
   const [saving, setSaving] = useState(false);
+  const [files, setFiles] = useState<ProposalFile[]>([]);
+  const [filesError, setFilesError] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [now] = useState(() => Date.now());
 
   const load = useCallback(async () => {
@@ -106,6 +148,22 @@ export default function ProposalsPage() {
     } catch (e) {
       setProposals([]);
       setError(e instanceof Error ? e.message : "Could not load proposals.");
+    }
+    // Proposal files (admin only by RLS; non-admins simply get none).
+    try {
+      const { data, error: ferr } = await supabase
+        .from("proposal_files")
+        .select("*")
+        .order("file_name_key");
+      if (ferr) {
+        setFiles([]);
+        setFilesError(ferr.message);
+      } else {
+        setFiles((data ?? []) as ProposalFile[]);
+        setFilesError("");
+      }
+    } catch {
+      setFiles([]);
     }
     // Owner picker: org profiles if readable; fall back to just "me".
     try {
@@ -129,6 +187,16 @@ export default function ProposalsPage() {
     [owners, profile]
   );
 
+  const filesByProposal = useMemo(() => {
+    const m = new Map<string, ProposalFile[]>();
+    for (const f of files) {
+      const list = m.get(f.proposal_id) ?? [];
+      list.push(f);
+      m.set(f.proposal_id, list);
+    }
+    return m;
+  }, [files]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return proposals
@@ -137,14 +205,17 @@ export default function ProposalsPage() {
         (p) =>
           !q ||
           [p.title, p.solicitation_number, p.agency, p.naics]
-            .some((v) => v?.toLowerCase().includes(q))
+            .some((v) => v?.toLowerCase().includes(q)) ||
+          (filesByProposal.get(p.id) ?? []).some((f) =>
+            f.file_name.toLowerCase().includes(q)
+          )
       )
       .sort((a, b) => {
         const ta = a.due_at ? new Date(a.due_at).getTime() : Infinity;
         const tb = b.due_at ? new Date(b.due_at).getTime() : Infinity;
         return ta - tb;
       });
-  }, [proposals, search, statusFilter]);
+  }, [proposals, search, statusFilter, filesByProposal]);
 
   const stats = useMemo(() => {
     const won = proposals.filter((p) => p.status === "won").length;
@@ -203,6 +274,16 @@ export default function ProposalsPage() {
   function resetForm() {
     setEditing(null);
     setForm(emptyForm);
+    setStagedFiles([]);
+  }
+
+  function openFilesPanel(p: Proposal) {
+    setSelectedId(p.id);
+    // Panel renders below the table/form — bring it into view (mobile too).
+    window.setTimeout(() => {
+      document.getElementById("proposal-files-panel")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
   }
 
   async function save(e: React.FormEvent) {
@@ -228,13 +309,29 @@ export default function ProposalsPage() {
     };
     setSaving(true);
     try {
-      const { error: err } = editing
-        ? await supabase.from("proposals").update(payload).eq("id", editing.id)
-        : await supabase.from("proposals").insert({ ...payload, created_by: profile.id });
-      if (err) { setError(err.message); return; }
+      let savedId = editing?.id ?? null;
+      if (editing) {
+        const { error: err } = await supabase
+          .from("proposals").update(payload).eq("id", editing.id);
+        if (err) { setError(err.message); return; }
+      } else {
+        const { data: inserted, error: err } = await supabase
+          .from("proposals")
+          .insert({ ...payload, created_by: profile.id })
+          .select("id").single();
+        if (err) { setError(err.message); return; }
+        savedId = inserted?.id ?? null;
+      }
       setNotice(editing ? `“${payload.title}” updated.` : `“${payload.title}” added.`);
+      const staged = stagedFiles;
       resetForm();
       load();
+      if (staged.length && savedId) {
+        const dt = new DataTransfer();
+        staged.forEach((f) => dt.items.add(f));
+        await uploadFiles(
+          { id: savedId, org_id: payload.org_id } as Proposal, dt.files);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save proposal.");
     } finally {
@@ -252,12 +349,123 @@ export default function ProposalsPage() {
     if (editing?.id === p.id) setForm((f) => ({ ...f, status }));
   }
 
+  async function uploadFiles(p: Proposal, picked: FileList | null) {
+    if (!picked?.length || !profile) return;
+    // No client-side admin gate: RLS (platform admin or org owner/admin)
+    // decides; a denial surfaces as a clear per-file error below.
+    const orgId = p.org_id ?? profile.org_id;
+    if (!orgId) { setError("This proposal has no organization."); return; }
+    // Same name picked twice in one batch: keep the last, upload once.
+    const byKey = new Map<string, File>();
+    for (const f of Array.from(picked)) byKey.set(fileKey(f.name), f);
+    const existing = new Set(
+      (filesByProposal.get(p.id) ?? []).map((f) => f.file_name_key)
+    );
+    setUploading(true);
+    setError("");
+    const done: string[] = [];
+    const replaced: string[] = [];
+    const failed: string[] = [];
+    try {
+      for (const file of byKey.values()) {
+        const ext = fileExt(file.name);
+        if (!FILE_TYPES[ext]) {
+          failed.push(`${file.name} (only Word, Excel or PDF)`);
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          failed.push(`${file.name} (over 25 MB)`);
+          continue;
+        }
+        if (file.size === 0) {
+          failed.push(`${file.name} (empty file)`);
+          continue;
+        }
+        const path = `${orgId}/${p.id}/${storageName(file.name)}`;
+        const { error: upErr } = await supabase.storage
+          .from(FILE_BUCKET)
+          .upload(path, file, {
+            upsert: true, // same name replaces, never duplicates
+            contentType: FILE_TYPES[ext],
+            cacheControl: "3600",
+          });
+        if (upErr) {
+          failed.push(`${file.name} (${/row-level security|permission|policy/i.test(upErr.message) ? 'upload denied — only platform admin or org owner/admin, and migration 0014 must be run in this Supabase project' : upErr.message})`);
+          continue;
+        }
+        const { error: dbErr } = await supabase
+          .from("proposal_files")
+          .upsert(
+            {
+              proposal_id: p.id,
+              org_id: orgId,
+              file_name: file.name.trim(),
+              file_name_key: fileKey(file.name),
+              storage_path: path,
+              mime_type: FILE_TYPES[ext],
+              size_bytes: file.size,
+              uploaded_by: profile.id,
+            },
+            { onConflict: "proposal_id,file_name_key" }
+          );
+        if (dbErr) {
+          failed.push(`${file.name} (${dbErr.message})`);
+          continue;
+        }
+        (existing.has(fileKey(file.name)) ? replaced : done).push(file.name);
+      }
+    } finally {
+      setUploading(false);
+    }
+    const parts: string[] = [];
+    if (done.length) parts.push(`Uploaded: ${done.join(", ")}`);
+    if (replaced.length) parts.push(`Replaced: ${replaced.join(", ")}`);
+    if (parts.length) setNotice(parts.join(". ") + ".");
+    if (failed.length) setError(`Could not upload: ${failed.join("; ")}`);
+    load();
+  }
+
+  async function openFile(f: ProposalFile, download: boolean) {
+    const { data, error: err } = await supabase.storage
+      .from(FILE_BUCKET)
+      .createSignedUrl(f.storage_path, 3600, {
+        download: download ? f.file_name : undefined,
+      });
+    if (err || !data?.signedUrl) {
+      setError(err?.message ?? "Could not open that file.");
+      return;
+    }
+    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+  }
+
+  async function deleteFile(f: ProposalFile) {
+    if (!window.confirm(`Delete file “${f.file_name}”? This cannot be undone.`))
+      return;
+    const { error: rmErr } = await supabase.storage
+      .from(FILE_BUCKET)
+      .remove([f.storage_path]);
+    if (rmErr) { setError(rmErr.message); return; }
+    const { error: err } = await supabase
+      .from("proposal_files").delete().eq("id", f.id);
+    if (err) { setError(err.message); return; }
+    setNotice(`“${f.file_name}” deleted.`);
+    load();
+  }
+
   async function remove(p: Proposal) {
     if (!profile?.isManager) return;
-    if (!window.confirm(`Delete proposal “${p.title}”? This cannot be undone.`)) return;
+    const pFiles = filesByProposal.get(p.id) ?? [];
+    if (!window.confirm(
+      `Delete proposal “${p.title}”${pFiles.length ? ` and its ${pFiles.length} uploaded file(s)` : ""}? This cannot be undone.`
+    )) return;
+    if (pFiles.length) {
+      await supabase.storage.from(FILE_BUCKET)
+        .remove(pFiles.map((f) => f.storage_path));
+    }
     const { error: err } = await supabase.from("proposals").delete().eq("id", p.id);
     if (err) { setError(err.message); return; }
     if (editing?.id === p.id) resetForm();
+    if (selectedId === p.id) setSelectedId(null);
     setNotice(`“${p.title}” deleted.`);
     load();
   }
@@ -333,11 +541,11 @@ export default function ProposalsPage() {
         <div>
           <div className="mb-4 flex flex-wrap gap-2">
             <label htmlFor="proposals-search" className="sr-only">
-              Search proposals by title, solicitation number, agency or NAICS
+              Search proposals by title, solicitation number, agency, NAICS or uploaded file name
             </label>
             <input
               id="proposals-search" type="search" className={`${input} max-w-xs`}
-              placeholder="Search title, solicitation #, agency, NAICS…"
+              placeholder="Search title, solicitation #, agency, NAICS, file name…"
               value={search} onChange={(e) => setSearch(e.target.value)}
             />
             <label htmlFor="proposals-status-filter" className="sr-only">
@@ -406,6 +614,14 @@ export default function ProposalsPage() {
                             {[p.agency, p.solicitation_number, p.naics ? `NAICS ${p.naics}` : null]
                               .filter(Boolean).join(" · ") || "—"}
                           </span>
+                          {(filesByProposal.get(p.id)?.length ?? 0) > 0 && (
+                            <span className="mt-1 block text-xs text-slate-600">
+                              {(filesByProposal.get(p.id) ?? []).length} file(s):{" "}
+                              {(filesByProposal.get(p.id) ?? [])
+                                .map((f) => f.file_name)
+                                .join(", ")}
+                            </span>
+                          )}
                           {p.source_url && /^https?:\/\//i.test(p.source_url) && (
                             <a
                               href={p.source_url} target="_blank" rel="noopener noreferrer"
@@ -414,6 +630,14 @@ export default function ProposalsPage() {
                               Source posting ↗
                             </a>
                           )}
+                          <button
+                            type="button"
+                            aria-expanded={selectedId === p.id}
+                            onClick={() => openFilesPanel(p)}
+                            className="mt-2 flex min-h-11 items-center rounded border border-emerald-700 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Upload files ({(filesByProposal.get(p.id) ?? []).length})
+                          </button>
                           {questionsPassed && (
                             <span className="mt-1 block w-fit rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
                               Questions deadline passed
@@ -468,6 +692,13 @@ export default function ProposalsPage() {
                           <div className="flex flex-wrap gap-1">
                             <button type="button" className={btnGhost} onClick={() => startEdit(p)}>
                               Edit
+                            </button>
+                            <button
+                              type="button" className={`${btnGhost} min-h-11`}
+                              aria-expanded={selectedId === p.id}
+                              onClick={() => openFilesPanel(p)}
+                            >
+                              Files ({(filesByProposal.get(p.id) ?? []).length})
                             </button>
                             {profile?.isManager && (
                               <button
@@ -605,6 +836,55 @@ export default function ProposalsPage() {
               placeholder="https://sam.gov/…"
             />
           </Field>
+          <div className="mt-4 rounded border border-emerald-200 bg-emerald-50/60 p-3">
+            <label
+              htmlFor="proposal-form-file-upload"
+              className="mb-1 block text-xs font-semibold uppercase tracking-wide text-emerald-900"
+            >
+              Submitted proposal files — upload Word / Excel / PDF
+            </label>
+            <input
+              id="proposal-form-file-upload"
+              type="file"
+              multiple
+              accept=".doc,.docx,.xls,.xlsx,.pdf,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              disabled={uploading}
+              className={`${input} min-h-11`}
+              onChange={(e) => {
+                if (editing) {
+                  uploadFiles(editing, e.target.files);
+                } else if (e.target.files?.length) {
+                  setStagedFiles(Array.from(e.target.files));
+                  setNotice(
+                    `${e.target.files.length} file(s) ready — they upload when you save this proposal.`);
+                }
+                e.target.value = "";
+              }}
+            />
+            <p className="mt-1 text-xs text-slate-600">
+              {editing
+                ? "Uploads immediately. Same file name replaces the old one — no duplicates. Use the Files button on the row to view/download."
+                : stagedFiles.length
+                  ? `Ready to upload on save: ${stagedFiles.map((f) => f.name).join(", ")}`
+                  : "Pick files now; they upload automatically when you save. Multiple allowed, 25 MB each."}
+            </p>
+            {editing && (filesByProposal.get(editing.id)?.length ?? 0) > 0 && (
+              <ul className="mt-2 space-y-1 text-sm">
+                {(filesByProposal.get(editing.id) ?? []).map((f) => (
+                  <li key={f.id} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 break-all font-medium text-[#0a1f44]">
+                      {f.file_name}
+                    </span>
+                    <button type="button" className={`${btnGhost} min-h-11`}
+                      onClick={() => openFile(f, false)}>View</button>
+                    <button type="button" className={`${btnGhost} min-h-11`}
+                      onClick={() => openFile(f, true)}>Download</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {uploading && <p role="status" className="mt-2 text-sm">Uploading…</p>}
+          </div>
           <Field label="Notes">
             <textarea
               className={input} rows={4} value={form.notes}
@@ -624,6 +904,123 @@ export default function ProposalsPage() {
           )}
         </form>
       </div>
+
+      {selectedId && (() => {
+        const sel = proposals.find((x) => x.id === selectedId);
+        if (!sel) return null;
+        const selFiles = filesByProposal.get(sel.id) ?? [];
+        return (
+          <section
+            id="proposal-files-panel"
+            aria-label={`Submitted files for ${sel.title}`}
+            className={`${card} mt-6 scroll-mt-24`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-[#0a1f44]">
+                  Submitted files — {sel.title}
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  {[sel.agency, sel.solicitation_number].filter(Boolean).join(" · ")}
+                  {sel.agency || sel.solicitation_number ? " · " : ""}
+                  Word, Excel or PDF, up to 25 MB each. Uploading a file with
+                  the same name replaces the old one — no duplicates.
+                </p>
+              </div>
+              <button
+                type="button" className={btnGhost}
+                onClick={() => setSelectedId(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            {filesError && (
+              <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                {filesError} — if this mentions proposal_files, run migration
+                0014 in this Supabase project, then reload.
+              </p>
+            )}
+
+            <div className="mt-4">
+              <label
+                htmlFor="proposal-file-upload"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Upload submitted proposal files (multiple allowed)
+              </label>
+              <input
+                id="proposal-file-upload"
+                type="file"
+                multiple
+                accept=".doc,.docx,.xls,.xlsx,.pdf,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                disabled={uploading}
+                className={`${input} min-h-11`}
+                onChange={(e) => {
+                  uploadFiles(sel, e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              {uploading && (
+                <p role="status" className="mt-2 text-sm text-slate-600">
+                  Uploading…
+                </p>
+              )}
+            </div>
+
+            {selFiles.length === 0 ? (
+              <Empty text="No files uploaded for this proposal yet." />
+            ) : (
+              <ul className="mt-4 divide-y">
+                {selFiles.map((f) => (
+                  <li
+                    key={f.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-all font-semibold text-[#0a1f44]">
+                        {f.file_name}
+                      </span>
+                      <span className="block text-xs text-slate-500">
+                        {fileExt(f.file_name).toUpperCase()} ·{" "}
+                        {fmtBytes(f.size_bytes)} · uploaded{" "}
+                        {fmtDateTime(f.updated_at ?? f.created_at)}
+                      </span>
+                    </span>
+                    <button
+                      type="button" className={`${btnGhost} min-h-11`}
+                      onClick={() => openFile(f, false)}
+                      aria-label={`View ${f.file_name} in browser`}
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button" className={`${btnGhost} min-h-11`}
+                      onClick={() => openFile(f, true)}
+                      aria-label={`Download ${f.file_name}`}
+                    >
+                      Download
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+                      onClick={() => deleteFile(f)}
+                      aria-label={`Delete ${f.file_name}`}
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-xs text-slate-500">
+              PDFs preview in the browser; Word/Excel open or download
+              depending on the browser. Files are private — admin only,
+              opened through a signed link that expires in 60 minutes.
+            </p>
+          </section>
+        );
+      })()}
     </div>
   );
 }

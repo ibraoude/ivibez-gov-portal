@@ -19,6 +19,7 @@ import {
 } from "@/app/components/backoffice/shared";
 import TimesheetCalendar, {
   ET, todayET, addDays, dowOf, weekStartOf, fmtDay, monthGridRange,
+  ENTRY_TYPES, ENTRY_TYPE_META, FUTURE_ENTRY_TYPES, entryTypeOf, futureEntryError,
 } from "@/app/components/backoffice/TimesheetCalendar";
 import { ProfilePhotoUpload } from "@/app/components/backoffice/profile-photo";
 
@@ -30,6 +31,7 @@ type Employee = {
 type Timesheet = {
   id: string; employee_id: string | null; profile_id: string | null;
   work_date: string; hours: number; description: string | null; status: string;
+  entry_type?: string | null; // migration 0013; absent before it runs
   submitted_at: string | null;
   // Added by migration 0005; absent before it runs — code tolerates both.
   week_start?: string | null; approval_due_at?: string | null;
@@ -69,7 +71,7 @@ const fmtEtDateTime = (iso: string) =>
   }) + " ET";
 
 const isMissingColumn = (msg: string) =>
-  /week_start|approval_due_at|rejection_reason|column|schema cache/i.test(msg);
+  /week_start|approval_due_at|rejection_reason|entry_type|column|schema cache/i.test(msg);
 
 export default function MyWorkPage() {
   const { profile, loading } = useProfile();
@@ -98,7 +100,7 @@ export default function MyWorkPage() {
   const isSaturdayET = dowOf(today) === 6;
   const nextSaturday = isSaturdayET ? today : addDays(today, 6 - dowOf(today));
 
-  const [form, setForm] = useState({ hours: "", description: "" });
+  const [form, setForm] = useState({ hours: "", description: "", entry_type: "work" });
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -163,10 +165,8 @@ export default function MyWorkPage() {
     ev.preventDefault();
     if (!profile) return;
     const hours = Number(form.hours);
-    if (selectedDate > today) {
-      setError("Future dates can't be logged — pick today or an earlier date.");
-      return;
-    }
+    const futureErr = futureEntryError(selectedDate, form.entry_type, today);
+    if (futureErr) { setError(futureErr); return; }
     if (!(hours > 0) || hours > 24) {
       setError("Enter hours between 0 and 24.");
       return;
@@ -176,6 +176,7 @@ export default function MyWorkPage() {
     if (editingId) {
       const patch = {
         work_date: selectedDate, hours, description: form.description || null,
+        entry_type: form.entry_type,
         week_start: weekStartOf(selectedDate),
       };
       let { error: err } = await supabase.from("timesheets")
@@ -195,16 +196,18 @@ export default function MyWorkPage() {
         work_date: selectedDate,
         hours,
         description: form.description || null,
+        entry_type: form.entry_type,
         status: "draft",
       };
       let { error: err } = await supabase.from("timesheets")
         .insert({ ...base, week_start: weekStartOf(selectedDate) });
       if (err && isMissingColumn(err.message)) {
-        ({ error: err } = await supabase.from("timesheets").insert(base));
+        const { entry_type: _et, ...rest } = base;
+        ({ error: err } = await supabase.from("timesheets").insert(rest));
       }
       if (err) { setError(err.message); return; }
     }
-    setForm({ hours: "", description: "" });
+    setForm({ hours: "", description: "", entry_type: "work" });
     setNotice(`Draft saved for ${fmtDay(selectedDate)}.`);
     load();
   }
@@ -218,7 +221,12 @@ export default function MyWorkPage() {
 
   const weekEntries = entries.filter((t) => t.work_date >= weekStart && t.work_date <= weekEnd);
   const submittable = weekEntries.filter((t) => t.status === "draft" || t.status === "rejected");
-  const canSubmit = isSaturdayET && submittable.length > 0;
+  // PTO/Holiday requests can be submitted any day so they can be approved
+  // ahead of time; a week containing work (or sick/unpaid/other) entries
+  // still submits only on Saturday ET.
+  const leaveOnly = submittable.length > 0 &&
+    submittable.every((t) => (FUTURE_ENTRY_TYPES as string[]).includes(entryTypeOf(t)));
+  const canSubmit = submittable.length > 0 && (isSaturdayET || leaveOnly);
 
   async function submitWeek() {
     if (!canSubmit) return;
@@ -261,7 +269,7 @@ export default function MyWorkPage() {
     // of a different day is dropped, never silently moved).
     if (editingId && date !== selectedDate) {
       setEditingId(null);
-      setForm({ hours: "", description: "" });
+      setForm({ hours: "", description: "", entry_type: "work" });
     }
     setSelectedDate(date);
   }
@@ -340,8 +348,9 @@ export default function MyWorkPage() {
           <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-5">
             <h2 className="font-bold text-[#0a1f44]">Timesheet calendar</h2>
             <p className="mb-3 mt-1 text-sm text-slate-500">
-              Pick a day (today or earlier), then enter hours and notes/project
-              in the entry form and save the draft. Badges show hours already logged.
+              Pick a day, choose the entry type (Work, Holiday, PTO, Sick, Unpaid,
+              Other), enter hours and notes, and save the draft. Days up to 2 weeks
+              ahead are for PTO/Holiday only. Badges show type, status and hours.
             </p>
             <TimesheetCalendar
               idPrefix="my-work-cal"
@@ -360,11 +369,22 @@ export default function MyWorkPage() {
               <span className="text-slate-500">
                 {submittable.length} draft {submittable.length === 1 ? "entry" : "entries"} to submit
               </span>
+              {ENTRY_TYPES.map((t) => {
+                const hrs = weekEntries.filter((e) => entryTypeOf(e) === t)
+                  .reduce((sum, e) => sum + Number(e.hours || 0), 0);
+                return hrs > 0 ? (
+                  <span key={t} className={`rounded px-1.5 py-0.5 text-xs font-semibold ${ENTRY_TYPE_META[t].badge}`}>
+                    {ENTRY_TYPE_META[t].symbol} {ENTRY_TYPE_META[t].label}: {hrs} hrs
+                  </span>
+                ) : null;
+              })}
             </p>
             <div className="mt-5 rounded border border-slate-200 bg-slate-50 p-4">
               <p className="text-sm text-slate-600">
                 Rule: save daily entries as drafts during the week, then submit the
-                whole week on <strong>Saturday by 11:59 PM ET</strong>. Approval is
+                whole week on <strong>Saturday by 11:59 PM ET</strong>. PTO/Holiday
+                can be entered up to 2 weeks ahead and submitted any day for advance
+                approval; work hours can never be future-dated. Approval is
                 due the following <strong>Tuesday by 12:00 PM ET</strong>
                 {submittedDue ? <> (this week: {fmtEtDateTime(submittedDue)})</> : null}.
                 Another admin/manager approves — you cannot approve your own week.
@@ -372,7 +392,9 @@ export default function MyWorkPage() {
               <p className="mt-1 text-sm text-slate-600" role="status">
                 {isSaturdayET
                   ? "Today is Saturday (ET) — you can submit now."
-                  : `Next submission day: Saturday, ${fmtDay(nextSaturday)} (ET).`}
+                  : leaveOnly
+                    ? "This week's drafts are PTO/Holiday only — you can submit now for advance approval."
+                    : `Next submission day: Saturday, ${fmtDay(nextSaturday)} (ET).`}
               </p>
               <button
                 type="button"
@@ -384,11 +406,11 @@ export default function MyWorkPage() {
                 Submit week ({submittable.length} {submittable.length === 1 ? "entry" : "entries"})
               </button>
               <p id="submit-week-hint" className="mt-2 text-xs text-slate-500">
-                {!isSaturdayET
-                  ? "Disabled until Saturday ET."
-                  : submittable.length === 0
+                {submittable.length === 0
                     ? "No draft entries in this week to submit."
-                    : "Submitted entries lock and go to the approval queue."}
+                    : !canSubmit
+                      ? "Disabled until Saturday ET (PTO/Holiday-only weeks can submit any day)."
+                      : "Submitted entries lock and go to the approval queue."}
               </p>
             </div>
           </div>
@@ -436,6 +458,22 @@ export default function MyWorkPage() {
               Saved as a draft for the selected day until you submit the week on Saturday.
               Pick a different day on the calendar to log another date.
             </p>
+            <label htmlFor="my-work-entry-type" className={label}>Entry type *</label>
+            <select id="my-work-entry-type" className={`${input} min-h-11`}
+              value={form.entry_type}
+              onChange={(e) => setForm({ ...form, entry_type: e.target.value })}>
+              {ENTRY_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {ENTRY_TYPE_META[t].label}
+                  {(FUTURE_ENTRY_TYPES as string[]).includes(t) ? " (can enter 2 weeks ahead)" : ""}
+                </option>
+              ))}
+            </select>
+            {selectedDate > today && (
+              <p className="mt-2 text-sm text-cyan-800" role="status">
+                {fmtDay(selectedDate)} is ahead of today — PTO or Holiday entries only.
+              </p>
+            )}
             <label htmlFor="my-work-hours" className={label}>Hours *</label>
             <input id="my-work-hours" type="number" min="0" max="24" step="0.25" required
               className={`${input} min-h-11`}
@@ -451,7 +489,7 @@ export default function MyWorkPage() {
             </button>
             {editingId && (
               <button type="button" className={`${btnGhost} mt-2 min-h-11 w-full`}
-                onClick={() => { setEditingId(null); setForm({ hours: "", description: "" }); }}>
+                onClick={() => { setEditingId(null); setForm({ hours: "", description: "", entry_type: "work" }); }}>
                 Cancel edit
               </button>
             )}
@@ -471,6 +509,9 @@ export default function MyWorkPage() {
                     <li key={t.id} className="min-w-0 rounded border border-slate-200 p-3 text-sm">
                       <p className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold">{t.hours} hrs</span>
+                        <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${ENTRY_TYPE_META[entryTypeOf(t)].badge}`}>
+                          {ENTRY_TYPE_META[entryTypeOf(t)].symbol} {ENTRY_TYPE_META[entryTypeOf(t)].label}
+                        </span>
                         <Badge text={t.status} />
                         {locked && <span className="text-xs text-slate-400">Locked after submission</span>}
                       </p>
@@ -485,7 +526,7 @@ export default function MyWorkPage() {
                             onClick={() => {
                               setEditingId(t.id);
                               setSelectedDate(t.work_date);
-                              setForm({ hours: String(t.hours), description: t.description ?? "" });
+                              setForm({ hours: String(t.hours), description: t.description ?? "", entry_type: entryTypeOf(t) });
                             }}>Edit</button>
                           <button type="button" className={`${btnGhost} min-h-11`}
                             aria-label={`Delete entry on ${fmtDay(t.work_date)}`}

@@ -33,10 +33,17 @@ export function useProfile() {
       try {
         const { data } = await supabase.auth.getUser();
         if (!data.user) return;
-        const [{ data: p }, { data: platformAdmin }] = await Promise.all([
+        // Platform admin may be registered in any of the three admin tables
+        // (matches DB is_platform_admin()); checking only admin_users hid
+        // admin-only controls (e.g. proposal Files upload) from platform
+        // admins registered in platform_admins/app_admins.
+        const [{ data: p }, ...adminChecks] = await Promise.all([
           supabase.from("profiles").select("id,email,role,org_id,first_name,last_name,full_name").eq("id", data.user.id).maybeSingle(),
           supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+          supabase.from("platform_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+          supabase.from("app_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
         ]);
+        const platformAdmin = adminChecks.some((r) => r.data);
         if (cancelled) return;
         const role = platformAdmin ? "owner" : (p?.role ?? null);
         setProfile({

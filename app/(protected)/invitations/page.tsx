@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import ProtectedPage from "@/components/auth/ProtectedPage";
@@ -33,7 +33,10 @@ type Invitation = {
   accepted_at?: string | null;
   revoked_at?: string | null;
   inviter?: { email?: string } | null; // mapped from profiles
+  org_name?: string | null; // mapped from organizations
 };
+
+type Organization = { id: string; name: string };
 
 type InviteStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
 
@@ -127,7 +130,28 @@ function InvitationManagementPageContent() {
   const modalRef = useDialog(modalOpen, () => setModalOpen(false));
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<AllowedRole>('viewer');
-  const [targetOrg, setTargetOrg] = useState<string>(''); // optional for platform admins
+  const [targetOrg, setTargetOrg] = useState<string>(''); // selected organization id
+  // Organization typeahead: start typing to filter, or open the dropdown.
+  // Platform admins see every organization; everyone else sees their own
+  // (the create API enforces the same rule server-side).
+  const [orgs, setOrgs] = useState<Organization[]>([]);
+  const [ownOrgId, setOwnOrgId] = useState<string>('');
+  const [orgQuery, setOrgQuery] = useState('');
+  const [orgListOpen, setOrgListOpen] = useState(false);
+  const [orgHighlight, setOrgHighlight] = useState(0);
+  const orgInputRef = useRef<HTMLInputElement>(null);
+  const selectedOrg = orgs.find((o) => o.id === targetOrg) ?? null;
+  const orgMatches = useMemo(() => {
+    const q = orgQuery.trim().toLowerCase();
+    const list = q ? orgs.filter((o) => o.name.toLowerCase().includes(q)) : orgs;
+    return list.slice(0, 50);
+  }, [orgs, orgQuery]);
+
+  function pickOrg(org: Organization) {
+    setTargetOrg(org.id);
+    setOrgQuery(org.name);
+    setOrgListOpen(false);
+  }
 
   useEffect(() => {
     const init = async () => {
@@ -141,11 +165,29 @@ function InvitationManagementPageContent() {
 
         const { data: p } = await supabase
           .from('profiles')
-          .select('role')
+          .select('role, org_id')
           .eq('id', authData.user.id)
           .single();
 
         setRole((p?.role ?? 'viewer') as Role);
+        if (p?.org_id) setOwnOrgId(p.org_id);
+
+        const [{ data: platformAdmin }, { data: adminUser }, { data: orgRows }] =
+          await Promise.all([
+            supabase.from('platform_admins').select('user_id')
+              .eq('user_id', authData.user.id).maybeSingle(),
+            supabase.from('admin_users').select('user_id')
+              .eq('user_id', authData.user.id).maybeSingle(),
+            supabase.from('organizations').select('id, name').order('name'),
+          ]);
+        const isPlatformAdmin = Boolean(platformAdmin || adminUser);
+        const visibleOrgs = ((orgRows ?? []) as Organization[]).filter(
+          (o) => isPlatformAdmin || o.id === p?.org_id
+        );
+        setOrgs(visibleOrgs);
+        // Preselect the inviter's own organization so its name shows.
+        const own = visibleOrgs.find((o) => o.id === p?.org_id);
+        if (own) { setTargetOrg(own.id); setOrgQuery(own.name); }
         await fetchInvitations(true, 1);
       } finally {
         setLoading(false);
@@ -211,9 +253,19 @@ function InvitationManagementPageContent() {
             Object.fromEntries((profs ?? []).map((p: any) => [p.id, p.email])) ?? {};
         }
 
+        const orgIds = [...new Set(list.map((r) => r.org_id).filter(Boolean))] as string[];
+        let orgNameById: Record<string, string> = {};
+        if (orgIds.length) {
+          const { data: orgRows } = await supabase
+            .from('organizations').select('id, name').in('id', orgIds);
+          orgNameById =
+            Object.fromEntries((orgRows ?? []).map((o: any) => [o.id, o.name])) ?? {};
+        }
+
         const normalized = list.map((r) => ({
           ...r,
           inviter: r.invited_by ? { email: inviterEmailById[r.invited_by] } : null,
+          org_name: r.org_id ? orgNameById[r.org_id] ?? null : null,
         }));
 
         // If filtering expired: compute and filter here
@@ -234,6 +286,11 @@ function InvitationManagementPageContent() {
   // Actions
   async function handleCreate() {
     if (!newEmail.trim()) return;
+    if (!targetOrg) {
+      alert('Choose an organization from the dropdown (start typing its name).');
+      orgInputRef.current?.focus();
+      return;
+    }
 
     setCreating(true);
 
@@ -287,7 +344,9 @@ function InvitationManagementPageContent() {
       setModalOpen(false);
       setNewEmail("");
       setNewRole("viewer");
-      setTargetOrg("");
+      const own = orgs.find((o) => o.id === ownOrgId);
+      setTargetOrg(own?.id ?? "");
+      setOrgQuery(own?.name ?? "");
 
       await fetchInvitations(true);
 
@@ -345,6 +404,7 @@ function InvitationManagementPageContent() {
   function exportCSV() {
     const headers = [
       'Email',
+      'Organization',
       'Role',
       'Status',
       'Invited By',
@@ -355,6 +415,7 @@ function InvitationManagementPageContent() {
     ];
     const lines = rows.map((r) => [
       r.email,
+      r.org_name ?? '',
       r.role,
       computeStatus(r),
       r.inviter?.email ?? '',
@@ -489,6 +550,7 @@ function InvitationManagementPageContent() {
               <thead className="bg-gray-50 text-gray-600">
                 <tr>
                   <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Email</th>
+                  <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Organization</th>
                   <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Role</th>
                   <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
                   <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase">Invited By</th>
@@ -500,14 +562,14 @@ function InvitationManagementPageContent() {
               <tbody className="divide-y">
                 {loading || loadingList ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-gray-500">
+                    <td colSpan={8} className="px-4 py-6 text-center text-gray-500">
                       <Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
                       Loading...
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-gray-500">
+                    <td colSpan={8} className="px-4 py-10 text-center text-gray-500">
                       No invitations found.
                     </td>
                   </tr>
@@ -517,6 +579,7 @@ function InvitationManagementPageContent() {
                     return (
                       <tr key={r.id} className="bg-white">
                         <td className="px-4 py-3">{r.email}</td>
+                        <td className="px-4 py-3">{r.org_name ?? '—'}</td>
                         <td className="px-4 py-3">{r.role}</td>
                         <td className="px-4 py-3">
                           <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusStyles[st]}`}>
@@ -630,16 +693,90 @@ function InvitationManagementPageContent() {
                 </select>
               </div>
 
-              {/* Optional org box for platform admins; harmless otherwise */}
-              <div className="text-sm">
-                <label htmlFor="target-org-platform-admin-only" className="mb-1 block text-gray-600">Target Org (platform admin only)</label>
-                <input id="target-org-platform-admin-only"
+              <div className="relative text-sm">
+                <label htmlFor="invite-organization" className="mb-1 block text-gray-600">
+                  Organization *
+                </label>
+                <input id="invite-organization"
+                  ref={orgInputRef}
                   type="text"
-                  value={targetOrg}
-                  onChange={(e) => setTargetOrg(e.target.value)}
-                  className="w-full rounded-md border border-gray-500 px-3 py-2"
-                  placeholder="org UUID (optional)"
+                  role="combobox"
+                  aria-expanded={orgListOpen}
+                  aria-controls="invite-organization-list"
+                  aria-activedescendant={
+                    orgListOpen && orgMatches[orgHighlight]
+                      ? `invite-org-${orgMatches[orgHighlight].id}`
+                      : undefined
+                  }
+                  autoComplete="off"
+                  value={orgQuery}
+                  placeholder="Start typing an organization name…"
+                  className="min-h-11 w-full rounded-md border border-gray-500 px-3 py-2"
+                  onFocus={() => { setOrgListOpen(true); setOrgHighlight(0); }}
+                  onChange={(e) => {
+                    setOrgQuery(e.target.value);
+                    setTargetOrg('');
+                    setOrgListOpen(true);
+                    setOrgHighlight(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setOrgListOpen(true);
+                      setOrgHighlight((h) =>
+                        orgMatches.length === 0 ? 0
+                        : e.key === 'ArrowDown'
+                          ? Math.min(h + 1, orgMatches.length - 1)
+                          : Math.max(h - 1, 0));
+                    } else if (e.key === 'Enter' && orgListOpen && orgMatches[orgHighlight]) {
+                      e.preventDefault();
+                      pickOrg(orgMatches[orgHighlight]);
+                    } else if (e.key === 'Escape') {
+                      setOrgListOpen(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    // Let option mousedown land first; then close and, if the
+                    // typed text matches an org exactly, select it.
+                    window.setTimeout(() => {
+                      setOrgListOpen(false);
+                      setOrgQuery((q) => {
+                        const exact = orgs.find(
+                          (o) => o.name.toLowerCase() === q.trim().toLowerCase());
+                        if (exact) { setTargetOrg(exact.id); return exact.name; }
+                        return selectedOrg ? selectedOrg.name : q;
+                      });
+                    }, 150);
+                  }}
                 />
+                {orgListOpen && (
+                  <ul id="invite-organization-list" role="listbox" aria-label="Organizations"
+                    className="absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-md border border-gray-300 bg-white shadow-lg">
+                    {orgMatches.length === 0 ? (
+                      <li className="px-3 py-2 text-gray-500" role="option" aria-selected={false}>
+                        No organization matches “{orgQuery}”.
+                      </li>
+                    ) : orgMatches.map((org, i) => (
+                      <li key={org.id} id={`invite-org-${org.id}`} role="option"
+                        aria-selected={org.id === targetOrg}
+                        className={`flex min-h-11 cursor-pointer items-center px-3 py-2 ${
+                          i === orgHighlight ? 'bg-blue-50' : ''} ${
+                          org.id === targetOrg ? 'font-semibold text-blue-700' : ''}`}
+                        onMouseEnter={() => setOrgHighlight(i)}
+                        onMouseDown={(e) => { e.preventDefault(); pickOrg(org); }}>
+                        {org.name}
+                        {org.id === ownOrgId && (
+                          <span className="ml-2 text-xs text-gray-500">(your organization)</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-1 text-xs text-gray-500" role="status">
+                  {selectedOrg
+                    ? <>Inviting to <strong>{selectedOrg.name}</strong>.</>
+                    : 'Pick an organization from the list.'}
+                </p>
               </div>
             </div>
 
