@@ -109,11 +109,8 @@ const nextConfig: NextConfig = {
       { source: "/contact-us", destination: "/contact", permanent: true },
       { source: "/gov-home", destination: "/government-contracting", permanent: true },
       { source: "/facility-services", destination: "/facility-solutions", permanent: true },
-      // Non-SAM NAICS pages removed; send legacy URLs to the NAICS index:
-      { source: "/naics-236220", destination: "/government-contracting", permanent: true },
-      { source: "/naics-531390", destination: "/government-contracting", permanent: true },
-      { source: "/naics-561730", destination: "/government-contracting", permanent: true },
-      { source: "/naics-562119", destination: "/government-contracting", permanent: true },
+      // NAICS 562999 is not in our SAM registration; send its legacy URL to the NAICS index.
+      // (236220, 531390, 561730, 562119 ARE SAM-registered and have live pages — do not redirect them.)
       { source: "/naics-562999", destination: "/government-contracting", permanent: true },
     ];
   },

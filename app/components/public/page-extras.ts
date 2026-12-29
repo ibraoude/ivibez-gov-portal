@@ -114,7 +114,7 @@ export const PAGE_EXTRAS: Record<string, PageExtras> = {
     cardsLabel: "Government Contact", cardsTitle: "What contracting officers ask us",
     cards: [
       { title: "Capability Statement", subtitle: "Download the PDF", body: "Core competencies, NAICS, registration, and company snapshot in one document.", href: "/capability-statement.pdf", linkLabel: "Download PDF" },
-      { title: "NAICS Alignment", subtitle: "6 SAM.gov-registered codes", body: "Primary NAICS 561210, plus 561720, 424130, 561790, 561990, and 562111.", href: "/government-contracting", linkLabel: "View NAICS" },
+      { title: "NAICS Alignment", subtitle: "40 SAM.gov-registered codes", body: "Primary NAICS 561210, plus 39 additional registered codes including 236220, 531390, 561730, and 562119.", href: "/government-contracting", linkLabel: "View NAICS" },
       { title: "Prime Delivery Model", subtitle: "Managed, documented", body: "iVIbeZ manages contract, scheduling, QA, and reporting; qualified partners perform on site.", href: "/government-contracting", linkLabel: "How we deliver" },
     ],
     processTitle: "Inquiry to response", process: stdProcess,

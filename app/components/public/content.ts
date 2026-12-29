@@ -69,13 +69,14 @@ export const SERVICE_MENU = [
 export const NAICS_PAGES = [
   { code: "561210", description: "Facilities Support Services" },
   { code: "561720", description: "Janitorial Services" },
-  {
-    code: "424130",
-    description: "Industrial and Personal Service Paper Merchant Wholesalers",
-  },
+  { code: "424130", description: "Industrial and Personal Service Paper Merchant Wholesalers" },
   { code: "561790", description: "Other Services to Buildings and Dwellings" },
   { code: "561990", description: "All Other Support Services" },
   { code: "562111", description: "Solid Waste Collection" },
+  { code: "236220", description: "Commercial and Institutional Building Construction" },
+  { code: "531390", description: "Other Activities Related to Real Estate" },
+  { code: "561730", description: "Landscaping Services" },
+  { code: "562119", description: "Other Waste Collection" },
 ] as const;
 
 export const FOOTER_LINKS = [
@@ -139,16 +140,48 @@ export const SERVICES: Service[] = [
   },
 ];
 
+/** Full SAM.gov-registered NAICS list (Entity Information, Sep 2026); 561210 is primary. */
 export const NAICS_CODES = [
   { code: "561210", description: "Facilities Support Services" },
+  { code: "236118", description: "Residential Remodelers" },
+  { code: "236220", description: "Commercial and Institutional Building Construction" },
+  { code: "238390", description: "Other Building Finishing Contractors" },
+  { code: "238990", description: "All Other Specialty Trade Contractors" },
+  { code: "424130", description: "Industrial and Personal Service Paper Merchant Wholesalers" },
+  { code: "484220", description: "Specialized Freight (Except Used Goods) Trucking, Local" },
+  { code: "488490", description: "Other Support Activities for Road Transportation" },
+  { code: "513210", description: "Software Publishers" },
+  { code: "518210", description: "Computing Infrastructure Providers, Data Processing, Web Hosting, and Related Services" },
+  { code: "531311", description: "Residential Property Managers" },
+  { code: "531312", description: "Nonresidential Property Managers" },
+  { code: "531320", description: "Offices of Real Estate Appraisers" },
+  { code: "531390", description: "Other Activities Related to Real Estate" },
+  { code: "541370", description: "Surveying and Mapping (Except Geophysical) Services" },
+  { code: "541511", description: "Custom Computer Programming Services" },
+  { code: "541512", description: "Computer Systems Design Services" },
+  { code: "541513", description: "Computer Facilities Management Services" },
+  { code: "541519", description: "Other Computer Related Services" },
+  { code: "541611", description: "Administrative Management and General Management Consulting Services" },
+  { code: "541612", description: "Human Resources Consulting Services" },
+  { code: "541613", description: "Marketing Consulting Services" },
+  { code: "541614", description: "Process, Physical Distribution, and Logistics Consulting Services" },
+  { code: "541618", description: "Other Management Consulting Services" },
+  { code: "541690", description: "Other Scientific and Technical Consulting Services" },
+  { code: "541715", description: "Research and Development in the Physical, Engineering, and Life Sciences (Except Nanotechnology and Biotechnology)" },
+  { code: "541990", description: "All Other Professional, Scientific, and Technical Services" },
+  { code: "561110", description: "Office Administrative Services" },
+  { code: "561311", description: "Employment Placement Agencies" },
+  { code: "561320", description: "Temporary Help Services" },
   { code: "561720", description: "Janitorial Services" },
-  {
-    code: "424130",
-    description: "Industrial and Personal Service Paper Merchant Wholesalers",
-  },
+  { code: "561730", description: "Landscaping Services" },
+  { code: "561740", description: "Carpet and Upholstery Cleaning Services" },
   { code: "561790", description: "Other Services to Buildings and Dwellings" },
   { code: "561990", description: "All Other Support Services" },
   { code: "562111", description: "Solid Waste Collection" },
+  { code: "562119", description: "Other Waste Collection" },
+  { code: "562910", description: "Remediation Services" },
+  { code: "562998", description: "All Other Miscellaneous Waste Management Services" },
+  { code: "611420", description: "Computer Training" },
 ] as const;
 
 export const ORGANIZATION_JSON_LD = {

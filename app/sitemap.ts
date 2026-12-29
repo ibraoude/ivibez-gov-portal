@@ -33,5 +33,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { lastModified, url: `${SITE_URL}/naics-561720`, changeFrequency: "monthly", priority: 0.7 },
     { lastModified, url: `${SITE_URL}/naics-561210`, changeFrequency: "monthly", priority: 0.7 },
     { lastModified, url: `${SITE_URL}/naics-561990`, changeFrequency: "monthly", priority: 0.7 },
+    { lastModified, url: `${SITE_URL}/naics-236220`, changeFrequency: "monthly", priority: 0.7 },
+    { lastModified, url: `${SITE_URL}/naics-531390`, changeFrequency: "monthly", priority: 0.7 },
+    { lastModified, url: `${SITE_URL}/naics-561730`, changeFrequency: "monthly", priority: 0.7 },
+    { lastModified, url: `${SITE_URL}/naics-562119`, changeFrequency: "monthly", priority: 0.7 },
   ];
 }

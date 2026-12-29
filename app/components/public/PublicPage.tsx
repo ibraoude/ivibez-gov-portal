@@ -14,7 +14,7 @@ const SEO: Record<string,{title:string;description:string;keywords:string[];imag
  realtors:{title:"Realtor Partnerships — As-Is & Off-Market Property Solutions in Maryland",description:"Partner with iVIbeZ on off-market properties and fast as-is solutions for Maryland listings that need repairs or a flexible closing.",keywords:["realtor partner Maryland","off-market properties Maryland","as-is listing solution"]},
  investors:{title:"Property Investment Opportunities in Maryland, DC & Virginia",description:"Flip, rent-and-hold, and portfolio property opportunities across Maryland, DC, and Virginia, matched to your strategy with documented terms.",keywords:["property investment Maryland","investment properties DC Virginia","buy and hold Maryland"]},
  "property-solutions":{title:"Property Solutions in Maryland — Buying, Selling & Investment Support",description:"Residential and commercial property solutions in Maryland: buying and selling support, investment guidance, management coordination, and homeowner solutions.",keywords:["property solutions Maryland","sell house Maryland","commercial property support"]},
- "facility-solutions":{title:"Facility Solutions & Janitorial Services in Maryland, DC & Virginia",description:"Janitorial, building, environmental, waste, supplies, and facility support services (NAICS 561210, 561720, 424130, 561790, 561990, 562111) for government and commercial sites across Maryland, DC, Virginia, Delaware, Pennsylvania, and New Jersey.",keywords:["janitorial services Maryland","facility support services","commercial cleaning Maryland"]},
+ "facility-solutions":{title:"Facility Solutions & Janitorial Services in Maryland, DC & Virginia",description:"Janitorial, building, environmental, waste, supplies, and facility support services (primary NAICS 561210, plus janitorial, landscaping, waste, supplies, and building services) for government and commercial sites across Maryland, DC, Virginia, Delaware, Pennsylvania, and New Jersey.",keywords:["janitorial services Maryland","facility support services","commercial cleaning Maryland"]},
  faq:{title:"FAQ — Selling Your House As-Is, Referrals & Government Services",description:"Answers about selling your Maryland house fast for cash, as-is condition, closing timelines, $500 seller referrals, investing, and government services.",keywords:["sell house as-is FAQ","cash offer questions","how fast can I sell my house"]},
  "referral-form":{title:"Refer a Seller & Earn $500 at Closing",description:"Know someone who needs to sell a house as-is in Maryland? Refer them to iVIbeZ and earn $500 when the deal closes.",keywords:["refer a seller earn $500","seller referral Maryland"]},
  "referral-terms":{title:"Referral Terms — $500 Seller Referral at Closing",description:"Terms for the iVIbeZ $500 seller referral reward: eligibility, one reward per property, payment after closing and funding, taxes, verification, and no guarantee.",keywords:["seller referral terms","refer a seller earn $500"]},
@@ -26,6 +26,9 @@ const SEO: Record<string,{title:string;description:string;keywords:string[];imag
 
 export function pageMetadata(slug: string): Metadata {
   const p = PAGES[slug]; const s = SEO[slug];
+  // Legacy duplicate folders (contact-us/gov-home/facility-services) redirect in
+  // next.config.ts; if one still exists locally, don't crash the build on it.
+  if (!p && !s) return seoMetadata({ title: "iVIbeZ Solutions LLC", description: "Property, facility, professional, and government contracting services in Maryland, DC, and Virginia.", path: `/${slug}`, keywords: ["iVIbeZ Solutions"] });
   if (s) return seoMetadata({ ...s, path: `/${slug}` });
   const isNaics = slug.startsWith("naics-");
   return seoMetadata({ title: isNaics ? `${p.title} Services in Maryland, DC & Virginia` : p.title,
@@ -44,6 +47,7 @@ export default function PublicPage({
   data: PublicPageData;
   afterHero?: ReactNode;
 }) {
+  if (!data) return (<PublicShell><section className="page-hero"><div className="container"><h1>This page has moved.</h1><p className="lead">Please use the navigation above, or contact Contact@ivibezsolutions.com.</p></div></section></PublicShell>);
   return (
     <PublicShell>
       <JsonLd data={breadcrumbJsonLd(data.title, `/${data.slug}`)} />

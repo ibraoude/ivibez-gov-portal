@@ -8,12 +8,13 @@ import CompanyPanel, {
 } from "../components/public/CompanyPanel";
 import {
   EMAIL,
+  NAICS_CODES,
   NAICS_PAGES,
   ORGANIZATION_JSON_LD,
 } from "../components/public/content";
 
 const DESCRIPTION =
-  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. Primary NAICS 561210, plus 561720, 424130, 561790, 561990, and 562111. Download our capability statement.";
+  "SAM.gov registered prime contractor. UEI FBS8CKY5EDS5, CAGE 19VS8. Primary NAICS 561210, plus 39 additional SAM-registered codes. Download our capability statement.";
 
 export const metadata: Metadata = seoMetadata({title:"Government Contracting — SAM.gov Registered, UEI FBS8CKY5EDS5",description:"SAM.gov-registered prime contractor for facility, janitorial, waste, paper supplies, and professional services. UEI FBS8CKY5EDS5, CAGE 19VS8, serving MD, DC, VA, DE, PA, and NJ.",path:"/government-contracting",keywords:["sell my house fast Maryland","iVIbeZ Solutions","Maryland services"]});
 
@@ -60,6 +61,9 @@ export default function GovernmentContractingPage() {
                   "Secure data destruction coordination",
                   "Waste collection support",
                   "Professional, financial management, and data services",
+                  "Landscaping and grounds services",
+                  "Commercial and institutional building construction support through licensed partners",
+                  "Real estate support activities",
                 ]}
               />
             </div>
@@ -105,6 +109,23 @@ export default function GovernmentContractingPage() {
                 </h3>
               </Link>
             ))}
+          </div>
+
+          <div className="prose-block" style={{ marginTop: 48 }}>
+            <h2>Full SAM.gov-registered NAICS list</h2>
+            <p>
+              Primary NAICS 561210, plus 39 additional codes registered in
+              SAM.gov. Codes with a detail page above are linked from the
+              cards; the full registered list is:
+            </p>
+            <ul className="rule-list">
+              {NAICS_CODES.map((row) => (
+                <li key={row.code}>
+                  <strong>{row.code}</strong>
+                  {row.code === "561210" ? " (primary)" : ""} — {row.description}
+                </li>
+              ))}
+            </ul>
           </div>
           <p style={{ marginTop: 40, fontSize: 15, color: "#3d4a63" }}>
             For our full capability statement,{" "}

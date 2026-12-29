@@ -235,7 +235,7 @@ export const PAGES: Record<string, PublicPageData> = {
   "facility-solutions": { slug: "facility-solutions", title: "Facility Solutions", eyebrow: "Facilities", heading: "Facility solutions for government and commercial sites.",
     intro: "Janitorial, deep cleaning, specialty building services, environmental and waste support, supplies, and site support with quality assurance — under our SAM.gov-registered NAICS codes.",
     sections: [
-      { heading: "Services", bullets: ["Janitorial and deep cleaning (NAICS 561720)", "Facilities support (NAICS 561210, primary)", "Specialty building services (NAICS 561790)", "Paper and janitorial supplies (NAICS 424130)", "Support services including secure data destruction coordination (NAICS 561990)", "Solid waste collection support (NAICS 562111)"] },
+      { heading: "Services", bullets: ["Janitorial and deep cleaning (NAICS 561720)", "Facilities support (NAICS 561210, primary)", "Specialty building services (NAICS 561790)", "Paper and janitorial supplies (NAICS 424130)", "Support services including secure data destruction coordination (NAICS 561990)", "Solid waste collection support (NAICS 562111)", "Other waste collection support (NAICS 562119)", "Landscaping services (NAICS 561730)", "Commercial and institutional building construction support through licensed partners (NAICS 236220)"] },
       { heading: "Who we serve", bullets: ["Government facilities", "Commercial offices", "Schools", "Retail and industrial sites", "Prime contractors needing a managed partner"] },
       { heading: "Our process", bullets: ["Assess", "Plan and schedule", "Deliver", "Inspect", "Follow up"] },
     ], cta: { label: "Government Contracting & NAICS", href: "/government-contracting" } },
@@ -262,6 +262,18 @@ export const PAGES: Record<string, PublicPageData> = {
   "naics-561990": naics("naics-561990", "561990", "All Other Support Services",
     "Support services including secure data destruction coordination through qualified partners, with chain-of-custody documentation and iVIbeZ contract management.",
     ["Secure data destruction coordination through qualified partners", "Chain-of-custody documentation coordination", "IT asset disposition support coordination", "Program and administrative support services"]),
+  "naics-236220": naics("naics-236220", "236220", "Commercial and Institutional Building Construction",
+    "Commercial and institutional building construction support, managed by iVIbeZ as prime with appropriately licensed construction partners performing on-site work.",
+    ["Building renovation and fit-out coordination through licensed partners", "Facility repair and improvement project coordination", "Site preparation and construction support coordination", "Scheduling, quality assurance, and reporting by iVIbeZ"]),
+  "naics-531390": naics("naics-531390", "531390", "Other Activities Related to Real Estate",
+    "Real estate support activities for government and private clients — property coordination, documentation, and transaction support.",
+    ["Property acquisition and disposition support", "Real estate documentation and coordination", "Property condition and readiness coordination", "Seller, realtor, and investor transaction support"]),
+  "naics-561730": naics("naics-561730", "561730", "Landscaping Services",
+    "Landscaping and grounds maintenance services for government and commercial sites, scheduled and quality-checked by iVIbeZ.",
+    ["Grounds maintenance and mowing coordination", "Planting, mulching, and seasonal clean-up coordination", "Tree and shrub care through qualified partners", "Irrigation and exterior grounds support coordination"]),
+  "naics-562119": naics("naics-562119", "562119", "Other Waste Collection",
+    "Other waste collection support for facilities and sites, coordinated through qualified hauling partners.",
+    ["Specialty and bulk waste collection coordination", "Construction and renovation debris support", "Scheduled collection programs", "Waste segregation support through licensed partners"]),
 };
 
 export const PAGE_SLUGS = Object.keys(PAGES);
