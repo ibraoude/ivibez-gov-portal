@@ -265,6 +265,28 @@ export function teamInviteEmail(p: {
   return { subject: `You're invited to join ${p.orgName ?? EMAIL_BRAND.name}`, html, text };
 }
 
+/**
+ * Signup email-verification message (M3). The link is the Supabase
+ * action_link from auth.admin.generateLink({ type: "signup" }); it is
+ * a bearer secret — callers must pass it in redactValues so the stored
+ * Email Log copy is scrubbed (lib/email/send.ts).
+ */
+export function verifyEmailEmail(p: {
+  verifyUrl: string;
+  name?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Confirm your iVIbeZ Solutions account",
+    paragraphs: [
+      greeting(p.name),
+      `Thank you for creating an account with ${EMAIL_BRAND.name}. Confirm this email address to activate your account — you will not be able to sign in until you do.`,
+      "If you did not create this account, you can ignore this email.",
+    ],
+    cta: { label: "Confirm my email", path: p.verifyUrl },
+  });
+  return { subject: `Confirm your ${EMAIL_BRAND.name} account`, html, text };
+}
+
 export function membershipRequestAdminEmail(p: {
   requesterName: string; requesterEmail?: string | null; orgName?: string | null;
 }): RenderedEmail {

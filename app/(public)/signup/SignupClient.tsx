@@ -72,6 +72,7 @@ const address1Ref = useRef<HTMLInputElement | null>(null);
 const [loading,setLoading] = useState(false);
 const [errors,setErrors] = useState<Errors>({});
 const [formError,setFormError] = useState("");
+const [notice,setNotice] = useState("");
 
 const [showPassword,setShowPassword] = useState(false);
 const [showConfirmPassword,setShowConfirmPassword] = useState(false);
@@ -227,6 +228,7 @@ if(!validate()) return;
 
 setLoading(true);
 setFormError("");
+setNotice("");
 setErrors({});
 
 try{
@@ -246,7 +248,7 @@ try {
 const res = await fetch("/api/signup",{
 method:"POST",
 headers:{ "Content-Type":"application/json" },
-body:JSON.stringify({ recaptchaToken,...formData })
+body:JSON.stringify({ recaptchaToken,...formData, returnTo: searchParams.get("returnTo") || undefined })
 });
 
 const data = await res.json().catch(()=>({}));
@@ -260,6 +262,14 @@ if (field && field in formData) {
 } else {
   setFormError(message);
 }
+return;
+}
+
+// M3: the account is unconfirmed until the emailed verification link
+// is clicked; Supabase blocks sign-in until then, so do not attempt
+// an immediate login — tell the user to verify first.
+if(data?.verification_required){
+setNotice(data?.message || "Account created. Check your email and click the verification link to confirm your address before signing in.");
 return;
 }
 
@@ -313,6 +323,7 @@ Create Your Account
 </h1>
 <p className="text-center text-sm text-gray-600 mb-8">Fields marked <span aria-hidden="true">*</span> are required.</p>
 
+{notice && (<div role="status" className="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{notice} <Link href="/login" className="font-semibold underline">Go to login</Link></div>)}
 {formError && (<div role="alert" className="mb-6 rounded-xl border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{formError}</div>)}
 <form
 onSubmit={(e)=>{

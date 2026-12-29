@@ -12,6 +12,7 @@ export const metadata: Metadata = { title: "Portal Login" };
 type LoginSearchParams = {
   inviteToken?: string;
   returnTo?: string;
+  verified?: string;
 };
 
 export default async function Page({
@@ -71,6 +72,7 @@ export default async function Page({
     <LoginForm
       inviteToken={params.inviteToken}
       defaultReturnTo={params.returnTo ?? "/dashboard"}
+      verified={params.verified === "1"}
     />
   );
 }

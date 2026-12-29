@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { logAudit } from "@/lib/audit/log-audit";
 import { teamInviteEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
-import crypto from "crypto";
+import { generateInvitationToken, insertInvitationWithHashedToken } from "@/lib/invitations/token";
 
 type SecureContext = {
   supabase: any;
@@ -156,22 +156,24 @@ export async function POST(req: NextRequest) {
          2️⃣ CREATE INVITATION
       =============================== */
 
-      const token = crypto.randomBytes(32).toString("hex");
+      // M7: only sha256(token) is stored (token_hash, token = null);
+      // the raw token exists solely in the emailed link. Pre-0015
+      // projects fall back to the plaintext column inside the helper.
+      const token = generateInvitationToken();
 
-      const { data: invite, error } = await supabase
-        .from("invitations")
-        .insert({
+      const { data: invite, error } = await insertInvitationWithHashedToken(
+        supabase,
+        {
           org_id: orgId,
           email,
           invitee_name: inviteeName,
           role,
-          token,
           invited_by: user.id,
           // Email copy promised 7 days but expires_at was never set.
           expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        })
-        .select()
-        .single();
+        },
+        token
+      );
 
       if (error) {
         throw error;

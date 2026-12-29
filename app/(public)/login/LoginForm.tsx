@@ -10,9 +10,11 @@ import ThemeToggle from "@/components/ThemeToggle";
 export default function LoginForm({
   inviteToken,
   defaultReturnTo,
+  verified,
 }: {
   inviteToken?: string;
   defaultReturnTo: string;
+  verified?: boolean;
 }) {
   const router = useRouter();
   const supabase = createClient();
@@ -24,7 +26,9 @@ export default function LoginForm({
   const [resetting, setResetting] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    verified ? "Email verified. Sign in to continue." : null
+  );
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [resending, setResending] = useState(false);
 

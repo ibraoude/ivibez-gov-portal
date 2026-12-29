@@ -3,6 +3,7 @@ import { secureRoute, RouteError } from "@/lib/security/secure-route";
 import { isUuid } from "@/lib/security/validate";
 import { logAudit } from "@/lib/audit/log-audit";
 import { NextRequest } from "next/server";
+import { updateInvitationToken } from "@/lib/invitations/token";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 type SecureContext = {
@@ -100,13 +101,16 @@ export async function POST(req: NextRequest) {
          🗑 DELETE INVITE
       =============================== */
 
-      // Soft-revoke (was hard DELETE, destroying the audit trail) + org scope.
-      let revokeQuery = supabase
-        .from("invitations")
-        .update({ revoked_at: new Date().toISOString(), token: null })
-        .eq("id", inviteId);
-      if (!isSuperAdmin) revokeQuery = revokeQuery.eq("org_id", profile.org_id);
-      const { error: deleteErr } = await revokeQuery;
+      // Soft-revoke (was hard DELETE, destroying the audit trail) + org
+      // scope. M7: clear BOTH token columns (token_hash + legacy
+      // plaintext token; helper falls back pre-0015).
+      const { error: deleteErr } = await updateInvitationToken(
+        supabase,
+        inviteId,
+        { revoked_at: new Date().toISOString() },
+        null,
+        { orgId: isSuperAdmin ? null : profile.org_id }
+      );
 
       if (deleteErr) {
         throw deleteErr;

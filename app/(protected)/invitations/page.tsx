@@ -26,7 +26,6 @@ type Invitation = {
   org_id: string;
   email: string;
   role: string;
-  token?: string | null;
   invited_by: string;
   created_at: string;
   expires_at?: string | null;
@@ -75,7 +74,7 @@ function computeStatus(inv: Invitation): InviteStatus {
   if (inv.revoked_at) return 'revoked';
   if (inv.accepted_at) return 'accepted';
   const exp = toDateSafe(inv.expires_at);
-  if (exp && exp.getTime() < Date.now()) return 'expired';
+  if (!exp || exp.getTime() <= Date.now()) return 'expired'; // null expiry = expired
   return 'pending';
 }
 
@@ -206,7 +205,7 @@ function InvitationManagementPageContent() {
 
       let query = supabase
         .from('invitations')
-        .select('id, org_id, email, role, token, invited_by, created_at, expires_at, accepted_at, revoked_at', {
+        .select('id, org_id, email, role, invited_by, created_at, expires_at, accepted_at, revoked_at', {
           count: 'exact',
         })
         .order('created_at', { ascending: false })

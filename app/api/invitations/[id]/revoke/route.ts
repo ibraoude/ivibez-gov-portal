@@ -4,6 +4,7 @@ import { IdRouteContext } from "@/lib/types/route-context";
 import { secureRoute } from '@/lib/security/secure-route';
 import { logAudit } from '@/lib/audit/log-audit';
 import { isUuid } from '@/lib/security/validate';
+import { updateInvitationToken } from '@/lib/invitations/token';
 
 export const runtime = 'nodejs';
 
@@ -62,13 +63,15 @@ export async function POST(
 
       const now = new Date().toISOString();
 
-      const { error: updErr } = await supabase
-        .from('invitations')
-        .update({
-          revoked_at: now,
-          token: null,
-        })
-        .eq('id', id);
+      // M7: clear BOTH token columns so neither a hashed nor a legacy
+      // plaintext link can be used after revocation (helper falls
+      // back pre-0015 when token_hash does not exist yet).
+      const { error: updErr } = await updateInvitationToken(
+        supabase,
+        id,
+        { revoked_at: now },
+        null
+      );
 
       if (updErr)
         return NextResponse.json({ error: "Request failed" }, { status: 400 });

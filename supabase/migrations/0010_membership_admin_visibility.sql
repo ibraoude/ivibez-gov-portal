@@ -26,18 +26,11 @@ create index if not exists idx_membership_requests_pending
   where coalesce(status, 'pending') = 'pending';
 
 -- 2. Register the platform admin if the auth user exists in this project
-insert into public.platform_admins (user_id)
-select id from auth.users where lower(email) = 'iedou@ivibezsolutions.com'
-on conflict (user_id) do nothing;
+-- M3 (0015): email-keyed platform-admin seed removed. Seed by UUID only (see 0015 header).
 
-insert into public.app_admins (user_id)
-select id from auth.users where lower(email) = 'iedou@ivibezsolutions.com'
-on conflict (user_id) do nothing;
+-- M3 (0015): email-keyed platform-admin seed removed. Seed by UUID only (see 0015 header).
 
-insert into public.admin_users (user_id, role)
-select u.id, 'platform_admin' from auth.users u
-where lower(u.email) = 'iedou@ivibezsolutions.com'
-  and not exists (select 1 from public.admin_users a where a.user_id = u.id);
+-- M3 (0015): email-keyed admin_users seed removed. Seed by UUID only.
 
 -- Owner profile: full name + owner role when attached to an org.
 -- (Does not move him between organizations; org attachment is separate.)
@@ -45,8 +38,8 @@ update public.profiles
 set full_name = coalesce(nullif(btrim(full_name), ''), 'Ibrahim Edou'),
     first_name = coalesce(nullif(btrim(first_name), ''), 'Ibrahim'),
     last_name = coalesce(nullif(btrim(last_name), ''), 'Edou'),
-    role = case when org_id is not null then 'owner' else role end
-where lower(email) = 'iedou@ivibezsolutions.com';
+    role = role
+where lower(email) = 'iedou@ivibezsolutions.com'; -- M3: no role grant by email
 
 -- 3. Re-assert RLS (same intent as 0001 hardening; safe to re-run)
 alter table public.membership_requests enable row level security;
