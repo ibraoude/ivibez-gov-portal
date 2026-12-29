@@ -11,9 +11,11 @@
 // untouched. A logging failure NEVER breaks the send or the caller
 // (e.g. 0011 not run yet, service key unset in this environment).
 //
-// Auth emails (confirm signup, password reset) are sent directly by
-// Supabase Auth and cannot be logged here — the Email Log page notes
-// that instead of faking rows for them.
+// Signup confirmation (M3) is sent through here: the signup route
+// generates the Supabase action_link and mails it via Resend with the
+// link in redactValues, so it is logged scrubbed like invite mail.
+// Password-reset and resend-verification mail still go directly
+// through Supabase Auth and cannot be logged here.
 import { Resend } from "resend";
 import type { RenderedEmail } from "./templates";
 import { escapeHtml } from "./templates";

@@ -1,7 +1,7 @@
 "use client";
 
 // Team: org members + pending invitations.
-// Owner/admin/manager can invite (direct invitations insert) and revoke;
+// Owner/admin only can invite (direct invitations insert) and revoke (0015);
 // everyone else in the org gets a read-only list. RLS enforces the same.
 
 import { useCallback, useEffect, useState } from "react";
@@ -12,6 +12,11 @@ import {
 } from "@/app/components/backoffice/shared";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName } from "@/lib/display-name";
+import {
+  generateInvitationTokenClient,
+  hashInvitationTokenClient,
+  isMissingTokenHashColumnClient,
+} from "@/lib/invitations/token-client";
 
 type Member = {
   id: string; full_name: string | null; first_name: string | null;
@@ -19,7 +24,7 @@ type Member = {
   avatar_url?: string | null;
 };
 type Invite = {
-  id: string; email: string; role: string; token: string | null;
+  id: string; email: string; role: string;
   created_at: string | null; expires_at: string | null;
   accepted_at: string | null; revoked_at: string | null;
 };
@@ -29,7 +34,7 @@ const INVITE_ROLES = ["member", "manager", "client", "vendor"] as const;
 function inviteStatus(r: Invite) {
   if (r.revoked_at) return "revoked";
   if (r.accepted_at) return "accepted";
-  if (r.expires_at && new Date(r.expires_at).getTime() < Date.now()) return "expired";
+  if (!r.expires_at || new Date(r.expires_at).getTime() <= Date.now()) return "expired";
   return "pending";
 }
 
@@ -46,7 +51,7 @@ export default function TeamPage() {
   const [lastLink, setLastLink] = useState("");
   const [loaded, setLoaded] = useState(false);
 
-  const canManage = Boolean(profile?.isManager);
+  const canManage = Boolean(profile?.isAdmin); // owner/admin/platform only (0015 M8)
 
   const load = useCallback(async () => {
     if (!profile?.org_id) { setLoaded(true); return; }
@@ -74,7 +79,7 @@ export default function TeamPage() {
     if (profile.isManager) {
       const { data: inv, error: invErr } = await supabase
         .from("invitations")
-        .select("id,email,role,token,created_at,expires_at,accepted_at,revoked_at")
+        .select("id,email,role,created_at,expires_at,accepted_at,revoked_at")
         .eq("org_id", profile.org_id)
         .order("created_at", { ascending: false })
         .limit(100);
@@ -100,20 +105,30 @@ export default function TeamPage() {
     setError("");
     setNotice("");
     setLastLink("");
-    const token =
-      crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-    const { data, error: err } = await supabase
+    // M7: store only sha256(token) in token_hash (token = null); the
+    // raw token lives solely in the accept link shown below. Pre-0015
+    // projects (no token_hash column) fall back to plaintext token.
+    const token = generateInvitationTokenClient();
+    const baseRow = {
+      org_id: profile.org_id,
+      email: normalized,
+      role,
+      invited_by: profile.id,
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    const selectCols = "id,email,role,created_at,expires_at,accepted_at,revoked_at";
+    let { data, error: err } = await supabase
       .from("invitations")
-      .insert({
-        org_id: profile.org_id,
-        email: normalized,
-        role,
-        token,
-        invited_by: profile.id,
-        expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      })
-      .select("id,email,role,token,created_at,expires_at,accepted_at,revoked_at")
+      .insert({ ...baseRow, token: null, token_hash: await hashInvitationTokenClient(token) } as never)
+      .select(selectCols)
       .single();
+    if (err && isMissingTokenHashColumnClient(err)) {
+      ({ data, error: err } = await supabase
+        .from("invitations")
+        .insert({ ...baseRow, token })
+        .select(selectCols)
+        .single());
+    }
     setInviting(false);
     if (err) {
       setError(err.message);
@@ -122,18 +137,26 @@ export default function TeamPage() {
     setInvites((prev) => [data as Invite, ...prev]);
     setEmail("");
     setNotice(`Invitation created for ${normalized} (${role}). No email is sent automatically — share the accept link below.`);
-    if (data?.token) {
-      setLastLink(`${window.location.origin}/invite/accept?token=${data.token}`);
+    if (data) {
+      setLastLink(`${window.location.origin}/invite/accept?token=${token}`);
     }
   }
 
   async function revoke(inv: Invite) {
     setRevokingId(inv.id);
     setError("");
-    const { error: err } = await supabase
+    // Clear both token columns so the link dies with the revocation
+    // (pre-0015 fallback without token_hash).
+    let { error: err } = await supabase
       .from("invitations")
-      .update({ revoked_at: new Date().toISOString() })
+      .update({ revoked_at: new Date().toISOString(), token: null, token_hash: null } as never)
       .eq("id", inv.id);
+    if (err && isMissingTokenHashColumnClient(err)) {
+      ({ error: err } = await supabase
+        .from("invitations")
+        .update({ revoked_at: new Date().toISOString(), token: null })
+        .eq("id", inv.id));
+    }
     setRevokingId(null);
     if (err) { setError(err.message); return; }
     setInvites((prev) =>

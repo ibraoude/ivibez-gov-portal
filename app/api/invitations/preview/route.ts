@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
+import { lookupInvitationByToken } from "@/lib/invitations/token";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
@@ -55,12 +56,13 @@ export async function POST(req: NextRequest) {
        🔍 FETCH INVITATION
     ====================================== */
 
-    const { data: invite, error } = await supabaseAdmin
-      .from("invitations")
-      .select("id, email, role, org_id, expires_at, accepted_at, revoked_at")
-      .eq("token", inviteToken)
-      .limit(1)
-      .maybeSingle();
+    // M7: match sha256(token) against token_hash, then legacy
+    // plaintext token rows (see lib/invitations/token.ts).
+    const { data: invite, error } = await lookupInvitationByToken(
+      supabaseAdmin,
+      inviteToken,
+      "id, email, role, org_id, expires_at, accepted_at, revoked_at"
+    );
 
     
 if (error) {
@@ -98,9 +100,11 @@ if (!invite) {
       );
     }
 
+    // Expiry is required: a null expires_at is treated as expired,
+    // never as a never-expiring invitation.
     if (
-      invite.expires_at &&
-      new Date(invite.expires_at) < new Date()
+      !invite.expires_at ||
+      new Date(invite.expires_at) <= new Date()
     ) {
       return NextResponse.json(
         { error: "Invitation expired" },

@@ -7,6 +7,7 @@ import { teamInviteEmail } from '@/lib/email/templates';
 import { sendRenderedEmail } from '@/lib/email/send';
 import { logAudit } from '@/lib/audit/log-audit';
 import { isUuid } from '@/lib/security/validate';
+import { generateInvitationToken, updateInvitationToken } from '@/lib/invitations/token';
 
 export const runtime = 'nodejs';
 
@@ -73,8 +74,28 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
         return NextResponse.json({ error: 'Invitation not resendable' }, { status: 409 });
       }
 
+      // M7: resend ROTATES the token — a brand-new raw token is
+      // generated, only its hash stored (token = null, pre-0015
+      // plaintext fallback in the helper), expiry renewed +7 days,
+      // and the new link emailed. The previous link stops working
+      // immediately, including legacy plaintext ones. The database
+      // write happens BEFORE the email so a sent link is always the
+      // stored one; if the email then fails, resend again to rotate
+      // once more.
+      const token = generateInvitationToken();
+      const { error: rotateErr } = await updateInvitationToken(
+        supabase,
+        id,
+        { expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() },
+        token
+      );
+      if (rotateErr) {
+        console.error('[invite:resend] token rotation failed:', rotateErr.message);
+        return NextResponse.json({ error: 'Could not refresh the invitation link' }, { status: 500 });
+      }
+
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://www.ivibezsolutions.com').replace(/\/+$/, '');
-      const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(inv.token || '')}`;
+      const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(token)}`;
       const [{ data: org }, { data: inviter }] = await Promise.all([
         supabase.from('organizations').select('name').eq('id', inv.org_id).maybeSingle(),
         supabase.from('profiles').select('full_name, first_name, last_name').eq('id', user.id).maybeSingle(),
@@ -100,16 +121,16 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
           organizationId: inv.org_id,
           sentBy: user.id,
           // Invite token must never land in email_logs (0011).
-          redactValues: [inv.token, inviteUrl].filter(Boolean),
+          redactValues: [token, inviteUrl, inv.token].filter(Boolean) as string[],
         });
       } catch (e) {
         console.error('[invite:resend] email error', e);
       }
 
-      // Track resend: count, time, delivery result, renewed expiry (0012).
+      // Track resend: count, time, delivery result (0012; expiry was
+      // already renewed with the token rotation above).
       await supabase.from('invitations')
         .update({
-          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           resend_count: (inv.resend_count ?? 0) + 1,
           last_resent_at: new Date().toISOString(),
           last_email_status: emailStatus,

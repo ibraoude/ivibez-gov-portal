@@ -4,6 +4,8 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 import { isEmail, capString } from "@/lib/security/validate";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { logAudit } from "@/lib/audit/log-audit";
+import { verifyEmailEmail } from "@/lib/email/templates";
+import { sendRenderedEmail } from "@/lib/email/send";
 
 function fail(error: string, status: number, field?: string, code?: string) {
   return NextResponse.json({ error, field, code }, { status });
@@ -30,6 +32,7 @@ export async function POST(req: Request) {
       postal_code,
       country,
       country_code,
+      returnTo,
     } = body ?? {};
 
     /* ===============================
@@ -105,7 +108,7 @@ return fail("Security verification did not complete. Refresh the page and try ag
       await supabase.auth.admin.createUser({
         email: String(email).toLowerCase(),
         password: String(password),
-        email_confirm: true,
+        email_confirm: false,
         user_metadata: {
           first_name: capString(first_name, 100),
           last_name: capString(last_name, 100),
@@ -166,6 +169,84 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
     }
 
     /* ===============================
+       EMAIL VERIFICATION (M3)
+       admin.createUser with email_confirm:false does NOT send mail.
+       Generate the Supabase confirmation link and send it ourselves
+       via Resend so it uses the branded template and lands (scrubbed)
+       in the Email Log. generateLink type "signup" needs the password
+       and works for the just-created unconfirmed user; if a project
+       rejects that, fall back to a magic link, which also confirms
+       the email when clicked. Until the link is clicked Supabase
+       blocks password sign-in (email_not_confirmed) and the login
+       page offers a resend. A failed send does not delete the
+       account: the user can resend from /login.
+    ================================= */
+    const appUrl = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      "https://www.ivibezsolutions.com"
+    ).replace(/\/+$/, "");
+    // Only internal paths may ride along to the post-verify login.
+    const safeReturnTo =
+      typeof returnTo === "string" &&
+      returnTo.startsWith("/") &&
+      !returnTo.startsWith("//") &&
+      returnTo.length <= 500
+        ? returnTo
+        : null;
+    const redirectTo =
+      `${appUrl}/login?verified=1` +
+      (safeReturnTo ? `&returnTo=${encodeURIComponent(safeReturnTo)}` : "");
+
+    let verifyUrl: string | null = null;
+    const link = await supabase.auth.admin.generateLink({
+      type: "signup",
+      email: String(email).toLowerCase(),
+      password: String(password),
+      options: { redirectTo },
+    });
+    if (link.data?.properties?.action_link) {
+      verifyUrl = link.data.properties.action_link;
+    } else {
+      console.error(
+        "SIGNUP generateLink(signup) failed, trying magiclink:",
+        link.error?.message
+      );
+      const magic = await supabase.auth.admin.generateLink({
+        type: "magiclink",
+        email: String(email).toLowerCase(),
+        options: { redirectTo },
+      });
+      if (magic.data?.properties?.action_link) {
+        verifyUrl = magic.data.properties.action_link;
+      } else {
+        console.error(
+          "SIGNUP generateLink(magiclink) failed:",
+          magic.error?.message
+        );
+      }
+    }
+
+    let emailStatus: string = "failed";
+    if (verifyUrl) {
+      emailStatus = await sendRenderedEmail({
+        to: String(email).toLowerCase(),
+        email: verifyEmailEmail({
+          verifyUrl,
+          name: capString(first_name, 100),
+        }),
+        template: "verify_email",
+        sentBy: userId,
+        // The action link is a bearer secret: scrub it (and its token
+        // params, handled generically) from the stored Email Log copy.
+        redactValues: [verifyUrl],
+      });
+    }
+    if (emailStatus !== "sent") {
+      console.error("Signup verification email not sent:", emailStatus);
+    }
+
+    /* ===============================
        AUDIT LOG
     ================================= */
     await logAudit({
@@ -178,11 +259,21 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
       metadata: {
         captcha_score: captcha.score,
         captcha_action: captcha.action,
+        email_verification_status: emailStatus,
       },
     });
 
     return NextResponse.json(
-      { success: true, user_id: userId },
+      {
+        success: true,
+        user_id: userId,
+        verification_required: true,
+        email_status: emailStatus,
+        message:
+          emailStatus === "sent"
+            ? "Account created. Check your email and click the verification link to confirm your address before signing in."
+            : "Account created, but the verification email could not be sent. Go to the login page, try signing in, and use Resend verification email.",
+      },
       { status: 200 }
     );
 

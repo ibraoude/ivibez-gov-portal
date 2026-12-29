@@ -128,9 +128,11 @@ export default function EmailLogPage() {
       )}
 
       <p className="mb-4 rounded border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-        Sign-up confirmation and password-reset emails are sent directly by
-        Supabase Auth, not by this app, so they do not appear here. Check
-        Supabase Dashboard → Authentication → Logs for those.
+        Sign-up confirmation emails are sent by this app (template
+        verify_email, link scrubbed) and appear here. Password-reset and
+        resend-verification emails are sent directly by Supabase Auth and
+        do not appear here — check Supabase Dashboard → Authentication →
+        Logs for those.
       </p>
 
       <form onSubmit={applyFilters} className={`${card} mb-6`} aria-label="Filter emails">

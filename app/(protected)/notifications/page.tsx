@@ -25,7 +25,7 @@ function inviteStatus(r: {
 }) {
   if (r.revoked_at) return "revoked";
   if (r.accepted_at) return "accepted";
-  if (r.expires_at && new Date(r.expires_at).getTime() < Date.now()) return "expired";
+  if (!r.expires_at || new Date(r.expires_at).getTime() <= Date.now()) return "expired"; // null expiry = expired
   return "pending";
 }
 

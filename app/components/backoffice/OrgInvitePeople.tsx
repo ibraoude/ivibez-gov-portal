@@ -34,7 +34,7 @@ type InviteStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
 function inviteStatus(inv: InviteRow): InviteStatus {
   if (inv.revoked_at) return 'revoked';
   if (inv.accepted_at) return 'accepted';
-  if (inv.expires_at && new Date(inv.expires_at).getTime() < Date.now()) return 'expired';
+  if (!inv.expires_at || new Date(inv.expires_at).getTime() <= Date.now()) return 'expired'; // null expiry = expired
   return 'pending';
 }
 

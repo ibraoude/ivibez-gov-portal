@@ -13,6 +13,11 @@ import {
   supabase, useProfile, input, btnGreen, btnGhost, card, Field,
   PageHeader, Stat, Badge, Empty, fmtDate,
 } from "@/app/components/backoffice/shared";
+import {
+  generateInvitationTokenClient,
+  hashInvitationTokenClient,
+  isMissingTokenHashColumnClient,
+} from "@/lib/invitations/token-client";
 
 type Application = {
   id: string; org_id: string | null; profile_id: string | null;
@@ -73,6 +78,7 @@ export default function ContractorApplicationsPage() {
   }
 
   async function approve(app: Application) {
+    if (!profile?.isAdmin) { setError('Only an owner or admin can approve (approval creates an invitation). Ask an owner/admin to approve.'); return; }
     if (!profile || busyId) return;
     const orgId = app.org_id ?? profile.org_id;
     if (!orgId) { setError("Your account has no organization yet."); return; }
@@ -105,16 +111,34 @@ export default function ContractorApplicationsPage() {
       const { data: invites } = await supabase.from("invitations")
         .select("id,expires_at,accepted_at,revoked_at")
         .eq("org_id", orgId).ilike("email", escLike(app.email)).eq("role", "vendor");
+      // Null expiry counts as expired (never eternal), matching the
+      // accept/preview routes.
       const live = (invites ?? []).find((i: { id: string; expires_at: string | null; accepted_at: string | null; revoked_at: string | null }) =>
         !i.accepted_at && !i.revoked_at &&
-        (!i.expires_at || new Date(i.expires_at).getTime() > Date.now()));
+        !!i.expires_at && new Date(i.expires_at).getTime() > Date.now());
       let invitationId: string | null = live?.id ?? null;
       if (!invitationId) {
-        const { data: invite, error: iErr } = await supabase.from("invitations").insert({
+        // M7: generate the token here and store only its hash
+        // (token = null) instead of relying on the DB default, which
+        // stored an unknown plaintext token. The raw token is not
+        // emailed from this page — Resend on the Invitations page
+        // rotates it and sends the working link. Pre-0015 fallback
+        // stores the plaintext token.
+        const rawToken = generateInvitationTokenClient();
+        const baseRow = {
           org_id: orgId, email: app.email.toLowerCase(), role: "vendor",
           invited_by: profile.id,
           expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        }).select("id").single();
+        };
+        let { data: invite, error: iErr } = await supabase.from("invitations").insert({
+          ...baseRow, token: null,
+          token_hash: await hashInvitationTokenClient(rawToken),
+        } as never).select("id").single();
+        if (iErr && isMissingTokenHashColumnClient(iErr)) {
+          ({ data: invite, error: iErr } = await supabase.from("invitations").insert({
+            ...baseRow, token: rawToken,
+          }).select("id").single());
+        }
         if (iErr || !invite) throw new Error(iErr?.message ?? "Could not create invitation.");
         invitationId = invite.id;
       }
