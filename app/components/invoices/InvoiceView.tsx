@@ -11,6 +11,7 @@ import {
   isPayable, startInvoiceCheckout,
 } from "@/lib/invoices/invoice";
 import { Badge, btnGhost, btnGreen, card, fmtDate, money } from "@/app/components/backoffice/shared";
+import { InvoicePreviewModal } from "./InvoicePreviewModal";
 
 export function InvoiceView({
   invoice,
@@ -24,6 +25,7 @@ export function InvoiceView({
 }) {
   const [busy, setBusy] = useState<"" | "pay" | "pdf">("");
   const [error, setError] = useState("");
+  const [preview, setPreview] = useState(false);
   const token = payToken ?? invoice.public_token;
   const status = displayStatus(invoice);
 
@@ -145,10 +147,16 @@ export function InvoiceView({
             {busy === "pay" ? "Opening secure checkout…" : `Pay ${money(invoice.balance_due)} online`}
           </button>
         )}
+        <button type="button" className={btnGreen} onClick={() => setPreview(true)}>
+          Preview invoice
+        </button>
         <button type="button" className={btnGhost} onClick={pdf} disabled={busy !== ""}>
           {busy === "pdf" ? "Preparing PDF…" : "Download PDF"}
         </button>
       </div>
+      {preview && (
+        <InvoicePreviewModal invoice={invoice} onClose={() => setPreview(false)} />
+      )}
     </article>
   );
 }

@@ -238,8 +238,8 @@ export async function invoiceApi(
   return { ok: res.ok, status: res.status, data };
 }
 
-/** Download a branded invoice PDF (jsPDF + autotable, loaded on demand). */
-export async function downloadInvoicePdf(inv: Invoice): Promise<void> {
+/** Build branded invoice PDF blob for in-app preview (no download). */
+export async function createInvoicePdfBlob(inv: Invoice): Promise<Blob> {
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([
     import("jspdf"),
     import("jspdf-autotable"),
@@ -340,5 +340,18 @@ export async function downloadInvoicePdf(inv: Invoice): Promise<void> {
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
   doc.text("Thank you for your business. Questions? Contact iVIbeZ Solutions LLC.", 14, 285);
-  doc.save(`${invoiceLabel(inv)}.pdf`);
+  return doc.output("blob");
+}
+
+/** Download a branded invoice PDF (optional; preview needs no download). */
+export async function downloadInvoicePdf(inv: Invoice): Promise<void> {
+  const blob = await createInvoicePdfBlob(inv);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${invoiceLabel(inv)}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
