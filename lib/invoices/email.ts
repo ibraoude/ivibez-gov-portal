@@ -7,9 +7,14 @@
 import {
   invoiceReminderEmail,
   invoiceSentEmail,
+  paymentReceivedAdminEmail,
   paymentReceivedEmail,
 } from "@/lib/email/templates";
-import { sendRenderedEmail, type EmailSendStatus } from "@/lib/email/send";
+import {
+  ADMIN_EMAIL,
+  sendRenderedEmail,
+  type EmailSendStatus,
+} from "@/lib/email/send";
 import { issueInvoiceLink } from "./token";
 
 function dollars(cents: number): number {
@@ -89,4 +94,75 @@ export async function emailPaymentReceived(params: {
     template: "payment_received",
     organizationId: invoice.org_id,
   });
+}
+
+/**
+ * Internal payment alert (template payment_received_admin): org
+ * owner/admins + the invoice's assigned manager, resolved server-side
+ * with the service role (RLS would hide other profiles from a webhook,
+ * which has no signed-in user). Falls back to CONTACT_NOTIFY_EMAIL
+ * (ADMIN_EMAIL, default Contact@ivibezsolutions.com) when no profile
+ * email resolves, so a payment is never silently unannounced. Every
+ * recipient is a separate sendRenderedEmail call = its own Email Log
+ * row. Best-effort: never throws into the webhook (the payment is
+ * already recorded; a mail failure must not make Stripe retry it).
+ */
+export async function emailPaymentReceivedAdmin(params: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  svc: any;
+  invoice: InvoiceRow;
+  amountPaidCents: number;
+  method?: string | null;
+}): Promise<{ recipients: string[]; statuses: EmailSendStatus[] }> {
+  const { invoice } = params;
+  try {
+    const [{ data: leaders }, assigned] = await Promise.all([
+      params.svc
+        .from("profiles")
+        .select("id,email")
+        .eq("org_id", invoice.org_id)
+        .in("role", ["owner", "admin"]),
+      invoice.assigned_to
+        ? params.svc
+            .from("profiles")
+            .select("id,email")
+            .eq("id", invoice.assigned_to)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+    const emails = [
+      ...new Set(
+        [...(leaders ?? []), assigned?.data]
+          .map((p: InvoiceRow) => String(p?.email ?? "").trim().toLowerCase())
+          .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+      ),
+    ];
+    if (emails.length === 0) emails.push(ADMIN_EMAIL.toLowerCase());
+
+    const email = paymentReceivedAdminEmail({
+      invoiceNumber: invoice.invoice_number,
+      clientName: invoice.billing_name,
+      clientEmail: invoice.billing_email,
+      amount: dollars(params.amountPaidCents),
+      balanceDue:
+        invoice.balance_due_cents != null
+          ? dollars(Math.max(0, invoice.balance_due_cents))
+          : null,
+      method: params.method ?? "stripe",
+    });
+    const statuses = await Promise.all(
+      emails.map((to) =>
+        sendRenderedEmail({
+          to,
+          email,
+          template: "payment_received_admin",
+          organizationId: invoice.org_id,
+        })
+      )
+    );
+    return { recipients: emails, statuses };
+  } catch (e) {
+    console.error("[invoices] admin payment email:", (e as Error).message);
+    return { recipients: [], statuses: ["failed"] };
+  }
 }

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { Role } from "@/lib/permissions/roles";
 import { jsPDF } from "jspdf";
+import BusinessReports from "./BusinessReports";
 import autoTable from "jspdf-autotable";
 
 import {
@@ -48,6 +49,8 @@ export default function ReportsPage() {
   /* ===================== STATE ===================== */
 
   const [role, setRole] = useState<Role | null>(null);
+  const [userId, setUserId] = useState("");
+  const [tab, setTab] = useState<"business" | "compliance">("business");
 
   const [reports, setReports] = useState<Report[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +96,7 @@ export default function ReportsPage() {
         adminChecks.some((r) => r.data) ? "owner" : profile?.role ?? "client"
       ) as Role;
       setRole(effectiveRole);
+      setUserId(auth.user.id);
 
       // Employees (member) and other non-staff roles: no report access,
       // and no report query is made for them.
@@ -604,7 +608,7 @@ export default function ReportsPage() {
   if (!role || !["owner", "admin", "manager"].includes(role)) {
     return (
       <div className="mx-auto max-w-3xl px-6 py-10">
-        <h1 className="text-lg font-semibold">Compliance Reports</h1>
+        <h1 className="text-lg font-semibold">Reports</h1>
         <div className="mt-4 rounded-xl border bg-white p-5">
           <p className="text-sm text-gray-600">
             Reports are available to owner, admin, and manager accounts only.
@@ -635,16 +639,18 @@ export default function ReportsPage() {
           <div className="flex items-center gap-3">
             <FileText className="h-6 w-6 text-blue-600" />
             <div>
-              <h1 className="text-lg font-semibold">Compliance Reports</h1>
+              <h1 className="text-lg font-semibold">Reports</h1>
               <p className="text-xs text-gray-500">
-                {role === "manager"
-                  ? "Showing reports you generated. Create and approve compliance snapshots."
-                  : "Create and approve compliance snapshots"}
+                {tab === "business"
+                  ? "Labor, revenue, cost, profit, pipeline and exports"
+                  : role === "manager"
+                    ? "Showing reports you generated. Create and approve compliance snapshots."
+                    : "Create and approve compliance snapshots"}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          {tab === "compliance" && (<div className="flex items-center gap-2">
 
           {/* Create Report */}
 
@@ -705,13 +711,28 @@ export default function ReportsPage() {
             PDF
           </button>
 
-        </div>
+        </div>)}
 
         </div>
       </header>
 
+      <div className="mx-auto max-w-7xl px-6 pt-6">
+        <div role="tablist" aria-label="Report type" className="flex flex-wrap gap-2">
+          {([["business", "Business Reports"], ["compliance", "Compliance"]] as const).map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold ${tab === k ? "bg-blue-700 text-white" : "border border-gray-400"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === "business" && role && (
+          <div className="py-6"><BusinessReports role={role} userId={userId} /></div>
+        )}
+      </div>
+
       {/* REPORT LIST */}
 
+      {tab === "compliance" && (
       <div className="mx-auto max-w-7xl space-y-6 px-6 py-8">
       
       <div className="grid grid-cols-4 gap-4">
@@ -835,6 +856,7 @@ export default function ReportsPage() {
         )}
 
       </div>
+      )}
     </div>
   );
 }

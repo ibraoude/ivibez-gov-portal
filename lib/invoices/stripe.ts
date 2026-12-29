@@ -13,6 +13,31 @@ export function isStripeWebhookConfigured(): boolean {
   return Boolean(process.env.STRIPE_WEBHOOK_SECRET);
 }
 
+/**
+ * Which Stripe mode the configured secret key belongs to, from its
+ * PREFIX ONLY (sk_test_/rk_test_ vs sk_live_/rk_live_). The key itself
+ * is never returned, logged, or sent to the browser — the admin status
+ * panel shows "Test mode" / "Live mode" and nothing more.
+ */
+export function stripeKeyMode(): "test" | "live" | "unknown" | null {
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!key) return null;
+  if (/^(sk|rk)_test_/.test(key)) return "test";
+  if (/^(sk|rk)_live_/.test(key)) return "live";
+  return "unknown";
+}
+
+/** Public URL Stripe should POST webhooks to (paste into Stripe). */
+export function stripeWebhookUrl(requestOrigin?: string | null): string {
+  const base = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    requestOrigin ||
+    "https://www.ivibezsolutions.com"
+  ).replace(/\/+$/, "");
+  return `${base}/api/stripe/webhook`;
+}
+
 export interface CheckoutLineItem {
   name: string;
   quantity: number;

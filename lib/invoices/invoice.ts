@@ -27,6 +27,7 @@ export type Invoice = {
   client_id: string | null;
   client_name: string | null;
   client_email: string | null;
+  billing_address: string | null;
   contract_id: string | null;
   service_request_id: string | null;
   assigned_to: string | null;
@@ -128,6 +129,7 @@ export function normalizeInvoice(row: Record<string, unknown>): Invoice {
     client_id: str(row.client_id ?? row.client_profile_id),
     client_name: str(row.client_name ?? row.billing_name ?? row.bill_to_name ?? row.customer_name),
     client_email: str(row.client_email ?? row.billing_email ?? row.bill_to_email ?? row.customer_email),
+    billing_address: str(row.billing_address ?? row.client_address),
     contract_id: str(row.contract_id),
     service_request_id: str(row.service_request_id ?? row.request_id),
     assigned_to: str(row.assigned_to),
@@ -275,6 +277,11 @@ export async function createInvoicePdfBlob(inv: Invoice): Promise<Blob> {
   doc.setFont("helvetica", "normal");
   if (inv.client_name) doc.text(inv.client_name, 14, (y += 6));
   if (inv.client_email) doc.text(inv.client_email, 14, (y += 6));
+  if (inv.billing_address) {
+    for (const line of doc.splitTextToSize(inv.billing_address, 110)) {
+      doc.text(line, 14, (y += 6));
+    }
+  }
   const meta: [string, string][] = [
     ["Status", displayStatus(inv).replaceAll("_", " ")],
     ["Issue date", fmtD(inv.issue_date)],

@@ -10,13 +10,22 @@
 // event id, unique stripe_event_id on invoice_payments, unique
 // succeeded stripe_checkout_session_id. The DB trigger then updates
 // amount_paid_cents / status (paid / partially_paid). On a recorded
-// payment, paymentReceivedEmail goes to the billing email (Email Log).
-// Always 200 once the signature is valid and the event is claimed, so
-// Stripe does not retry events we have deliberately handled/skipped.
+// payment the client gets a receipt (payment_received) and org
+// owner/admins + the assigned manager get payment_received_admin,
+// both tracked in the Email Log. Every signature-valid event is
+// recorded in stripe_webhook_events with livemode/status/error
+// (migration 0019; pre-0019 the 0017 columns are used and status
+// tracking is skipped). A failed event stays recorded as 'failed'
+// and Stripe's retry re-claims it; processed/skipped duplicates ack
+// 200 without re-processing. Events whose signature does not verify
+// are never recorded (their ids are untrusted).
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { loadInvoice, UUID_RE } from "@/lib/invoices/access";
-import { emailPaymentReceived } from "@/lib/invoices/email";
+import {
+  emailPaymentReceived,
+  emailPaymentReceivedAdmin,
+} from "@/lib/invoices/email";
 import { verifyStripeWebhookSignature } from "@/lib/invoices/stripe";
 
 export const runtime = "nodejs";
@@ -56,20 +65,33 @@ export async function POST(req: NextRequest) {
   const invoiceId =
     typeof invoiceIdRaw === "string" && UUID_RE.test(invoiceIdRaw) ? invoiceIdRaw : null;
 
-  // Claim the event first; a duplicate delivery conflicts and stops here.
-  const { error: claimErr } = await svc.from("stripe_webhook_events").insert({
-    id: eventId, type, invoice_id: invoiceId,
-  });
-  if (claimErr) {
-    if (claimErr.code === "23505") return NextResponse.json({ received: true, duplicate: true });
-    console.error("[stripe-webhook] claim:", claimErr.message);
+  const livemode = typeof event?.livemode === "boolean" ? event.livemode : null;
+
+  // Claim the event first; a duplicate delivery conflicts and stops
+  // here — unless the earlier attempt FAILED, in which case Stripe's
+  // retry re-claims the row (conditional update, so two concurrent
+  // retries cannot both win) and processing runs again. The unique
+  // indexes on invoice_payments keep the money idempotent either way.
+  const claim = await claimEvent(svc, { eventId, type, invoiceId, livemode });
+  if (claim === "duplicate") {
+    return NextResponse.json({ received: true, duplicate: true });
+  }
+  if (claim === "error") {
     return NextResponse.json({ error: "Failed to record event" }, { status: 500 });
   }
 
+  const finish = async (
+    status: "processed" | "skipped",
+    body: Record<string, unknown>
+  ) => {
+    await setEventStatus(svc, eventId, status);
+    return NextResponse.json(body);
+  };
+
   try {
-    if (!invoiceId) return NextResponse.json({ received: true, skipped: "no invoice metadata" });
+    if (!invoiceId) return finish("skipped", { received: true, skipped: "no invoice metadata" });
     const { invoice, error } = await loadInvoice(svc, invoiceId);
-    if (error || !invoice) return NextResponse.json({ received: true, skipped: "invoice not found" });
+    if (error || !invoice) return finish("skipped", { received: true, skipped: "invoice not found" });
 
     if (
       type === "checkout.session.completed" ||
@@ -78,7 +100,7 @@ export async function POST(req: NextRequest) {
       // completed can still be unpaid for async methods; only record
       // when Stripe says the money is in.
       if (obj.payment_status !== "paid") {
-        return NextResponse.json({ received: true, skipped: `payment_status=${obj.payment_status}` });
+        return finish("skipped", { received: true, skipped: `payment_status=${obj.payment_status}` });
       }
       await recordPayment(svc, invoice, {
         amountCents: Number(obj.amount_total),
@@ -123,16 +145,24 @@ export async function POST(req: NextRequest) {
           chargeId: obj.id ?? null,
           eventId,
           status: "refunded",
+          receiptUrl: typeof obj.receipt_url === "string" ? obj.receipt_url : null,
           skipReceiptEmail: true,
         });
       }
     }
-    // Other types (expired/failed/etc.): claimed above, nothing to do.
-    return NextResponse.json({ received: true });
+    else {
+      // Other types (expired/failed/etc.): recorded above, nothing to do.
+      return finish("skipped", { received: true, skipped: `unhandled type ${type}` });
+    }
+    return finish("processed", { received: true });
   } catch (e) {
-    console.error("[stripe-webhook] handle:", (e as Error).message);
-    // Release the claim so Stripe's retry can reprocess.
-    await svc.from("stripe_webhook_events").delete().eq("id", eventId);
+    const message = (e as Error).message;
+    console.error("[stripe-webhook] handle:", message);
+    // Keep the row as 'failed' (visible in the Stripe status panel);
+    // Stripe's retry re-claims it. Pre-0019 there is no status column,
+    // so fall back to the old behaviour: delete the claim to retry.
+    const marked = await setEventStatus(svc, eventId, "failed", message);
+    if (!marked) await svc.from("stripe_webhook_events").delete().eq("id", eventId);
     return NextResponse.json({ error: "Failed to process event" }, { status: 500 });
   }
 }
@@ -150,6 +180,7 @@ async function recordPayment(
     chargeId: string | null;
     eventId: string;
     status: "succeeded" | "refunded";
+    receiptUrl?: string | null;
     skipReceiptEmail?: boolean;
   }
 ): Promise<void> {
@@ -171,6 +202,7 @@ async function recordPayment(
     stripe_payment_intent_id: p.paymentIntentId,
     stripe_charge_id: p.chargeId,
     stripe_event_id: p.eventId,
+    receipt_url: p.receiptUrl ?? null,
     paid_at: new Date().toISOString(),
     recorded_by: null,
   });
@@ -195,5 +227,106 @@ async function recordPayment(
     if (emailStatus !== "sent") {
       console.error("[stripe-webhook] receipt email:", emailStatus);
     }
+    // Internal copy: org owner/admins + assigned manager (fallback
+    // CONTACT_NOTIFY_EMAIL). Best-effort — never fails the webhook.
+    const admin = await emailPaymentReceivedAdmin({
+      svc,
+      invoice: fresh ?? invoice,
+      amountPaidCents: p.amountCents,
+      method: "stripe",
+    });
+    if (admin.statuses.some((st) => st !== "sent")) {
+      console.error(
+        "[stripe-webhook] admin payment email:",
+        admin.recipients.join(",") || "(none)",
+        admin.statuses.join(",")
+      );
+    }
   }
+}
+
+/**
+ * Insert-first claim on the event id. Returns "claimed" for a fresh
+ * event or a re-claimed previously-failed one, "duplicate" for an
+ * already handled delivery, "error" when the row could not be written
+ * (caller 500s so Stripe retries). Tolerates migration 0019 not
+ * having run: if the livemode/status/received_at columns are missing
+ * it retries with the 0017 shape.
+ */
+async function claimEvent(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  svc: any,
+  e: { eventId: string; type: string; invoiceId: string | null; livemode: boolean | null }
+): Promise<"claimed" | "duplicate" | "error"> {
+  const full = {
+    id: e.eventId,
+    type: e.type,
+    invoice_id: e.invoiceId,
+    livemode: e.livemode,
+    status: "received",
+    received_at: new Date().toISOString(),
+    error: null,
+  };
+  let { error } = await svc.from("stripe_webhook_events").insert(full);
+  if (error && isMissingColumn(error.message)) {
+    ({ error } = await svc.from("stripe_webhook_events").insert({
+      id: e.eventId, type: e.type, invoice_id: e.invoiceId,
+    }));
+  }
+  if (!error) return "claimed";
+  if (error.code !== "23505") {
+    console.error("[stripe-webhook] claim:", error.message);
+    return "error";
+  }
+  // Duplicate delivery. Re-claim only a failed attempt, atomically:
+  // the status='failed' filter means exactly one retry wins.
+  const { data: reclaimed, error: reclaimErr } = await svc
+    .from("stripe_webhook_events")
+    .update({
+      status: "received",
+      received_at: new Date().toISOString(),
+      error: null,
+      livemode: e.livemode,
+      invoice_id: e.invoiceId,
+    })
+    .eq("id", e.eventId)
+    .eq("status", "failed")
+    .select("id");
+  if (reclaimErr) {
+    // Pre-0019 (no status column): the old code deleted failed claims,
+    // so an existing row means handled. Ack as duplicate.
+    if (isMissingColumn(reclaimErr.message)) return "duplicate";
+    console.error("[stripe-webhook] reclaim:", reclaimErr.message);
+    return "error";
+  }
+  return reclaimed && reclaimed.length > 0 ? "claimed" : "duplicate";
+}
+
+/** Best-effort status stamp; false when 0019 has not run yet. */
+async function setEventStatus(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  svc: any,
+  eventId: string,
+  status: "processed" | "skipped" | "failed",
+  errorMessage?: string
+): Promise<boolean> {
+  const { error } = await svc
+    .from("stripe_webhook_events")
+    .update({
+      status,
+      processed_at: new Date().toISOString(),
+      error: errorMessage ? errorMessage.slice(0, 1000) : null,
+    })
+    .eq("id", eventId);
+  if (error) {
+    if (!isMissingColumn(error.message)) {
+      console.error("[stripe-webhook] status update:", error.message);
+    }
+    return false;
+  }
+  return true;
+}
+
+function isMissingColumn(message: string): boolean {
+  return /column|schema cache|could not find/i.test(message);
 }

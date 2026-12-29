@@ -26,6 +26,7 @@ import { createClient } from "@/lib/supabase/client";
 import OrganizationOnboarding from "@/app/components/OrganizationOnboarding";
 import { greetingFirstName, type NameLike } from "@/lib/display-name";
 import { useProfile } from "@/app/components/backoffice/shared";
+import { DashboardInvoicePayments } from "@/app/components/invoices/PaymentPanels";
 
 const supabase = createClient();
 
@@ -454,6 +455,10 @@ export default function DashboardClient({
             </motion.div>
           </motion.div>
         )}
+
+        {/* Invoice payments KPI — admin all / manager assigned /
+            employee none (canSeeValues gate + API scope). */}
+        {canSeeValues && <DashboardInvoicePayments managerOnly={managerMode} />}
 
         {/* ATTENTION PANEL */}
         <section className="bg-white dark:bg-white/5 rounded-xl shadow-lg border border-gray-100 dark:border-white/10 p-6">

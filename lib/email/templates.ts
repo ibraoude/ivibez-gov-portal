@@ -433,6 +433,49 @@ export function paymentReceivedEmail(p: {
   return { subject: `Payment received${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""} — ${EMAIL_BRAND.name}`, html, text };
 }
 
+/**
+ * Internal alert: an invoice payment landed. Goes to org owner/admins +
+ * the assigned manager (lib/invoices/email.ts resolves recipients);
+ * never to the client — the client gets paymentReceivedEmail instead.
+ */
+export function paymentReceivedAdminEmail(p: {
+  invoiceNumber?: string | null;
+  clientName?: string | null;
+  clientEmail?: string | null;
+  amount?: number | null;
+  /** Remaining balance after this payment (0 = paid in full). */
+  balanceDue?: number | null;
+  method?: string | null;
+}): RenderedEmail {
+  const paidInFull = p.balanceDue != null && p.balanceDue <= 0;
+  const { html, text } = renderEmailLayout({
+    heading: `Payment received${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""}`,
+    paragraphs: [
+      `A payment of ${money(p.amount) ?? "an amount"} was received${p.invoiceNumber ? ` for invoice ${p.invoiceNumber}` : ""}${p.clientName ? ` from ${p.clientName}` : ""}.`,
+      paidInFull
+        ? "The invoice is now paid in full."
+        : p.balanceDue != null
+          ? `A balance of ${money(p.balanceDue)} remains on this invoice.`
+          : "Open Invoices in the portal to see the updated balance.",
+      "The client has been emailed a receipt. This is the internal copy.",
+    ],
+    details: detailRows([
+      ["Invoice", p.invoiceNumber],
+      ["Client", p.clientName],
+      ["Client email", p.clientEmail],
+      ["Amount paid", money(p.amount)],
+      ["Balance remaining", p.balanceDue != null ? money(p.balanceDue) : null],
+      ["Method", p.method],
+    ]),
+    cta: { label: "Open invoices", path: "/login?returnTo=/invoices" },
+  });
+  return {
+    subject: `Payment received: ${money(p.amount) ?? ""}${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""}`.trim(),
+    html,
+    text,
+  };
+}
+
 /* ---------------- Timesheet / expenses ---------------- */
 
 export function timesheetDecisionEmail(p: {

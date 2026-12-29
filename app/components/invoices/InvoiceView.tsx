@@ -67,6 +67,11 @@ export function InvoiceView({
               Billed to {[invoice.client_name, invoice.client_email].filter(Boolean).join(" · ")}
             </p>
           )}
+          {invoice.billing_address && (
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-600">
+              {invoice.billing_address}
+            </p>
+          )}
         </div>
         <div className="ml-auto text-right">
           <Badge text={status} />
