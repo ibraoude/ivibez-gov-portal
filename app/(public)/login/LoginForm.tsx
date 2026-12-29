@@ -1,7 +1,7 @@
 // app/(public)/login/LoginForm.tsx
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
@@ -32,6 +32,38 @@ export default function LoginForm({
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [resending, setResending] = useState(false);
 
+  // Invitation token: from the URL prop, or recovered from the backup
+  // copy SignupClient / AcceptInviteClient stashed in localStorage when
+  // the verification round-trip dropped the query string.
+  const storedInviteToken = useSyncExternalStore(
+    () => () => {},
+    () => {
+      try {
+        return window.localStorage.getItem("ivibez_invite_token")?.trim() || undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    () => undefined
+  );
+  useEffect(() => {
+    if (!inviteToken) return;
+    try {
+      window.localStorage.setItem("ivibez_invite_token", inviteToken);
+    } catch { /* storage unavailable — prop token still works */ }
+  }, [inviteToken]);
+
+  // A returnTo that is itself the accept page also carries the token.
+  const returnToInviteToken = (() => {
+    if (!defaultReturnTo?.startsWith("/invite/accept")) return undefined;
+    const q = defaultReturnTo.split("?")[1];
+    return q ? new URLSearchParams(q).get("token")?.trim() || undefined : undefined;
+  })();
+  const effectiveInviteToken = inviteToken || storedInviteToken || returnToInviteToken;
+  const signupHref = effectiveInviteToken
+    ? `/signup?inviteToken=${encodeURIComponent(effectiveInviteToken)}`
+    : "/signup";
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
@@ -41,7 +73,7 @@ export default function LoginForm({
 
     const normalized = email.trim().toLowerCase();
 
-    const { error } = await supabase.auth.signInWithPassword({
+    const { data: signInData, error } = await supabase.auth.signInWithPassword({
       email: normalized,
       password,
     });
@@ -59,8 +91,62 @@ export default function LoginForm({
       return;
     }
 
+    // 1) A known invitation token wins: finish accepting it before
+    //    landing anywhere, or the profile never gets its org/role.
+    //    Re-read localStorage here too, in case state has not caught up.
+    let tokenNow = effectiveInviteToken;
+    if (!tokenNow) {
+      try { tokenNow = window.localStorage.getItem("ivibez_invite_token")?.trim() || undefined; }
+      catch { /* ignore */ }
+    }
+    if (tokenNow) {
+      router.replace(`/invite/accept?token=${encodeURIComponent(tokenNow)}`);
+      return;
+    }
+    if (defaultReturnTo?.startsWith("/invite/accept")) {
+      router.replace(defaultReturnTo);
+      return;
+    }
+
+    const safeLanding = (value: unknown): string | null =>
+      typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
+        ? value
+        : null;
+    const landingForRole = (role: unknown): string =>
+      role === "client" ? "/client"
+      : role === "vendor" || role === "contractor" ? "/contractor"
+      : "/dashboard";
+
+    // 2) No token in hand: the user may still have a pending invitation
+    //    for this email (e.g. token lost during signup/verification).
+    //    Ask the server to repair it; any failure falls through silently
+    //    to the normal role landing below.
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = session?.access_token ?? signInData?.session?.access_token;
+      if (accessToken) {
+        const res = await fetch("/api/invitations/repair-pending", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          const result = await res.json().catch(() => null);
+          if (result?.repaired) {
+            try { window.localStorage.removeItem("ivibez_invite_token"); } catch { /* ignore */ }
+            router.replace(safeLanding(result.landing) ?? landingForRole(result.role));
+            return;
+          }
+        }
+      }
+    } catch { /* repair is best-effort — never block login */ }
+
+    // 3) Existing behaviour: client/vendor portal, else returnTo/dashboard.
     let landing = defaultReturnTo;
-    if (!inviteToken && (defaultReturnTo === "/dashboard" || !defaultReturnTo)) {
+    if (defaultReturnTo === "/dashboard" || !defaultReturnTo) {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
@@ -68,11 +154,8 @@ export default function LoginForm({
         else if (profile?.role === "vendor") landing = "/contractor";
       }
     }
-    const nextUrl = inviteToken
-      ? `/invite/accept?token=${encodeURIComponent(inviteToken)}`
-      : landing;
 
-    router.replace(nextUrl);
+    router.replace(landing || "/dashboard");
   }
 
   async function handleResendVerification() {
@@ -87,7 +170,13 @@ export default function LoginForm({
     const { error } = await supabase.auth.resend({
       type: "signup",
       email: normalized,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+      options: {
+        emailRedirectTo:
+          `${window.location.origin}/auth/verified` +
+          (effectiveInviteToken
+            ? `?returnTo=${encodeURIComponent(`/invite/accept?token=${encodeURIComponent(effectiveInviteToken)}`)}`
+            : ""),
+      },
     });
     setResending(false);
     if (error) setError(error.message);
@@ -207,7 +296,7 @@ export default function LoginForm({
         <p className="text-center text-sm text-gray-600 mt-6">
           Don't have an account?{" "}
           <Link
-            href="/signup"
+            href={signupHref}
             className="text-blue-600 font-semibold hover:underline"
           >
             Sign up

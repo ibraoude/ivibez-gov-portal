@@ -11,9 +11,23 @@ export const metadata: Metadata = { title: "Portal Login" };
 
 type LoginSearchParams = {
   inviteToken?: string;
+  token?: string;
   returnTo?: string;
   verified?: string;
 };
+
+function safeReturnTo(value?: string): string | null {
+  if (!value) return null;
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
+  if (value === "/login" || value.startsWith("/login?") || value.startsWith("/login/")) return null;
+  return value;
+}
+
+function inviteTokenFromReturnTo(returnTo: string | null): string | undefined {
+  if (!returnTo?.startsWith("/invite/accept")) return undefined;
+  const q = returnTo.split("?")[1];
+  return q ? new URLSearchParams(q).get("token")?.trim() || undefined : undefined;
+}
 
 export default async function Page({
   searchParams,
@@ -40,7 +54,24 @@ export default async function Page({
     data: { user },
   } = await supabase.auth.getUser();
 
+  const returnTo = safeReturnTo(params.returnTo);
+  const inviteToken =
+    params.inviteToken?.trim() ||
+    params.token?.trim() ||
+    inviteTokenFromReturnTo(returnTo) ||
+    undefined;
+
   if (user) {
+    // Invitation first: an invited user who just verified/logged in has
+    // no org yet *because* the invitation has not been accepted. Sending
+    // them to org creation first (the old order) stranded the pending
+    // invitation and left them in a portal with no record.
+    if (inviteToken) {
+      redirect(`/invite/accept?token=${encodeURIComponent(inviteToken)}`);
+    }
+    if (returnTo?.startsWith("/invite/accept")) {
+      redirect(returnTo);
+    }
 
     const { data: profile } = await supabase
       .from("profiles")
@@ -53,16 +84,8 @@ export default async function Page({
       redirect("/settings/organizations/new");
     }
 
-    if (params.inviteToken) {
-      redirect(`/accept?token=${encodeURIComponent(params.inviteToken)}`);
-    }
-
-    if (
-      params.returnTo &&
-      params.returnTo.startsWith("/") &&
-      params.returnTo !== "/login"
-    ) {
-      redirect(params.returnTo);
+    if (returnTo) {
+      redirect(returnTo);
     }
 
     redirect("/dashboard");
@@ -70,8 +93,8 @@ export default async function Page({
 
   return (
     <LoginForm
-      inviteToken={params.inviteToken}
-      defaultReturnTo={params.returnTo ?? "/dashboard"}
+      inviteToken={inviteToken}
+      defaultReturnTo={returnTo ?? "/dashboard"}
       verified={params.verified === "1"}
     />
   );
