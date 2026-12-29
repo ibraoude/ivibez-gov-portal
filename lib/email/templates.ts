@@ -735,3 +735,215 @@ export function contractorAgreementDeclinedAdminEmail(p: {
   });
   return { subject: `Agreement declined: ${p.contractorName}`, html, text };
 }
+
+/* ---------------- Contract progress + scope changes (0025) ----------------
+   Progress mail never carries the contract amount: an update carries
+   its summary / percent complete, and a scope change carries only its
+   own price/time impact (the change being decided, not the contract
+   total). Internal labor detail (hours, crew count) stays out of the
+   client copy. */
+
+function signedMoney(value: number | null | undefined): string | null {
+  const formatted = money(value);
+  if (!formatted) return null;
+  return value != null && value > 0 ? `+${formatted}` : formatted;
+}
+
+function signedDays(value: number | null | undefined): string | null {
+  if (value == null || Number.isNaN(value)) return null;
+  if (value === 0) return "No schedule change";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value} day${Math.abs(value) === 1 ? "" : "s"}`;
+}
+
+function percentLabel(value: number | null | undefined): string | null {
+  if (value == null || Number.isNaN(value)) return null;
+  return `${Math.min(100, Math.max(0, Math.round(value)))}% complete`;
+}
+
+/** Internal alert: a progress update was posted on a contract. */
+export function contractProgressAdminEmail(p: {
+  name?: string | null;
+  contractTitle: string;
+  contractId?: string | null;
+  reference?: string | null;
+  summary?: string | null;
+  percentComplete?: number | null;
+  authorName?: string | null;
+  updateDate?: string | null;
+  issues?: string | null;
+  nextSteps?: string | null;
+  clientVisible?: boolean | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Contract progress update",
+    paragraphs: [
+      greeting(p.name),
+      `${p.authorName ? `${p.authorName} posted` : "A new"} progress update on contract "${p.contractTitle}".`,
+      ...(p.summary ? [p.summary] : []),
+      p.clientVisible
+        ? "This update is marked client-visible, so the client copy has been sent with a secure link to view it."
+        : "This update is internal only and was not sent to the client.",
+    ],
+    details: detailRows([
+      ["Contract", p.contractTitle],
+      ["Reference", p.reference],
+      ["Progress", percentLabel(p.percentComplete)],
+      ["Update date", p.updateDate],
+      ["Posted by", p.authorName],
+      ["Issues", p.issues],
+      ["Next steps", p.nextSteps],
+      ["Client-visible", p.clientVisible ? "Yes" : "No"],
+    ]),
+    cta: {
+      label: "Open contract",
+      path: p.contractId
+        ? `/login?returnTo=/contracts/${p.contractId}`
+        : "/login?returnTo=/contracts",
+    },
+  });
+  return { subject: `Progress update: ${p.contractTitle}`, html, text };
+}
+
+/**
+ * Client copy of a client-visible progress update, or of an approved
+ * scope change (kind: "scope_approved"). accessUrl is the signed
+ * /access/<token> link — a bearer secret, so callers must pass the raw
+ * token in redactValues. Without it the CTA falls back to portal login.
+ */
+export function contractProgressClientEmail(p: {
+  name?: string | null;
+  contractTitle: string;
+  reference?: string | null;
+  summary?: string | null;
+  percentComplete?: number | null;
+  updateDate?: string | null;
+  nextSteps?: string | null;
+  accessUrl?: string | null;
+  kind?: "update" | "scope_approved";
+  scopeChangeTitle?: string | null;
+  priceImpact?: number | null;
+  timeImpactDays?: number | null;
+}): RenderedEmail {
+  const scopeApproved = p.kind === "scope_approved";
+  const { html, text } = renderEmailLayout({
+    heading: scopeApproved
+      ? "Approved change to your contract"
+      : "Progress update on your contract",
+    paragraphs: [
+      greeting(p.name),
+      scopeApproved
+        ? `A change to contract "${p.contractTitle}" has been approved${p.scopeChangeTitle ? `: ${p.scopeChangeTitle}` : ""}. The price and schedule impact of this change is below.`
+        : `Here is the latest progress update on contract "${p.contractTitle}".`,
+      ...(!scopeApproved && p.summary ? [p.summary] : []),
+      p.accessUrl
+        ? "Use the secure link below to see the full progress, photos, and milestones — no account needed. The link expires, so please use the most recent email from us."
+        : "Sign in to your client portal to see the full progress, photos, and milestones.",
+      `Questions? Contact ${EMAIL_BRAND.email} or ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([
+      ["Contract", p.contractTitle],
+      ["Reference", p.reference],
+      ...(scopeApproved
+        ? ([
+            ["Approved change", p.scopeChangeTitle],
+            ["Price impact of this change", signedMoney(p.priceImpact)],
+            ["Schedule impact", signedDays(p.timeImpactDays)],
+          ] as [string, string | null][])
+        : ([
+            ["Progress", percentLabel(p.percentComplete)],
+            ["Update date", p.updateDate],
+            ["Next steps", p.nextSteps],
+          ] as [string, string | null][])),
+    ]),
+    cta: { label: "View contract progress", path: p.accessUrl ?? "/login?returnTo=/client" },
+    ...(p.accessUrl
+      ? { secondaryCta: { label: "Create an account", path: "/signup" } }
+      : {}),
+  });
+  return {
+    subject: scopeApproved
+      ? `Approved contract change: ${p.contractTitle}`
+      : `Progress update: ${p.contractTitle}`,
+    html,
+    text,
+  };
+}
+
+/** Internal alert: a scope change was requested and needs a decision. */
+export function scopeChangeAdminEmail(p: {
+  name?: string | null;
+  contractTitle: string;
+  contractId?: string | null;
+  reference?: string | null;
+  title: string;
+  description?: string | null;
+  reason?: string | null;
+  priceImpact?: number | null;
+  timeImpactDays?: number | null;
+  requestedByName?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Scope change requested",
+    paragraphs: [
+      greeting(p.name),
+      `${p.requestedByName ? `${p.requestedByName} requested` : "A scope change was requested for"} contract "${p.contractTitle}": ${p.title}. It needs an approve / reject decision in the portal.`,
+      ...(p.description ? [p.description] : []),
+    ],
+    details: detailRows([
+      ["Contract", p.contractTitle],
+      ["Reference", p.reference],
+      ["Requested change", p.title],
+      ["Reason", p.reason],
+      ["Price impact", signedMoney(p.priceImpact)],
+      ["Schedule impact", signedDays(p.timeImpactDays)],
+      ["Requested by", p.requestedByName],
+    ]),
+    cta: {
+      label: "Review scope change",
+      path: p.contractId
+        ? `/login?returnTo=/contracts/${p.contractId}`
+        : "/login?returnTo=/contracts",
+    },
+  });
+  return { subject: `Scope change requested: ${p.title} — ${p.contractTitle}`, html, text };
+}
+
+/** Contractor copy: their scope-change request was decided. */
+export function scopeChangeDecisionEmail(p: {
+  name?: string | null;
+  contractTitle: string;
+  reference?: string | null;
+  title: string;
+  decision: "approved" | "rejected";
+  description?: string | null;
+  priceImpact?: number | null;
+  timeImpactDays?: number | null;
+  decisionNote?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Scope change ${p.decision}`,
+    paragraphs: [
+      greeting(p.name),
+      `Your scope-change request "${p.title}" on contract "${p.contractTitle}" was ${p.decision}.${p.decisionNote ? ` Note: ${p.decisionNote}` : ""}`,
+      p.decision === "approved"
+        ? "Please proceed on the approved basis and keep posting progress updates in your contractor portal."
+        : "Please continue on the current contract scope. Contact us if you need to discuss a revised request.",
+    ],
+    details: detailRows([
+      ["Contract", p.contractTitle],
+      ["Reference", p.reference],
+      ["Requested change", p.title],
+      ["Decision", p.decision],
+      ["Price impact", signedMoney(p.priceImpact)],
+      ["Schedule impact", signedDays(p.timeImpactDays)],
+      ["Decision note", p.decisionNote],
+    ]),
+    cta: { label: "Open contractor portal", path: "/login?returnTo=/contractor" },
+  });
+  return {
+    subject: `Scope change ${p.decision}: ${p.title} — ${p.contractTitle}`,
+    html,
+    text,
+  };
+}

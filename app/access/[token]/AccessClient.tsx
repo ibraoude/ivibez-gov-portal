@@ -7,6 +7,9 @@
 // Data:  GET  /api/access/<token>
 //        -> { resourceType, recipientEmail, expiresAt, resource,
 //             documents: [...], invoices: [...] }
+//             Contract links also carry progress: { updates (client-
+//             visible, with signed photo URLs), milestones, approved
+//             scopeChanges } — rendered as the Progress section.
 // Actions: POST /api/access/<token> { action, message?, note? }
 //        -> request_update | request_cancel | contract_approve |
 //           contract_decline | proposal_approve | proposal_decline
@@ -42,6 +45,48 @@ type AccessInvoice = {
   due_date?: string | null;
 };
 
+type ProgressPhoto = {
+  id?: string;
+  url?: string | null;
+  caption?: string | null;
+  created_at?: string | null;
+};
+
+type ProgressUpdate = {
+  id?: string;
+  summary?: string | null;
+  percent_complete?: number | null;
+  issues?: string | null;
+  next_steps?: string | null;
+  update_date?: string | null;
+  created_at?: string | null;
+  photos?: ProgressPhoto[];
+};
+
+type ProgressMilestone = {
+  id?: string;
+  title?: string | null;
+  description?: string | null;
+  due_date?: string | null;
+  status?: string | null;
+  sort_order?: number | null;
+  completed_at?: string | null;
+};
+
+type ProgressScopeChange = {
+  id?: string;
+  title?: string | null;
+  price_impact?: number | null;
+  time_impact_days?: number | null;
+  decided_at?: string | null;
+};
+
+type ContractProgress = {
+  updates?: ProgressUpdate[];
+  milestones?: ProgressMilestone[];
+  scopeChanges?: ProgressScopeChange[];
+};
+
 type AccessPayload = {
   resourceType: ResourceType;
   recipientEmail?: string | null;
@@ -49,6 +94,7 @@ type AccessPayload = {
   resource: Record<string, unknown>;
   documents?: AccessDocument[];
   invoices?: AccessInvoice[];
+  progress?: ContractProgress;
 };
 
 type Action =
@@ -294,6 +340,10 @@ export function AccessClient({ token }: { token: string }) {
           resource: data.resource,
           documents: Array.isArray(data.documents) ? data.documents : [],
           invoices: Array.isArray(data.invoices) ? data.invoices : [],
+          progress:
+            data.progress && typeof data.progress === "object"
+              ? data.progress
+              : undefined,
         });
         setLoadState("ready");
         return true;
@@ -500,6 +550,265 @@ export function AccessClient({ token }: { token: string }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Contract progress (signed link, migration 0025)                     */
+/* ------------------------------------------------------------------ */
+
+function formatSignedMoney(dollars: number): string {
+  const formatted = formatMoney(Math.round(Math.abs(dollars) * 100));
+  return dollars > 0 ? `+${formatted}` : dollars < 0 ? `-${formatted}` : formatted;
+}
+
+function formatSignedDays(days: number): string {
+  if (days === 0) return "No schedule change";
+  const sign = days > 0 ? "+" : "";
+  return `${sign}${days} day${Math.abs(days) === 1 ? "" : "s"}`;
+}
+
+function ProgressSection({
+  progress,
+  progressPercentage,
+}: {
+  progress: ContractProgress;
+  progressPercentage: number | null;
+}) {
+  const updates = Array.isArray(progress.updates) ? progress.updates : [];
+  const milestones = Array.isArray(progress.milestones)
+    ? progress.milestones
+    : [];
+  const scopeChanges = Array.isArray(progress.scopeChanges)
+    ? progress.scopeChanges
+    : [];
+  const pct =
+    progressPercentage === null
+      ? null
+      : Math.min(100, Math.max(0, Math.round(progressPercentage)));
+
+  return (
+    <section
+      className={`${cardClass} mt-4`}
+      aria-labelledby="progress-title"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id="progress-title" className="text-xl font-bold text-[#0a1f44]">
+          Progress
+        </h2>
+        {pct !== null && (
+          <span className="text-base font-semibold text-green-700">
+            {pct}% complete
+          </span>
+        )}
+      </div>
+
+      {pct !== null && (
+        <div
+          className="mt-3 h-3 overflow-hidden rounded-full bg-slate-100"
+          role="progressbar"
+          aria-label="Contract progress"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className="h-full rounded-full bg-[#15803d]"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      )}
+
+      {updates.length === 0 &&
+        milestones.length === 0 &&
+        scopeChanges.length === 0 && (
+          <p className="mt-3 text-base text-slate-600">
+            No progress updates have been shared yet. Check back soon — new
+            updates will appear here.
+          </p>
+        )}
+
+      {updates.length > 0 && (
+        <>
+          <h3 className="mt-6 text-base font-bold text-[#0a1f44]">
+            Updates
+          </h3>
+          <ul className="mt-2 divide-y divide-slate-200">
+            {updates.map((update, index) => {
+              const date = formatDate(update.update_date ?? update.created_at);
+              const updatePct = num(update.percent_complete);
+              const photos = (Array.isArray(update.photos)
+                ? update.photos
+                : []
+              ).filter((photo) => str(photo.url));
+              return (
+                <li key={update.id ?? `update-${index}`} className="py-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {date && (
+                      <p className="text-base font-semibold text-slate-800">
+                        {date}
+                      </p>
+                    )}
+                    {updatePct !== null && (
+                      <span className="inline-flex items-center rounded-full border border-green-200 bg-green-100 px-3 py-1 text-sm font-semibold text-green-800">
+                        {Math.min(100, Math.max(0, Math.round(updatePct)))}%
+                        complete
+                      </span>
+                    )}
+                  </div>
+                  {str(update.summary) && (
+                    <p className="mt-2 whitespace-pre-wrap text-base text-slate-700">
+                      {update.summary}
+                    </p>
+                  )}
+                  {str(update.issues) && (
+                    <p className="mt-2 text-base text-slate-600">
+                      <strong className="text-slate-800">Issues: </strong>
+                      {update.issues}
+                    </p>
+                  )}
+                  {str(update.next_steps) && (
+                    <p className="mt-2 text-base text-slate-600">
+                      <strong className="text-slate-800">Next steps: </strong>
+                      {update.next_steps}
+                    </p>
+                  )}
+                  {photos.length > 0 && (
+                    <ul className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {photos.map((photo, photoIndex) => (
+                        <li key={photo.id ?? `photo-${photoIndex}`}>
+                          <a
+                            href={photo.url as string}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`block rounded-xl ${focusRing}`}
+                            aria-label={`View progress photo${str(photo.caption) ? `: ${photo.caption}` : ""} (opens in a new tab)`}
+                          >
+                            {/* Signed storage URL — plain img, host varies. */}
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={photo.url as string}
+                              alt={str(photo.caption) ?? "Contract progress photo"}
+                              loading="lazy"
+                              className="aspect-[4/3] w-full rounded-xl border border-slate-200 object-cover"
+                            />
+                          </a>
+                          {str(photo.caption) && (
+                            <p className="mt-1 text-sm text-slate-500">
+                              {photo.caption}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+
+      {milestones.length > 0 && (
+        <>
+          <h3 className="mt-6 text-base font-bold text-[#0a1f44]">
+            Milestones
+          </h3>
+          <ul className="mt-2 space-y-2">
+            {milestones.map((milestone, index) => {
+              const statusNorm = normalizeStatus(str(milestone.status));
+              const done =
+                statusNorm === "done" ||
+                statusNorm === "completed" ||
+                statusNorm === "complete" ||
+                Boolean(str(milestone.completed_at));
+              const due = formatDate(milestone.due_date);
+              const completed = formatDate(milestone.completed_at);
+              return (
+                <li
+                  key={milestone.id ?? `milestone-${index}`}
+                  className="flex items-start gap-3 rounded-xl border border-slate-200 p-3"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md border text-sm font-bold ${
+                      done
+                        ? "border-[#15803d] bg-[#15803d] text-white"
+                        : "border-slate-400 bg-white text-transparent"
+                    }`}
+                  >
+                    ✓
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`break-words text-base font-semibold ${
+                        done ? "text-slate-500 line-through" : "text-slate-800"
+                      }`}
+                    >
+                      {str(milestone.title) ?? `Milestone ${index + 1}`}
+                      <span className="sr-only">
+                        {done ? " (completed)" : " (not completed)"}
+                      </span>
+                    </p>
+                    {str(milestone.description) && (
+                      <p className="mt-0.5 text-base text-slate-600">
+                        {milestone.description}
+                      </p>
+                    )}
+                    <p className="mt-0.5 text-sm text-slate-500">
+                      {[
+                        str(milestone.status)
+                          ? humanize(milestone.status as string)
+                          : null,
+                        due ? `Due ${due}` : null,
+                        completed ? `Completed ${completed}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+
+      {scopeChanges.length > 0 && (
+        <>
+          <h3 className="mt-6 text-base font-bold text-[#0a1f44]">
+            Approved changes
+          </h3>
+          <ul className="mt-2 divide-y divide-slate-200">
+            {scopeChanges.map((change, index) => {
+              const price = num(change.price_impact);
+              const days = num(change.time_impact_days);
+              const decided = formatDate(change.decided_at);
+              return (
+                <li key={change.id ?? `scope-${index}`} className="py-3">
+                  <p className="break-words text-base font-semibold text-slate-800">
+                    {str(change.title) ?? `Approved change ${index + 1}`}
+                  </p>
+                  <p className="mt-0.5 text-base text-slate-600">
+                    {[
+                      price !== null
+                        ? `Price impact ${formatSignedMoney(price)}`
+                        : null,
+                      days !== null
+                        ? `Schedule impact ${formatSignedDays(days)}`
+                        : null,
+                      decided ? `Approved ${decided}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Record details + actions                                            */
 /* ------------------------------------------------------------------ */
 
@@ -556,11 +865,11 @@ function AccessDetails({
   // Whitelisted detail rows only — never dump unknown/internal fields.
   const amountCents =
     num(resource.total_cents) ?? num(resource.amount_cents);
+  // Never final_amount: the contract amount is not client-link data.
   const amountDollars =
     amountCents === null
       ? (num(resource.amount) ??
         num(resource.total_amount) ??
-        num(resource.final_amount) ??
         num(resource.value) ??
         num(resource.price))
       : null;
@@ -691,6 +1000,14 @@ function AccessDetails({
           </dl>
         )}
       </section>
+
+      {/* Contract progress (client-visible updates/milestones/changes) */}
+      {payload.progress && (
+        <ProgressSection
+          progress={payload.progress}
+          progressPercentage={num(resource.progress_percentage)}
+        />
+      )}
 
       {/* Client document: primary view action */}
       {resourceType === "client_document" && (

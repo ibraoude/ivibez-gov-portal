@@ -7,6 +7,7 @@ import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import ContractProgress from "@/app/components/contracts/ContractProgress";
 
 type C = Record<string, string | number | boolean | null>;
 const money = (n: unknown) =>
@@ -88,6 +89,7 @@ function Detail({ id }: { id: string }) {
           </Link>
         )}
       </section>
+      <ContractProgress contractId={id} mode="contractor" />
     </div>
   );
 }

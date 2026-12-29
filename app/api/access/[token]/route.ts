@@ -8,7 +8,11 @@
 //           contract final_amount, no proposal estimated/awarded value
 //           or notes, no internal form_data keys (budget, phone, ...),
 //           document file_url only when http(s), draft/void invoices
-//           hidden.
+//           hidden. Contract links also carry `progress` (migration
+//           0025): client-visible updates (latest 50, photos as 1-hour
+//           signed URLs), client-visible milestones, and approved
+//           scope changes (title + price/time impact + decided date
+//           only — never the contract amount).
 // POST { action, message?, note? }:
 //   request_update    (service_request) append to
 //                     form_data.client_updates (capped at 50) + best-
@@ -287,6 +291,142 @@ async function loadInvoices(svc: any, link: AccessLinkRow, row: Row): Promise<Ro
   }
 }
 
+function progressNum(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() && Number.isFinite(Number(v))) {
+    return Number(v);
+  }
+  return null;
+}
+
+function progressStr(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/**
+ * Contract progress for the signed link (migration 0025), client-safe
+ * only: client_visible updates (latest 50) with their photos as 1-hour
+ * signed URLs from the private contract-progress bucket, client_visible
+ * milestones, and approved scope changes limited to title / price
+ * impact / time impact / decided date. Internal update fields (author,
+ * hours, crew) and the contract amount never leave the server.
+ * Best-effort: each list is [] on any error (e.g. 0025 not run yet).
+ */
+async function loadContractProgress(
+  svc: any,
+  contractId: string
+): Promise<{ updates: Row[]; milestones: Row[]; scopeChanges: Row[] }> {
+  const empty = { updates: [], milestones: [], scopeChanges: [] };
+  try {
+    const [updatesRes, milestonesRes, scopeRes] = await Promise.all([
+      svc
+        .from("contract_progress_updates")
+        .select("id,summary,percent_complete,issues,next_steps,update_date,created_at")
+        .eq("contract_id", contractId)
+        .eq("client_visible", true)
+        .order("update_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(50),
+      svc
+        .from("contract_milestones")
+        .select("id,title,description,due_date,status,sort_order,completed_at")
+        .eq("contract_id", contractId)
+        .eq("client_visible", true)
+        .order("sort_order", { ascending: true })
+        .order("due_date", { ascending: true })
+        .limit(100),
+      svc
+        .from("contract_scope_changes")
+        .select("id,title,price_impact,time_impact_days,decided_at")
+        .eq("contract_id", contractId)
+        .eq("status", "approved")
+        .order("decided_at", { ascending: false })
+        .limit(50),
+    ]);
+
+    const updateRows: Row[] =
+      updatesRes.error || !updatesRes.data ? [] : updatesRes.data;
+    const milestoneRows: Row[] =
+      milestonesRes.error || !milestonesRes.data ? [] : milestonesRes.data;
+    const scopeRows: Row[] = scopeRes.error || !scopeRes.data ? [] : scopeRes.data;
+
+    // Photos for the visible updates only, signed for 1 hour.
+    const photosByUpdate = new Map<string, Row[]>();
+    if (updateRows.length > 0) {
+      try {
+        const { data: photoRows, error: photoError } = await svc
+          .from("contract_progress_photos")
+          .select("id,update_id,storage_path,caption,created_at")
+          .eq("contract_id", contractId)
+          .in("update_id", updateRows.map((u) => u.id))
+          .order("created_at", { ascending: true })
+          .limit(500);
+        if (!photoError && photoRows?.length) {
+          const paths = photoRows
+            .map((p: Row) => progressStr(p.storage_path))
+            .filter((p: string | null): p is string => Boolean(p));
+          const signedByPath = new Map<string, string>();
+          if (paths.length > 0) {
+            const { data: signed } = await svc.storage
+              .from("contract-progress")
+              .createSignedUrls(paths, 3600);
+            for (const entry of signed ?? []) {
+              if (entry?.path && entry?.signedUrl) {
+                signedByPath.set(entry.path, entry.signedUrl);
+              }
+            }
+          }
+          for (const photo of photoRows) {
+            const url = signedByPath.get(photo.storage_path);
+            if (!url || !photo.update_id) continue;
+            const list = photosByUpdate.get(photo.update_id) ?? [];
+            list.push({
+              id: photo.id,
+              url,
+              caption: progressStr(photo.caption),
+              created_at: photo.created_at ?? null,
+            });
+            photosByUpdate.set(photo.update_id, list);
+          }
+        }
+      } catch {
+        // Photos are best-effort; updates still render without them.
+      }
+    }
+
+    return {
+      updates: updateRows.map((u) => ({
+        id: u.id,
+        summary: progressStr(u.summary),
+        percent_complete: progressNum(u.percent_complete),
+        issues: progressStr(u.issues),
+        next_steps: progressStr(u.next_steps),
+        update_date: u.update_date ?? null,
+        created_at: u.created_at ?? null,
+        photos: photosByUpdate.get(u.id) ?? [],
+      })),
+      milestones: milestoneRows.map((m) => ({
+        id: m.id,
+        title: progressStr(m.title),
+        description: progressStr(m.description),
+        due_date: m.due_date ?? null,
+        status: progressStr(m.status),
+        sort_order: progressNum(m.sort_order),
+        completed_at: m.completed_at ?? null,
+      })),
+      scopeChanges: scopeRows.map((s) => ({
+        id: s.id,
+        title: progressStr(s.title),
+        price_impact: progressNum(s.price_impact),
+        time_impact_days: progressNum(s.time_impact_days),
+        decided_at: s.decided_at ?? null,
+      })),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 type Resolved =
   | { svc: any; link: AccessLinkRow; row: Row }
   | { response: NextResponse };
@@ -329,9 +469,12 @@ export async function GET(
     if ("response" in resolved) return resolved.response;
     const { svc, link, row } = resolved;
 
-    const [documents, invoices] = await Promise.all([
+    const [documents, invoices, progress] = await Promise.all([
       loadDocuments(svc, link, row),
       loadInvoices(svc, link, row),
+      link.resource_type === "contract"
+        ? loadContractProgress(svc, row.id)
+        : Promise.resolve(null),
     ]);
 
     return NextResponse.json({
@@ -341,6 +484,7 @@ export async function GET(
       resource: summarize(link.resource_type, row),
       documents,
       invoices,
+      ...(progress ? { progress } : {}),
     });
   } catch (e) {
     console.error("[access] read error:", (e as Error).message);

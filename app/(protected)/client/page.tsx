@@ -16,6 +16,7 @@ import {
   supabase, useProfile, input, btnGreen, card, Field,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
 } from "@/app/components/backoffice/shared";
+import ContractProgress from "@/app/components/contracts/ContractProgress";
 
 type Contract = {
   id: string; contract_number: string | null; tracking_id: string | null;
@@ -67,6 +68,7 @@ export default function ClientPortalPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openProgress, setOpenProgress] = useState<string[]>([]);
   const [form, setForm] = useState({
     title: "", service: "Janitorial / facility services", gov_type: "commercial",
     location: "", preferred_start: "", description: "",
@@ -237,6 +239,21 @@ export default function ClientPortalPage() {
                             <div className="h-2 rounded bg-emerald-600"
                               style={{ width: `${Math.min(100, Math.max(0, Number(c.progress_percentage)))}%` }} />
                           </div>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="mt-3 inline-flex min-h-[44px] items-center rounded border border-slate-500 bg-white px-4 py-2 text-sm font-semibold text-[#0a1f44] hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-green-700 focus:ring-offset-2"
+                        aria-expanded={openProgress.includes(c.id)}
+                        aria-label={`${openProgress.includes(c.id) ? "Hide" : "View"} progress for ${c.title || c.contract_number || "contract"}`}
+                        onClick={() => setOpenProgress((open) =>
+                          open.includes(c.id) ? open.filter((x) => x !== c.id) : [...open, c.id])}
+                      >
+                        {openProgress.includes(c.id) ? "Hide progress" : "View progress"}
+                      </button>
+                      {openProgress.includes(c.id) && (
+                        <div className="mt-3">
+                          <ContractProgress contractId={c.id} mode="client" />
                         </div>
                       )}
                     </li>

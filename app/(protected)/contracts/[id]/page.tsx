@@ -31,6 +31,7 @@ import {
 } from "@/lib/contracts/contract-form";
 import ContractTimeline from "@/components/contracts/ContractTimeline";
 import DeliverablesSection from "@/components/contracts/DeliverablesSection";
+import ContractProgress from "@/app/components/contracts/ContractProgress";
 import VendorSubmissions from "@/components/contracts/VendorSubmissions";
 import ContractActivityTimeline from "@/components/contracts/ContractActivityTimeline";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
@@ -607,6 +608,7 @@ export default function EditContractPage() {
           )}
         </section>
         <DeliverablesSection contractId={id} />
+        <ContractProgress contractId={id} mode="admin" />
         <VendorSubmissions contractId={id} />
         <section className={card} aria-label="Contract activity">
           <h2 className="mb-2 border-b border-slate-200 pb-3 text-lg font-semibold text-[#0a1f44]">
