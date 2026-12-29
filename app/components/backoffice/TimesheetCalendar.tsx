@@ -2,7 +2,8 @@
 
 // Accessible timesheet calendar: month grid + week view toggle.
 // - Dates are YYYY-MM-DD calendar dates; "today" is passed in (Eastern, from
-//   the page) and future dates cannot be selected.
+//   the page). Dates up to 14 days ahead are selectable for PTO/Holiday
+//   entries only (badged as such); work hours can never be future-dated.
 // - Keyboard: arrows move by day/week, Home/End to week start/end,
 //   PageUp/PageDown by month (Shift = year), Enter/Space selects.
 //   Moving with the keyboard also selects, so the entry form follows.
@@ -18,7 +19,43 @@ export type CalendarEntry = {
   hours: number;
   description?: string | null;
   status: string;
+  entry_type?: string | null;
 };
+
+// ---- Entry types: Work / Holiday / PTO / Sick / Unpaid / Other ----
+// Only PTO and Holiday may be entered ahead of time, up to 14 days out.
+// Work (and Sick/Unpaid/Other) hours can never be future-dated. The same
+// rule is enforced server-side by the timesheets guard trigger (0013).
+export const ENTRY_TYPES = ["work", "holiday", "pto", "sick", "unpaid", "other"] as const;
+export type EntryType = (typeof ENTRY_TYPES)[number];
+export const FUTURE_ENTRY_TYPES: EntryType[] = ["pto", "holiday"];
+export const FUTURE_ENTRY_DAYS = 14;
+
+export const ENTRY_TYPE_META: Record<string, { label: string; short: string; symbol: string; badge: string; dot: string }> = {
+  work:    { label: "Work",    short: "Work", symbol: "●", badge: "bg-blue-200 text-blue-900",     dot: "bg-blue-600" },
+  holiday: { label: "Holiday", short: "Hol.", symbol: "★", badge: "bg-purple-200 text-purple-900", dot: "bg-purple-600" },
+  pto:     { label: "PTO",     short: "PTO",  symbol: "✈", badge: "bg-cyan-200 text-cyan-900",     dot: "bg-cyan-600" },
+  sick:    { label: "Sick",    short: "Sick", symbol: "+", badge: "bg-rose-200 text-rose-900",     dot: "bg-rose-600" },
+  unpaid:  { label: "Unpaid",  short: "Unpd", symbol: "○", badge: "bg-orange-200 text-orange-900", dot: "bg-orange-600" },
+  other:   { label: "Other",   short: "Other",symbol: "◆", badge: "bg-slate-200 text-slate-800",   dot: "bg-slate-500" },
+};
+export const entryTypeMeta = (t?: string | null) =>
+  ENTRY_TYPE_META[t ?? "work"] ?? ENTRY_TYPE_META.other;
+export const entryTypeOf = (e: { entry_type?: string | null }): EntryType =>
+  (ENTRY_TYPES as readonly string[]).includes(e.entry_type ?? "")
+    ? (e.entry_type as EntryType)
+    : "work";
+/** Latest selectable date: today + 14 days (PTO/Holiday only past today). */
+export const maxEntryDate = (today: string) => addDays(today, FUTURE_ENTRY_DAYS);
+/** Client mirror of the server future-date rule. Returns error or null. */
+export function futureEntryError(date: string, type: string, today: string): string | null {
+  if (date <= today) return null;
+  if (!(FUTURE_ENTRY_TYPES as string[]).includes(type))
+    return `Future dates are only for PTO or Holiday — ${entryTypeMeta(type).label} hours can't be entered ahead. Pick today or earlier, or change the type to PTO/Holiday.`;
+  if (date > maxEntryDate(today))
+    return `PTO/Holiday can be entered up to 2 weeks ahead (through ${fmtDay(maxEntryDate(today))}).`;
+  return null;
+}
 
 // ---- Eastern-time / calendar-date helpers (shared with the pages) ----
 
@@ -110,6 +147,7 @@ export default function TimesheetCalendar({
   onVisibleRangeChange?: (start: string, end: string) => void;
   idPrefix?: string;
 }) {
+  const maxDate = maxEntryDate(today);
   const [view, setView] = useState<"month" | "week">("month");
   const [anchorMonth, setAnchorMonth] = useState(() => monthOf(selectedDate));
   const [visibleWeek, setVisibleWeek] = useState(() => weekStartOf(selectedDate));
@@ -147,7 +185,7 @@ export default function TimesheetCalendar({
   }, [entries]);
 
   const canGoNext =
-    view === "month" ? anchorMonth < monthOf(today) : visibleWeek < weekStartOf(today);
+    view === "month" ? anchorMonth < monthOf(maxDate) : visibleWeek < weekStartOf(maxDate);
 
   function goPrev() {
     if (view === "month") setAnchorMonth(addMonths(anchorMonth, -1));
@@ -166,7 +204,7 @@ export default function TimesheetCalendar({
   }
 
   function select(date: string, focus = false) {
-    if (date > today) return; // no future dates
+    if (date > maxDate) return; // beyond the 2-week PTO/Holiday window
     setFocusedDate(date);
     if (monthOf(date) !== anchorMonth) setAnchorMonth(monthOf(date));
     if (weekStartOf(date) !== visibleWeek) setVisibleWeek(weekStartOf(date));
@@ -197,16 +235,16 @@ export default function TimesheetCalendar({
       default: return;
     }
     ev.preventDefault();
-    if (next > today) next = today;
+    if (next > maxDate) next = maxDate;
     select(next, true);
   }
 
   // Roving tabindex: the focused day if visible, else the selected day if
   // visible, else the first selectable day shown (after browsing away).
   const tabbable =
-    days.includes(focusedDate) && focusedDate <= today ? focusedDate
+    days.includes(focusedDate) && focusedDate <= maxDate ? focusedDate
     : days.includes(selectedDate) ? selectedDate
-    : days.find((d) => d <= today);
+    : days.find((d) => d <= maxDate);
 
   const heading =
     view === "month"
@@ -244,7 +282,8 @@ export default function TimesheetCalendar({
           aria-label={view === "month" ? "Next month" : "Next week"}>→</button>
         <p className="ml-1 min-w-0 text-xs text-slate-500">
           Selected: <strong className="text-[#0a1f44]">{fmtDay(selectedDate)}</strong>
-          {selectedDate === today ? " (today, ET)" : ""}. Future dates can&apos;t be selected.
+          {selectedDate === today ? " (today, ET)" : selectedDate > today ? " (ahead — PTO/Holiday only)" : ""}.
+          PTO/Holiday can be entered up to 2 weeks ahead; work hours can&apos;t be future-dated.
         </p>
       </div>
 
@@ -271,15 +310,18 @@ export default function TimesheetCalendar({
               const dayEntries = byDate.get(date) ?? [];
               const total = dayEntries.reduce((s, e) => s + Number(e.hours || 0), 0);
               const statuses = [...new Set(dayEntries.map((e) => e.status))];
+              const types = [...new Set(dayEntries.map((e) => entryTypeOf(e)))];
               const isFuture = date > today;
+              const beyondWindow = date > maxDate;
               const isSelected = date === selectedDate;
               const inMonth = monthOf(date) === anchorMonth;
               const label = [
                 fmtLong(date),
                 date === today ? "today" : "",
-                isFuture ? "future date, not selectable" : "",
+                beyondWindow ? "more than 2 weeks ahead, not selectable"
+                  : isFuture ? "future date, PTO or Holiday entries only" : "",
                 dayEntries.length
-                  ? `${total} hours, ${statuses.map((s) => statusMeta(s).label).join(", ")}`
+                  ? `${total} hours, ${types.map((t) => entryTypeMeta(t).label).join(", ")}, ${statuses.map((s) => statusMeta(s).label).join(", ")}`
                   : "no entries",
               ].filter(Boolean).join(", ");
               return (
@@ -287,8 +329,8 @@ export default function TimesheetCalendar({
                   <button
                     type="button"
                     data-date={date}
-                    disabled={isFuture}
-                    tabIndex={!isFuture && date === tabbable ? 0 : -1}
+                    disabled={beyondWindow}
+                    tabIndex={!beyondWindow && date === tabbable ? 0 : -1}
                     aria-label={label}
                     aria-current={date === today ? "date" : undefined}
                     onClick={() => select(date)}
@@ -300,8 +342,9 @@ export default function TimesheetCalendar({
                         ? "border-emerald-700 bg-emerald-50 ring-2 ring-emerald-700/50"
                         : "border-slate-200 bg-white hover:border-slate-400"
                     } ${date === today ? "shadow-[inset_0_0_0_1px_#0a1f44]" : ""} ${
-                      isFuture ? "cursor-not-allowed bg-slate-50 text-slate-400" : ""
-                    } ${view === "month" && !inMonth && !isFuture ? "text-slate-400" : "text-slate-800"}`}
+                      beyondWindow ? "cursor-not-allowed bg-slate-50 text-slate-400"
+                        : isFuture ? "border-dashed bg-cyan-50/50" : ""
+                    } ${view === "month" && !inMonth && !beyondWindow ? "text-slate-400" : "text-slate-800"}`}
                   >
                     <span className="flex min-w-0 items-center justify-between gap-1">
                       <span className={`text-xs font-semibold ${date === today ? "text-[#0a1f44] underline" : ""}`}>
@@ -319,6 +362,21 @@ export default function TimesheetCalendar({
                         </span>
                       )}
                     </span>
+                    {view === "month" && isFuture && dayEntries.length === 0 && (
+                      <span className="text-[9px] font-semibold leading-tight text-cyan-800 sm:text-[10px]" aria-hidden="true">
+                        PTO/Hol.
+                      </span>
+                    )}
+                    {view === "month" && types.length > 0 && (
+                      <span className="flex min-w-0 flex-wrap gap-0.5" aria-hidden="true">
+                        {types.map((t) => (
+                          <span key={t}
+                            className={`inline-flex max-w-full items-center gap-0.5 truncate rounded px-1 py-px text-[9px] font-semibold leading-tight sm:text-[10px] ${entryTypeMeta(t).badge}`}>
+                            <span aria-hidden="true">{entryTypeMeta(t).symbol}</span>{entryTypeMeta(t).short}
+                          </span>
+                        ))}
+                      </span>
+                    )}
                     {view === "month" && statuses.length > 0 && (
                       <span className="flex min-w-0 flex-wrap gap-0.5" aria-hidden="true">
                         {statuses.map((s) => (
@@ -336,6 +394,9 @@ export default function TimesheetCalendar({
                         ) : dayEntries.map((e) => (
                           <span key={e.id} className="block min-w-0 text-xs">
                             <span className="font-semibold">{e.hours} hrs</span>{" "}
+                            <span className={`inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-semibold ${entryTypeMeta(entryTypeOf(e)).badge}`}>
+                              <span aria-hidden="true">{entryTypeMeta(entryTypeOf(e)).symbol}</span>{entryTypeMeta(entryTypeOf(e)).label}
+                            </span>{" "}
                             <span className={`inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-semibold ${statusMeta(e.status).badge}`}>
                               <span aria-hidden="true">{statusMeta(e.status).symbol}</span>{statusMeta(e.status).label}
                             </span>
@@ -354,7 +415,16 @@ export default function TimesheetCalendar({
         ))}
       </div>
 
-      <ul aria-label="Status legend" className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+      <ul aria-label="Entry type legend" className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+        {Object.values(ENTRY_TYPE_META).map((m) => (
+          <li key={m.label} className="inline-flex items-center gap-1">
+            <span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${m.dot}`} />
+            <span aria-hidden="true">{m.symbol}</span> {m.label}
+            {m.short !== m.label ? ` (${m.short})` : ""}
+          </li>
+        ))}
+      </ul>
+      <ul aria-label="Status legend" className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
         {Object.values(STATUS_META).map((m) => (
           <li key={m.label} className="inline-flex items-center gap-1">
             <span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${m.dot}`} />

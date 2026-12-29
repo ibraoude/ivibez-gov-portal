@@ -14,6 +14,7 @@ import {
 } from "@/app/components/backoffice/shared";
 import TimesheetCalendar, {
   todayET, addDays, weekStartOf, fmtDay,
+  ENTRY_TYPES, ENTRY_TYPE_META, FUTURE_ENTRY_TYPES, entryTypeOf, futureEntryError,
 } from "@/app/components/backoffice/TimesheetCalendar";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName, type NameLike } from "@/lib/display-name";
@@ -28,6 +29,7 @@ type Timesheet = {
   id: string; employee_id: string | null; profile_id?: string | null;
   work_date: string; hours: number;
   description: string | null; status: string;
+  entry_type?: string | null; // migration 0013
 };
 type Payment = {
   id: string; employee_id: string; period_start: string | null; period_end: string | null;
@@ -48,7 +50,9 @@ export default function EmployeesPage() {
   const [error, setError] = useState("");
   const [form, setForm] = useState({ full_name: "", email: "", phone: "", job_title: "", role: "employee", employment_type: "1099", start_date: "", pay_rate: "", pay_type: "hourly" });
   const today = useMemo(() => todayET(), []);
-  const [tsForm, setTsForm] = useState({ employee_id: "", work_date: todayET(), hours: "", description: "", status: "submitted" });
+  const [tsForm, setTsForm] = useState({ employee_id: "", work_date: todayET(), hours: "", description: "", status: "submitted", entry_type: "work" });
+  const [tsTypeFilter, setTsTypeFilter] = useState("");
+  const [tsStatusFilter, setTsStatusFilter] = useState("");
   const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
 
   const load = useCallback(async () => {
@@ -148,18 +152,23 @@ export default function EmployeesPage() {
   async function addTimesheet(ev: React.FormEvent) {
     ev.preventDefault();
     if (!profile?.org_id) return;
-    if (tsForm.work_date > today) {
-      setError("Future dates can't be logged — pick today or an earlier date.");
-      return;
-    }
+    const futureErr = futureEntryError(tsForm.work_date, tsForm.entry_type, today);
+    if (futureErr) { setError(futureErr); return; }
     const emp = employees.find((e) => e.id === tsForm.employee_id);
-    const { error: err } = await supabase.from("timesheets").insert({
+    const row = {
       org_id: profile.org_id, employee_id: tsForm.employee_id || null,
       profile_id: emp?.profile_id ?? profile.id,
       work_date: tsForm.work_date, hours: Number(tsForm.hours),
       description: tsForm.description || null, status: tsForm.status,
+      entry_type: tsForm.entry_type,
       submitted_at: tsForm.status === "submitted" ? new Date().toISOString() : null,
-    });
+    };
+    let { error: err } = await supabase.from("timesheets").insert(row);
+    if (err && /entry_type|column|schema cache/i.test(err.message)) {
+      // Pre-0013 schema: save without the type column.
+      const { entry_type: _et, ...rest } = row;
+      ({ error: err } = await supabase.from("timesheets").insert(rest));
+    }
     if (err) { setError(err.message); return; }
     setTsForm({ ...tsForm, hours: "", description: "" });
     load();
@@ -215,6 +224,35 @@ export default function EmployeesPage() {
   const calWeekHours = calEntries
     .filter((t) => t.work_date >= calWeekStart && t.work_date <= addDays(calWeekStart, 6))
     .reduce((sum, t) => sum + Number(t.hours || 0), 0);
+  // Admin tracking by entry type: filter + totals + CSV of what's shown.
+  const shownTimesheets = timesheets.filter((t) =>
+    (!tsTypeFilter || entryTypeOf(t) === tsTypeFilter) &&
+    (!tsStatusFilter || t.status === tsStatusFilter));
+  const typeTotals = ENTRY_TYPES.map((t) => ({
+    type: t,
+    entries: shownTimesheets.filter((e) => entryTypeOf(e) === t).length,
+    hours: shownTimesheets.filter((e) => entryTypeOf(e) === t)
+      .reduce((sum, e) => sum + Number(e.hours || 0), 0),
+  }));
+  function exportTimesheetsCsv() {
+    const esc = (v: unknown) => {
+      const str = String(v ?? "");
+      return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+    const lines = [
+      ["Date", "Employee", "Type", "Hours", "Notes", "Status"].join(","),
+      ...shownTimesheets.map((t) => [
+        t.work_date, nameOf(t.employee_id), ENTRY_TYPE_META[entryTypeOf(t)].label,
+        t.hours, t.description ?? "", t.status,
+      ].map(esc).join(",")),
+    ];
+    const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `timesheets_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="mx-auto min-w-0 max-w-7xl">
@@ -299,18 +337,59 @@ export default function EmployeesPage() {
 
           <div tabIndex={0} role="region" aria-label="Scrollable table" className={`${card} overflow-x-auto p-0`}>
             <h2 id="timesheets" className="scroll-mt-6 px-5 pt-5 font-bold text-[#0a1f44]">Timesheets</h2>
-            {timesheets.length === 0 ? <Empty text="No timesheet entries yet." /> : (
+            <div className="flex flex-wrap items-end gap-3 px-5 pt-3">
+              <div>
+                <label htmlFor="ts-type-filter" className={label}>Entry type</label>
+                <select id="ts-type-filter" className={`${input} min-h-11`} value={tsTypeFilter}
+                  onChange={(e) => setTsTypeFilter(e.target.value)}>
+                  <option value="">All types</option>
+                  {ENTRY_TYPES.map((t) => (
+                    <option key={t} value={t}>{ENTRY_TYPE_META[t].label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ts-status-filter" className={label}>Status</label>
+                <select id="ts-status-filter" className={`${input} min-h-11`} value={tsStatusFilter}
+                  onChange={(e) => setTsStatusFilter(e.target.value)}>
+                  <option value="">All statuses</option>
+                  {["draft", "submitted", "approved", "rejected", "paid"].map((st) => (
+                    <option key={st} value={st}>{st[0].toUpperCase() + st.slice(1)}</option>
+                  ))}
+                </select>
+              </div>
+              <button type="button" className={`${btnGhost} min-h-11`} onClick={exportTimesheetsCsv}
+                disabled={shownTimesheets.length === 0}>
+                Export CSV ({shownTimesheets.length})
+              </button>
+            </div>
+            <p className="flex flex-wrap gap-2 px-5 pt-3" role="status" aria-label="Hours by entry type">
+              {typeTotals.map(({ type, entries, hours }) => (
+                <span key={type} className={`rounded px-2 py-1 text-xs font-semibold ${ENTRY_TYPE_META[type].badge}`}>
+                  {ENTRY_TYPE_META[type].symbol} {ENTRY_TYPE_META[type].label}: {hours} hrs · {entries} {entries === 1 ? "entry" : "entries"}
+                </span>
+              ))}
+            </p>
+            {shownTimesheets.length === 0 ? <Empty text="No timesheet entries match." /> : (
               <table className="mt-3 w-full text-left text-sm"><caption className="sr-only">Timesheets</caption>
                 <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                   <th scope="col" className="px-4 py-3">Date</th><th scope="col" className="px-4 py-3">Employee</th>
-                  <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Work</th>
+                  <th scope="col" className="px-4 py-3">Type</th>
+                  <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Notes</th>
                   <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
                 </tr></thead>
                 <tbody>
-                  {timesheets.map((t) => (
+                  {shownTimesheets.map((t) => (
                     <tr key={t.id} className="border-b">
-                      <td className="px-4 py-3">{fmtDate(t.work_date)}</td>
+                      <td className="px-4 py-3">{fmtDate(t.work_date)}{t.work_date > today && (
+                        <span className="block text-xs font-semibold text-cyan-800">Ahead (PTO/Holiday)</span>
+                      )}</td>
                       <td className="px-4 py-3">{nameOf(t.employee_id)}</td>
+                      <td className="px-4 py-3">
+                        <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${ENTRY_TYPE_META[entryTypeOf(t)].badge}`}>
+                          {ENTRY_TYPE_META[entryTypeOf(t)].symbol} {ENTRY_TYPE_META[entryTypeOf(t)].label}
+                        </span>
+                      </td>
                       <td className="px-4 py-3">{t.hours}</td>
                       <td className="px-4 py-3 text-slate-500">{t.description ?? "—"}</td>
                       <td className="px-4 py-3"><Badge text={t.status} /></td>
@@ -409,7 +488,17 @@ export default function EmployeesPage() {
               <option value="">Choose employee</option>
               {employees.map((e) => <option key={e.id} value={e.id}>{empName(e)}</option>)}
             </select>
-            <p className={`${label}`}>Work date — pick a day</p>
+            <label htmlFor="ts-entry-type" className={label}>Entry type *</label>
+            <select id="ts-entry-type" className={`${input} min-h-11`} value={tsForm.entry_type}
+              onChange={(e) => setTsForm({ ...tsForm, entry_type: e.target.value })}>
+              {ENTRY_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {ENTRY_TYPE_META[t].label}
+                  {(FUTURE_ENTRY_TYPES as string[]).includes(t) ? " (can enter 2 weeks ahead)" : ""}
+                </option>
+              ))}
+            </select>
+            <p className={`${label}`}>Date — pick a day (ahead = PTO/Holiday only)</p>
             <TimesheetCalendar
               idPrefix="employees-cal"
               entries={calEntries}
