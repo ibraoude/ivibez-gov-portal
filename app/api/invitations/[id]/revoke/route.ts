@@ -27,8 +27,8 @@ export async function POST(
     req,
     {
       requireCaptcha: false,
-      requireOrg: true,
-      requiredRoles: ['owner', 'admin', 'manager'],
+      requireOrg: false,
+      requiredRoles: ['owner', 'admin'],
       logCaptcha: false,
     },
     async ({ supabase, profile, user }) => {
@@ -37,18 +37,22 @@ export async function POST(
       if (!id || !isUuid(id))
         return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
 
-      if (!profile.org_id)
-        return NextResponse.json({ error: 'No org' }, { status: 403 });
-
       const { data: inv, error: fetchErr } = await supabase
         .from('invitations')
-        .select('id, accepted_at, revoked_at')
+        .select('id, email, org_id, accepted_at, revoked_at')
         .eq('id', id)
-        .eq('org_id', profile.org_id)
         .single();
 
       if (fetchErr || !inv)
         return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+      const [{ data: platformAdmin }, { data: adminUser }] = await Promise.all([
+        supabase.from('platform_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
+        supabase.from('admin_users').select('user_id').eq('user_id', user.id).maybeSingle(),
+      ]);
+      const isPlatformAdmin = !!platformAdmin || !!adminUser;
+      if (!isPlatformAdmin && profile.org_id !== inv.org_id)
+        return NextResponse.json({ error: 'You can only revoke invitations for your own organization' }, { status: 403 });
 
       if (inv.accepted_at)
         return NextResponse.json({ error: 'Already accepted' }, { status: 409 });
@@ -64,8 +68,7 @@ export async function POST(
           revoked_at: now,
           token: null,
         })
-        .eq('id', id)
-        .eq('org_id', profile.org_id);
+        .eq('id', id);
 
       if (updErr)
         return NextResponse.json({ error: "Request failed" }, { status: 400 });
@@ -73,7 +76,7 @@ export async function POST(
       try {
         await logAudit({
           supabase,
-          org_id: profile.org_id,
+          org_id: inv.org_id,
           user_id: user.id,
           action: 'invite_revoked',
           entity_type: 'invitation',
@@ -81,7 +84,7 @@ export async function POST(
         });
       } catch {}
 
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({ ok: true, status: 'revoked' });
     }
   );
 }

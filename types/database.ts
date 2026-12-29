@@ -975,8 +975,12 @@ export type Database = {
           email: string
           expires_at: string | null
           id: string
+          invitee_name: string | null
           invited_by: string
+          last_email_status: string | null
+          last_resent_at: string | null
           org_id: string
+          resend_count: number
           revoked_at: string | null
           role: string
           token: string | null
@@ -987,8 +991,12 @@ export type Database = {
           email: string
           expires_at?: string | null
           id?: string
+          invitee_name?: string | null
           invited_by: string
+          last_email_status?: string | null
+          last_resent_at?: string | null
           org_id: string
+          resend_count?: number
           revoked_at?: string | null
           role?: string
           token?: string | null
@@ -999,8 +1007,12 @@ export type Database = {
           email?: string
           expires_at?: string | null
           id?: string
+          invitee_name?: string | null
           invited_by?: string
+          last_email_status?: string | null
+          last_resent_at?: string | null
           org_id?: string
+          resend_count?: number
           revoked_at?: string | null
           role?: string
           token?: string | null

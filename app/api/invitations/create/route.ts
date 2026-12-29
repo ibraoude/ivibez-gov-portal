@@ -40,7 +40,8 @@ export async function POST(req: NextRequest) {
         .trim()
         .toLowerCase();
 
-      const role = String(body?.role || "viewer");
+      const role = String(body?.role || "member");
+      const inviteeName = String(body?.name || "").trim().slice(0, 120) || null;
 
       const requestedOrgId = body?.org_id || null;
 
@@ -51,8 +52,9 @@ export async function POST(req: NextRequest) {
       if (!isEmail(email)) {
         throw new RouteError("Invalid email address", 400);
       }
-      // Role was previously taken verbatim: a manager could invite an "owner".
-      const INVITABLE_ROLES = ["manager", "member", "client", "vendor"]; // org invites; admin/auditor/viewer = platform admin only (DB 0006)
+      // Owner/admin invites only (checked below); "owner" is never
+      // invitable. Admin role: owner or platform admin only.
+      const INVITABLE_ROLES = ["admin", "manager", "member", "client", "vendor"];
       if (!INVITABLE_ROLES.includes(role)) {
         throw new RouteError("Invalid role", 400);
       }
@@ -61,13 +63,12 @@ export async function POST(req: NextRequest) {
          🔐 CHECK IF PLATFORM ADMIN
       =============================== */
 
-      const { data: platformAdmin } = await supabase
-        .from("platform_admins")
-        .select("id")
-        .eq("user_id", user.id)
-        .maybeSingle();
+      const [{ data: platformAdmin }, { data: adminUser }] = await Promise.all([
+        supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", user.id).maybeSingle(),
+      ]);
 
-      const isSuperAdmin = !!platformAdmin;
+      const isSuperAdmin = !!platformAdmin || !!adminUser;
 
       /* ===============================
          🔐 ORG RESOLUTION LOGIC
@@ -90,13 +91,16 @@ export async function POST(req: NextRequest) {
           throw new RouteError("User not attached to organization", 403);
         }
 
-        if (!["owner", "admin", "manager"].includes(String(userRole))) {
-          throw new RouteError("Insufficient role privileges", 403);
+        if (!["owner", "admin"].includes(String(userRole))) {
+          throw new RouteError("Only the organization owner or an admin can invite people", 403);
         }
 
         // Only owner (or platform admin) may grant admin.
         if (role === "admin" && userRole !== "owner") {
           throw new RouteError("Only an owner can invite an admin", 403);
+        }
+        if (requestedOrgId && requestedOrgId !== orgIdFromProfile) {
+          throw new RouteError("You can only invite people to your own organization", 403);
         }
         orgId = orgIdFromProfile;
       }
@@ -105,7 +109,51 @@ export async function POST(req: NextRequest) {
       }
 
       /* ===============================
-         1️⃣ CREATE INVITATION
+         1️⃣ DUPLICATE / MEMBER CHECKS
+      =============================== */
+
+      const { data: existing } = await supabase
+        .from("invitations")
+        .select("id, expires_at")
+        .eq("org_id", orgId)
+        .ilike("email", email)
+        .is("accepted_at", null)
+        .is("revoked_at", null)
+        .limit(1)
+        .maybeSingle();
+      if (existing) {
+        throw new RouteError(
+          "A pending invitation already exists for this email. Use Resend on the organization page instead.",
+          409
+        );
+      }
+
+      const { data: member } = await supabase
+        .from("profiles")
+        .select("id")
+        .eq("org_id", orgId)
+        .ilike("email", email)
+        .limit(1)
+        .maybeSingle();
+      if (member) {
+        throw new RouteError("This person is already a member of the organization.", 409);
+      }
+
+      const [{ data: org }, { data: inviter }] = await Promise.all([
+        supabase.from("organizations").select("name").eq("id", orgId).maybeSingle(),
+        supabase
+          .from("profiles")
+          .select("full_name, first_name, last_name, email")
+          .eq("id", user.id)
+          .maybeSingle(),
+      ]);
+      const inviterName =
+        inviter?.full_name ||
+        [inviter?.first_name, inviter?.last_name].filter(Boolean).join(" ") ||
+        null;
+
+      /* ===============================
+         2️⃣ CREATE INVITATION
       =============================== */
 
       const token = crypto.randomBytes(32).toString("hex");
@@ -115,6 +163,7 @@ export async function POST(req: NextRequest) {
         .insert({
           org_id: orgId,
           email,
+          invitee_name: inviteeName,
           role,
           token,
           invited_by: user.id,
@@ -132,12 +181,22 @@ export async function POST(req: NextRequest) {
          2️⃣ SEND EMAIL
       =============================== */
 
-      const inviteUrl = `${process.env.NEXT_PUBLIC_APP_URL}/invite/accept?token=${token}`;
+      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || "https://www.ivibezsolutions.com").replace(/\/+$/, "");
+      const inviteUrl = `${appUrl}/invite/accept?token=${token}`;
 
       const kind = role === "vendor" ? "contractor" : role === "client" ? "client" : "team";
+      // Recorded in Email Log (email_logs, 0011) by sendRenderedEmail.
       const emailStatus = await sendRenderedEmail({
         to: email,
-        email: teamInviteEmail({ inviteUrl, role, kind, expiresDays: 7 }),
+        email: teamInviteEmail({
+          inviteUrl,
+          role,
+          kind,
+          expiresDays: 7,
+          orgName: org?.name ?? null,
+          inviterName,
+          inviteeName,
+        }),
         template: "team_invite",
         organizationId: orgId,
         sentBy: user.id,
@@ -145,6 +204,11 @@ export async function POST(req: NextRequest) {
         redactValues: [token, inviteUrl],
       });
       if (emailStatus !== "sent") console.error("Invite email not sent:", emailStatus);
+      // Track delivery result on the invitation (0012; harmless pre-migration).
+      await supabase
+        .from("invitations")
+        .update({ last_email_status: emailStatus })
+        .eq("id", invite.id);
 
       /* ===============================
          3️⃣ AUDIT LOG
@@ -159,7 +223,9 @@ export async function POST(req: NextRequest) {
         entity_id: invite.id,
         metadata: {
           email,
+          invitee_name: inviteeName,
           role,
+          email_status: emailStatus,
           created_by_super_admin: isSuperAdmin,
           captcha_score: captcha?.score ?? null,
         },
@@ -172,6 +238,8 @@ export async function POST(req: NextRequest) {
       return {
         success: true,
         invitation_id: invite.id,
+        email_status: emailStatus,
+        status: "pending",
       };
     }
   );
