@@ -26,11 +26,16 @@ const ROLE_LABEL: Record<Role, string> = {
 // Employee view: the same person, wearing their employee hat. CRM stays
 // because employees work leads; admin-only areas drop out of the nav.
 // Hiding links is UX only — routes and RLS enforce access server-side.
+// Mirrors the member nav in lib/permissions/roles.ts: own/assigned work
+// only — no inbox, proposals, reports, roster or billing links.
 const EMPLOYEE_NAV: SidebarItem[] = [
   { label: "Dashboard", href: "/dashboard", group: "Overview" },
   { label: "My Work", href: "/my-work", group: "Finance" },
   { label: "Expenses", href: "/expenses", group: "Finance" },
   { label: "CRM", href: "/crm", group: "CRM & Requests" },
+  { label: "Contracts", href: "/contracts", group: "Operations" },
+  { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
+  { label: "Notifications", href: "/notifications", group: "Overview" },
   { label: "My Profile", href: "/settings/profile", group: "People" },
 ];
 
@@ -169,6 +174,9 @@ export default function ClientShell({ children }: { children: React.ReactNode })
     try {
       window.localStorage.setItem("ivibez-view", next);
     } catch {}
+    // Same-tab listeners (useProfile / dashboard) mask values + counts
+    // immediately; the storage event alone does not fire in this tab.
+    window.dispatchEvent(new Event("ivibez-view-change"));
   }
 
   // Admin with no employee row yet: create one linked to this login, then
@@ -392,7 +400,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
                   className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold uppercase tracking-widest text-slate-300 transition hover:bg-white/10 hover:text-white"
                 >
                   <span>{group}</span>
-                  {group === "Overview" && isManager && unread > 0 && !open && (
+                  {group === "Overview" && isManager && !inEmployeeView && unread > 0 && !open && (
                     <span aria-hidden="true" className="inline-flex min-w-6 items-center justify-center rounded-full bg-emerald-600 px-1.5 py-0.5 text-xs font-bold normal-case tracking-normal text-white">
                       {unread > 99 ? "99+" : unread}
                     </span>
@@ -402,7 +410,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
                 {open && (
                   <div id={groupId} className="ml-2 flex flex-col gap-1 border-l border-white/15 pl-2">
                     {items.map((item) => {
-                      const showBadge = item.href === "/inbox" && isManager && unread > 0;
+                      const showBadge = item.href === "/inbox" && isManager && !inEmployeeView && unread > 0;
                       return (
                         <Link
                           key={item.href + item.label}

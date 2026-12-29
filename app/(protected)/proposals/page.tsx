@@ -2,15 +2,25 @@
 
 // Proposals: government-contracting bid pipeline — solicitation, agency,
 // NAICS, question + submission deadlines, status, estimated/awarded value.
-// RLS (proposals migration) scopes rows to the org; org_id is taken from the
-// signed-in profile on insert. If the table does not exist yet (migration not
-// applied) the page shows an empty state with an explanatory error, no crash.
+// Visibility (0016): reads go through proposals_visible — admin sees all,
+// manager/member only proposals assigned to them (owner_id), and
+// estimated/awarded values are null for members (also hidden in the UI for
+// anyone who is not owner/admin/manager). Owner names come from
+// profiles_directory (no email/phone); only admin can (re)assign owner_id.
+// Proposal files stay admin-only (0014): file controls are not rendered for
+// manager/member and files are not even queried for them. Insert/update
+// go through proposals_visible for ALL roles (0016 section 7 INSTEAD OF
+// triggers — a member base-table UPDATE matches 0 rows, and the trigger
+// preserves masked values). Delete stays on the base table: it is
+// admin-only in the UI and the view DELETE trigger is admin-only too.
+// org_id is taken from the signed-in profile on insert.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   supabase, useProfile, input, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, Field, money,
 } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
 
 type Proposal = {
   id: string;
@@ -31,7 +41,10 @@ type Proposal = {
   updated_at?: string | null;
 };
 
-type OwnerOption = { id: string; email: string | null };
+type OwnerOption = {
+  id: string; full_name: string | null; first_name: string | null;
+  last_name: string | null; role: string | null;
+};
 
 type ProposalFile = {
   id: string;
@@ -132,10 +145,15 @@ export default function ProposalsPage() {
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [now] = useState(() => Date.now());
 
+  const isEmployee = profile?.role === "member";
+  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const isAdmin = Boolean(profile?.isAdmin);
+  const orgId = profile?.org_id;
+
   const load = useCallback(async () => {
     try {
       const { data, error: err } = await supabase
-        .from("proposals")
+        .from("proposals_visible")
         .select("*")
         .order("due_at", { ascending: true, nullsFirst: false });
       if (err) {
@@ -149,8 +167,12 @@ export default function ProposalsPage() {
       setProposals([]);
       setError(e instanceof Error ? e.message : "Could not load proposals.");
     }
-    // Proposal files (admin only by RLS; non-admins simply get none).
-    try {
+    // Proposal files are admin-only (0014 RLS) — do not query or show file
+    // names/controls to manager/member at all.
+    if (!isAdmin) {
+      setFiles([]);
+      setFilesError("");
+    } else try {
       const { data, error: ferr } = await supabase
         .from("proposal_files")
         .select("*")
@@ -165,24 +187,29 @@ export default function ProposalsPage() {
     } catch {
       setFiles([]);
     }
-    // Owner picker: org profiles if readable; fall back to just "me".
+    // Owner names/picker: profiles_directory (names/roles only — base
+    // profiles are self/admin-only under 0016, so manager/member cannot
+    // read other people's profile rows or emails).
     try {
-      let q = supabase.from("profiles").select("id,email");
-      if (profile?.org_id) q = q.eq("org_id", profile.org_id);
-      const { data } = await q.order("email");
+      let q = supabase
+        .from("profiles_directory")
+        .select("id,full_name,first_name,last_name,role");
+      if (orgId) q = q.eq("org_id", orgId);
+      const { data } = await q.order("full_name");
       if (data?.length) setOwners(data as OwnerOption[]);
     } catch {
       /* owner select falls back to the current user only */
     }
-  }, [profile?.org_id]);
+  }, [orgId, isAdmin]);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
   const ownerName = useCallback(
     (id: string | null) => {
       if (!id) return "—";
-      if (profile && id === profile.id) return profile.email ?? "Me";
-      return owners.find((o) => o.id === id)?.email ?? `${id.slice(0, 8)}…`;
+      if (profile && id === profile.id) return `${profile.displayName} (you)`;
+      const person = owners.find((o) => o.id === id);
+      return person ? displayName(person, "Team member") : "Team member";
     },
     [owners, profile]
   );
@@ -290,7 +317,7 @@ export default function ProposalsPage() {
     e.preventDefault();
     if (!profile?.org_id) { setError("Your account has no organization yet."); return; }
     if (!form.title.trim()) { setError("Title is required."); return; }
-    const payload = {
+    const payload: Record<string, unknown> = {
       org_id: profile.org_id,
       title: form.title.trim(),
       solicitation_number: form.solicitation_number.trim() || null,
@@ -301,36 +328,50 @@ export default function ProposalsPage() {
         ? new Date(form.questions_deadline).toISOString()
         : null,
       status: form.status,
-      estimated_value: form.estimated_value ? Number(form.estimated_value) : null,
-      awarded_value: form.awarded_value ? Number(form.awarded_value) : null,
-      owner_id: form.owner_id || profile.id,
       notes: form.notes.trim() || null,
       source_url: form.source_url.trim() || null,
     };
+    if (canSeeValues) {
+      payload.estimated_value = form.estimated_value ? Number(form.estimated_value) : null;
+      payload.awarded_value = form.awarded_value ? Number(form.awarded_value) : null;
+    } else if (!editing) {
+      // Member insert must carry null values (0016). On update the keys are
+      // omitted entirely so the masked nulls from the view cannot wipe the
+      // real values stored on the base row.
+      payload.estimated_value = null;
+      payload.awarded_value = null;
+    }
+    if (isAdmin) {
+      payload.owner_id = form.owner_id || profile.id;
+    } else if (!editing) {
+      payload.owner_id = profile.id; // manager/member own what they create
+    }
+    // Non-admin update: owner_id omitted — only admin reassigns.
     setSaving(true);
     try {
       let savedId = editing?.id ?? null;
       if (editing) {
-        const { error: err } = await supabase
-          .from("proposals").update(payload).eq("id", editing.id);
+        const { data: updatedRows, error: err } = await supabase
+          .from("proposals_visible").update(payload).eq("id", editing.id).select("id");
         if (err) { setError(err.message); return; }
+        if (!updatedRows?.length) { setError("That proposal is not assigned to you, so it was not updated."); return; }
       } else {
         const { data: inserted, error: err } = await supabase
-          .from("proposals")
+          .from("proposals_visible")
           .insert({ ...payload, created_by: profile.id })
           .select("id").single();
         if (err) { setError(err.message); return; }
         savedId = inserted?.id ?? null;
       }
-      setNotice(editing ? `“${payload.title}” updated.` : `“${payload.title}” added.`);
+      setNotice(editing ? `“${form.title.trim()}” updated.` : `“${form.title.trim()}” added.`);
       const staged = stagedFiles;
       resetForm();
       load();
-      if (staged.length && savedId) {
+      if (staged.length && savedId && isAdmin) {
         const dt = new DataTransfer();
         staged.forEach((f) => dt.items.add(f));
         await uploadFiles(
-          { id: savedId, org_id: payload.org_id } as Proposal, dt.files);
+          { id: savedId, org_id: profile.org_id } as Proposal, dt.files);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save proposal.");
@@ -340,9 +381,10 @@ export default function ProposalsPage() {
   }
 
   async function quickStatus(p: Proposal, status: string) {
-    const { error: err } = await supabase
-      .from("proposals").update({ status }).eq("id", p.id);
+    const { data: updatedRows, error: err } = await supabase
+      .from("proposals_visible").update({ status }).eq("id", p.id).select("id");
     if (err) { setError(err.message); return; }
+    if (!updatedRows?.length) { setError("That proposal is not assigned to you, so it was not updated."); return; }
     setProposals((prev) =>
       prev.map((x) => (x.id === p.id ? { ...x, status } : x))
     );
@@ -453,7 +495,9 @@ export default function ProposalsPage() {
   }
 
   async function remove(p: Proposal) {
-    if (!profile?.isManager) return;
+    // Admin only: proposal files are admin-only, so a manager delete would
+    // orphan uploaded files it cannot see or remove.
+    if (!profile?.isAdmin) return;
     const pFiles = filesByProposal.get(p.id) ?? [];
     if (!window.confirm(
       `Delete proposal “${p.title}”${pFiles.length ? ` and its ${pFiles.length} uploaded file(s)` : ""}? This cannot be undone.`
@@ -479,7 +523,9 @@ export default function ProposalsPage() {
     <div className="mx-auto max-w-7xl p-6">
       <PageHeader
         title="Proposals"
-        sub="Bid pipeline: solicitations, deadlines, status and estimated value. Sorted by due date."
+        sub={canSeeValues
+          ? "Bid pipeline: solicitations, deadlines, status and estimated value. Sorted by due date."
+          : "Proposals assigned to you: solicitations, deadlines and status. Sorted by due date."}
       />
 
       {error && (
@@ -529,9 +575,9 @@ export default function ProposalsPage() {
         </section>
       )}
 
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
+      <div className={`mb-6 grid grid-cols-2 gap-4 ${canSeeValues ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
         <Stat label="Open proposals" value={stats.open} />
-        <Stat label="Pipeline value" value={money(stats.pipeline)} accent />
+        {canSeeValues && <Stat label="Pipeline value" value={money(stats.pipeline)} accent />}
         <Stat label="Won" value={stats.won} />
         <Stat label="Lost" value={stats.lost} />
         <Stat label="Win rate" value={stats.winRate} />
@@ -584,7 +630,7 @@ export default function ProposalsPage() {
                     <th scope="col" className="px-4 py-3">Proposal</th>
                     <th scope="col" className="px-4 py-3">Due</th>
                     <th scope="col" className="px-4 py-3">Status</th>
-                    <th scope="col" className="px-4 py-3">Est. value</th>
+                    {canSeeValues && <th scope="col" className="px-4 py-3">Est. value</th>}
                     <th scope="col" className="px-4 py-3">Owner</th>
                     <th scope="col" className="px-4 py-3">Actions</th>
                   </tr>
@@ -614,7 +660,7 @@ export default function ProposalsPage() {
                             {[p.agency, p.solicitation_number, p.naics ? `NAICS ${p.naics}` : null]
                               .filter(Boolean).join(" · ") || "—"}
                           </span>
-                          {(filesByProposal.get(p.id)?.length ?? 0) > 0 && (
+                          {isAdmin && (filesByProposal.get(p.id)?.length ?? 0) > 0 && (
                             <span className="mt-1 block text-xs text-slate-600">
                               {(filesByProposal.get(p.id) ?? []).length} file(s):{" "}
                               {(filesByProposal.get(p.id) ?? [])
@@ -630,14 +676,16 @@ export default function ProposalsPage() {
                               Source posting ↗
                             </a>
                           )}
-                          <button
-                            type="button"
-                            aria-expanded={selectedId === p.id}
-                            onClick={() => openFilesPanel(p)}
-                            className="mt-2 flex min-h-11 items-center rounded border border-emerald-700 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
-                          >
-                            Upload files ({(filesByProposal.get(p.id) ?? []).length})
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              aria-expanded={selectedId === p.id}
+                              onClick={() => openFilesPanel(p)}
+                              className="mt-2 flex min-h-11 items-center rounded border border-emerald-700 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              Upload files ({(filesByProposal.get(p.id) ?? []).length})
+                            </button>
+                          )}
                           {questionsPassed && (
                             <span className="mt-1 block w-fit rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
                               Questions deadline passed
@@ -677,14 +725,16 @@ export default function ProposalsPage() {
                             ))}
                           </select>
                         </td>
-                        <td className="px-4 py-3">
-                          {money(p.estimated_value)}
-                          {p.awarded_value != null && (
-                            <span className="block text-xs text-emerald-700">
-                              Awarded {money(p.awarded_value)}
-                            </span>
-                          )}
-                        </td>
+                        {canSeeValues && (
+                          <td className="px-4 py-3">
+                            {money(p.estimated_value)}
+                            {p.awarded_value != null && (
+                              <span className="block text-xs text-emerald-700">
+                                Awarded {money(p.awarded_value)}
+                              </span>
+                            )}
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-xs text-slate-600">
                           {ownerName(p.owner_id)}
                         </td>
@@ -693,14 +743,16 @@ export default function ProposalsPage() {
                             <button type="button" className={btnGhost} onClick={() => startEdit(p)}>
                               Edit
                             </button>
-                            <button
-                              type="button" className={`${btnGhost} min-h-11`}
-                              aria-expanded={selectedId === p.id}
-                              onClick={() => openFilesPanel(p)}
-                            >
-                              Files ({(filesByProposal.get(p.id) ?? []).length})
-                            </button>
-                            {profile?.isManager && (
+                            {isAdmin && (
+                              <button
+                                type="button" className={`${btnGhost} min-h-11`}
+                                aria-expanded={selectedId === p.id}
+                                onClick={() => openFilesPanel(p)}
+                              >
+                                Files ({(filesByProposal.get(p.id) ?? []).length})
+                              </button>
+                            )}
+                            {isAdmin && (
                               <button
                                 type="button"
                                 className="rounded border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
@@ -720,10 +772,14 @@ export default function ProposalsPage() {
             )}
           </div>
           <p className="mt-3 text-xs text-slate-500">
-            Pipeline value counts draft, in-review and submitted proposals.
+            {canSeeValues
+              ? "Pipeline value counts draft, in-review and submitted proposals. "
+              : isEmployee
+                ? "Showing proposals assigned to you. "
+                : ""}
             Deadline alerts cover draft / in-review proposals due within 7 days.
-            {profile && !profile.isManager
-              ? " Only managers can delete proposals."
+            {profile && !isAdmin
+              ? " Proposal files and deletion are admin-only."
               : ""}
           </p>
         </div>
@@ -788,31 +844,40 @@ export default function ProposalsPage() {
                 ))}
               </select>
             </Field>
-            <Field label="Owner">
-              <select
-                className={input} value={form.owner_id}
-                onChange={(e) => setForm({ ...form, owner_id: e.target.value })}
-              >
-                <option value="">
-                  {profile?.email ? `Me (${profile.email})` : "Me"}
-                </option>
-                {owners
-                  .filter((o) => o.id !== profile?.id)
-                  .map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.email ?? o.id}
-                    </option>
-                  ))}
-                {form.owner_id &&
-                  form.owner_id !== profile?.id &&
-                  !owners.some((o) => o.id === form.owner_id) && (
-                    <option value={form.owner_id}>
-                      {ownerName(form.owner_id)}
-                    </option>
-                  )}
-              </select>
-            </Field>
+            {isAdmin ? (
+              <Field label="Owner">
+                <select
+                  className={input} value={form.owner_id}
+                  onChange={(e) => setForm({ ...form, owner_id: e.target.value })}
+                >
+                  <option value="">
+                    Me ({profile?.displayName ?? "Me"})
+                  </option>
+                  {owners
+                    .filter((o) => o.id !== profile?.id)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {displayName(o, "Team member")}
+                      </option>
+                    ))}
+                  {form.owner_id &&
+                    form.owner_id !== profile?.id &&
+                    !owners.some((o) => o.id === form.owner_id) && (
+                      <option value={form.owner_id}>
+                        {ownerName(form.owner_id)}
+                      </option>
+                    )}
+                </select>
+              </Field>
+            ) : (
+              <Field label="Owner">
+                <p className="px-1 py-2 text-sm font-semibold text-[#0a1f44]">
+                  {editing ? ownerName(editing.owner_id) : `${profile?.displayName ?? "You"} (you)`}
+                </p>
+              </Field>
+            )}
           </div>
+          {canSeeValues && (
           <div className="grid grid-cols-2 gap-3">
             <Field label="Est. value ($)">
               <input
@@ -829,6 +894,7 @@ export default function ProposalsPage() {
               />
             </Field>
           </div>
+          )}
           <Field label="Source URL">
             <input
               type="url" className={input} value={form.source_url}
@@ -836,6 +902,7 @@ export default function ProposalsPage() {
               placeholder="https://sam.gov/…"
             />
           </Field>
+          {isAdmin && (
           <div className="mt-4 rounded border border-emerald-200 bg-emerald-50/60 p-3">
             <label
               htmlFor="proposal-form-file-upload"
@@ -885,6 +952,7 @@ export default function ProposalsPage() {
             )}
             {uploading && <p role="status" className="mt-2 text-sm">Uploading…</p>}
           </div>
+          )}
           <Field label="Notes">
             <textarea
               className={input} rows={4} value={form.notes}
@@ -905,7 +973,7 @@ export default function ProposalsPage() {
         </form>
       </div>
 
-      {selectedId && (() => {
+      {isAdmin && selectedId && (() => {
         const sel = proposals.find((x) => x.id === selectedId);
         if (!sel) return null;
         const selFiles = filesByProposal.get(sel.id) ?? [];

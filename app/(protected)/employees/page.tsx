@@ -3,8 +3,11 @@
 // Employees: admin create, role, 1099/W2 toggle, timesheets, pay runs.
 // Timesheet entry uses the shared calendar (month + week views, no future
 // dates); the approval table below keeps the no-self-approval rule.
-// Pay rates live in employee_pay — RLS owner/admin ONLY. Managers see the
-// roster without rates; employees see only their own record/timesheets.
+// Visibility (0016): the roster is owner/admin ONLY — manager/member get an
+// access message (no roster, no employee count, no other people's PII/pay)
+// and no roster data is queried for them. Pay rates live in employee_pay —
+// RLS owner/admin ONLY. Linked profile names/photos come from
+// profiles_directory (no email/phone).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -55,7 +58,9 @@ export default function EmployeesPage() {
   const [tsStatusFilter, setTsStatusFilter] = useState("");
   const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
 
+  const isAdmin = Boolean(profile?.isAdmin);
   const load = useCallback(async () => {
+    if (!isAdmin) return; // roster is admin-only; query nothing
     const [e, t, p] = await Promise.all([
       supabase.from("employees").select("*").order("full_name"),
       supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
@@ -68,21 +73,19 @@ export default function EmployeesPage() {
       .map((r: Employee) => r.profile_id)
       .filter((id: string | null): id is string => Boolean(id));
     if (profileIds.length > 0) {
-      const [{ data: profs }, { data: nameRows }] = await Promise.all([
-        supabase.from("profiles").select("id, avatar_url").in("id", profileIds),
-        supabase.from("profiles")
-          .select("id, first_name, last_name, full_name, email")
-          .in("id", profileIds),
-      ]);
+      const { data: nameRows } = await supabase
+        .from("profiles_directory")
+        .select("id, first_name, last_name, full_name, avatar_url")
+        .in("id", profileIds);
       const map: Record<string, string | null> = {};
-      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
-        map[p.id] = p.avatar_url;
-      });
-      setPhotos(map);
       const names: Record<string, NameLike> = {};
-      (nameRows ?? []).forEach((p: { id: string } & NonNullable<NameLike>) => {
-        names[p.id] = p;
-      });
+      (nameRows ?? []).forEach(
+        (p: { id: string; avatar_url: string | null } & NonNullable<NameLike>) => {
+          map[p.id] = p.avatar_url;
+          names[p.id] = p;
+        }
+      );
+      setPhotos(map);
       setProfileNames(names);
     } else {
       setPhotos({});
@@ -90,13 +93,13 @@ export default function EmployeesPage() {
     }
     if (!t.error) setTimesheets(t.data ?? []);
     if (!p.error) setPayments(p.data ?? []);
-    if (profile?.isAdmin) {
+    if (isAdmin) {
       const { data } = await supabase.from("employee_pay").select("*");
       const map: Record<string, Pay> = {};
       (data ?? []).forEach((r: Pay) => { map[r.employee_id] = r; });
       setPay(map);
     }
-  }, [profile?.isAdmin]);
+  }, [isAdmin]);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
@@ -210,6 +213,29 @@ export default function EmployeesPage() {
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
+
+  if (!profile?.isAdmin) {
+    return (
+      <div className="mx-auto min-w-0 max-w-7xl">
+        <PageHeader title="Employees" />
+        <div className={card}>
+          <p className="text-sm text-slate-600">
+            The employee roster is available to owner/admin accounts only.
+            Your own profile, timesheet, and payments are in My Work.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-2">
+            <Link href="/settings/profile" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+              My Profile
+            </Link>
+            <Link href="/my-work" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+              My Work
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const active = employees.filter((e) => e.status === "active");
   // Approval queue excludes your own entries (no self-approval).
   const isOwnTs = (t: Timesheet) =>
@@ -256,7 +282,7 @@ export default function EmployeesPage() {
 
   return (
     <div className="mx-auto min-w-0 max-w-7xl">
-      <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Pay rates are visible to owner/admin only." />
+      <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Owner/admin only." />
       <p className="mb-6 flex flex-wrap gap-2">
         <Link href="/my-work" className={btnGhost}>My Work (my timesheet)</Link>
         <Link href="/expenses" className={btnGhost}>Expenses</Link>

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
 
 const supabase = createClient();
 
@@ -15,6 +17,8 @@ type Payment = {
   contracts: {
     contract_number: string | null;
   } | null;
+  // Vendor name from profiles_directory; email/company only for admin
+  // or the vendor themselves (0016: base profiles self/admin-only).
   profiles: {
     full_name: string | null;
     email: string | null;
@@ -32,6 +36,7 @@ function money(n: number | null) {
 }
 
 function PaymentsPage() {
+  const { profile, loading: profileLoading } = useProfile();
 
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,8 +47,9 @@ function PaymentsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
 
   useEffect(() => {
-    loadPayments();
-  }, []);
+    if (!profileLoading && profile) loadPayments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileLoading, profile?.id]);
 
   async function loadPayments() {
 
@@ -52,6 +58,8 @@ function PaymentsPage() {
       setLoading(true);
       setError(null);
 
+      // contract_payments RLS: admin org-wide, manager assigned-contract
+      // only, vendor own, member none (page also gates viewPayments).
       const { data, error } = await supabase
         .from("contract_payments")
         .select(`
@@ -62,19 +70,46 @@ function PaymentsPage() {
           vendor_id,
           contracts (
             contract_number
-          ),
-          profiles:vendor_id (
-            full_name,
-            email,
-            company
           )
         `)
-        .order("created_at", { ascending: false })
-        .returns<Payment[]>();
+        .order("created_at", { ascending: false });
 
       if (error) throw error;
 
-      setPayments(data || []);
+      const rows = data || [];
+      const vendorIds = Array.from(new Set(rows.map((r) => r.vendor_id).filter(Boolean))) as string[];
+      const vendorInfo = new Map<string, NonNullable<Payment["profiles"]>>();
+      if (vendorIds.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id, full_name, first_name, last_name")
+          .in("id", vendorIds);
+        (people ?? []).forEach((person) => vendorInfo.set(person.id, {
+          full_name: displayName(person, "Unknown Vendor"),
+          email: null,
+          company: null,
+        }));
+        // Email/company: admin (any vendor) or vendor viewing their own.
+        const emailIds = profile?.isAdmin
+          ? vendorIds
+          : vendorIds.filter((id) => id === profile?.id);
+        if (emailIds.length) {
+          const { data: details } = await supabase
+            .from("profiles")
+            .select("id, email, company")
+            .in("id", emailIds);
+          (details ?? []).forEach((row) => {
+            const info = vendorInfo.get(row.id) ?? { full_name: null, email: null, company: null };
+            info.email = row.email;
+            info.company = row.company;
+            vendorInfo.set(row.id, info);
+          });
+        }
+      }
+      setPayments(rows.map((r) => ({
+        ...r,
+        profiles: r.vendor_id ? vendorInfo.get(r.vendor_id) ?? null : null,
+      })) as unknown as Payment[]);
 
     } catch (err: any) {
 

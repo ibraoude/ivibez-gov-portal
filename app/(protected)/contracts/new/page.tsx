@@ -7,21 +7,27 @@ import { motion } from "framer-motion";
 import { createClient} from "@/lib/supabase/client"; // client-side supabase (session)
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import { FileSignature, DollarSign, CalendarRange, Users, Upload } from "lucide-react";
-import ProtectedPage from "@/components/auth/ProtectedPage";
+import Link from "next/link";
+import { useProfile } from "@/app/components/backoffice/shared";
+
+// Visibility (0016): contract creation is owner/admin/manager. A manager
+// creates contracts owned by themselves (owner_id is derived on the server
+// from the signed-in user; there is no owner picker to change). Members
+// (employees) cannot create contracts and never see amounts. The client
+// identifier field is admin-only.
 
 
 const supabase = createClient();
 
 export default function NewContractPage() {
-  return (
-    <ProtectedPage permission="manageOrganization">
-      <NewContractContent />
-    </ProtectedPage>
-  );
+  return <NewContractContent />;
 }
 
 function NewContractContent() {
   const router = useRouter();
+  const { profile, loading: profileLoading } = useProfile();
+  const isAdmin = Boolean(profile?.isAdmin);
+  const canCreate = Boolean(profile?.isManager); // owner/admin/manager
 
   const [loading, setLoading] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -70,8 +76,13 @@ function NewContractContent() {
       const body = new FormData();
       body.set("captchaToken", captchaToken); // secure-route will pick this up
 
-      // Send only fields the server needs (org_id and owner_id are derived)
-      Object.entries(form).forEach(([k, v]) => body.set(k, String(v ?? "")));
+      // Send only fields the server needs (org_id and owner_id are derived
+      // server-side from the signed-in user, so a manager's contract is
+      // always owned by the manager). Client ID is admin-only.
+      Object.entries(form).forEach(([k, v]) => {
+        if (k === "client_id" && !isAdmin) return;
+        body.set(k, String(v ?? ""));
+      });
       files.forEach((f) => body.append("files", f));
 
       // 3) POST to API with Authorization header so secure-route uses user-scoped Supabase
@@ -98,6 +109,32 @@ function NewContractContent() {
     }
   }
 
+  if (profileLoading) {
+    return <p className="p-8 text-slate-500">Loading…</p>;
+  }
+
+  if (!canCreate) {
+    return (
+      <div className="mx-auto max-w-3xl p-6">
+        <h1 className="text-2xl font-bold text-[#0a1f44]">Create New Contract</h1>
+        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-sm text-slate-600">
+            Only owner, admin, or manager accounts can create contracts.
+            Contracts assigned to you are on the contracts list.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3 text-sm">
+            <Link href="/contracts" className="font-semibold text-emerald-700 underline">
+              My assigned contracts
+            </Link>
+            <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+              My Work
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 py-12 px-6 dark:bg-black">
       <div className="mx-auto max-w-3xl rounded-2xl border border-gray-200 bg-white/90 p-10 shadow-xl backdrop-blur dark:border-white/10 dark:bg-white/5">
@@ -107,6 +144,7 @@ function NewContractContent() {
           </h1>
           <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Tracking ID will be generated automatically after submission.
+            Owner: {profile?.displayName ?? "you"} (assigned automatically).
           </p>
         </div>
 
@@ -178,16 +216,19 @@ function NewContractContent() {
             </div>
           </Section>
 
-          {/* Ownership */}
-          <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" />}>
-            {/* owner_id is derived on the server; org_id comes from profile.org_id */}
-            <Field
-              label="Client User ID"
-              name="client_id"
-              placeholder="UUID (optional)"
-              onChange={handleChange}
-            />
-          </Section>
+          {/* Ownership — owner_id is derived on the server from the
+              signed-in user (manager = owner, no picker); the client
+              identifier field is admin-only. */}
+          {isAdmin && (
+            <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" />}>
+              <Field
+                label="Client User ID"
+                name="client_id"
+                placeholder="UUID (optional)"
+                onChange={handleChange}
+              />
+            </Section>
+          )}
 
           {/* Files */}
           <Section title="Attachments" icon={<Upload className="h-5 w-5" />}>

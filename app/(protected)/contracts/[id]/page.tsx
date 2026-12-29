@@ -15,6 +15,17 @@ import VendorSubmissions from "@/components/contracts/VendorSubmissions";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
 import { CONTRACT_ACTIVITY_TYPES } from "@/lib/contracts/activity-types";
 import ContractActivityTimeline from "@/components/contracts/ContractActivityTimeline";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
+
+// Visibility (0016): reads go through contracts_visible — admin sees all,
+// manager/member only contracts assigned to them (owner_id), and
+// final_amount is null for members. The Financial Details section is not
+// rendered for anyone who is not owner/admin/manager, and final_amount /
+// client_id / admin_status are omitted from the update payload for
+// non-admins so masked values cannot overwrite stored ones. Owner/vendor
+// names come from profiles_directory (no email/phone); vendor assignment
+// is admin-only.
 
 type FormState = {
   contract_number: string;
@@ -28,12 +39,6 @@ type FormState = {
   client_id: string;
   status: string;
   admin_status: string;
-};
-
-type Vendor = {
-  id: string;
-  full_name: string | null;
-  email: string | null;
 };
 
 type ContractRow = {
@@ -50,12 +55,16 @@ type ContractRow = {
   status: string | null;
   admin_status: string | null;
   vendor_id: string | null;
-  vendor: Vendor | null;
+  owner_id: string | null;
 };
 
 export default function EditContractPage() {
   const router = useRouter();
   const supabase = createClient();
+  const { profile } = useProfile();
+  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const isAdmin = Boolean(profile?.isAdmin);
+  const [ownerName, setOwnerName] = useState<string | null>(null);
 
   // In the App Router, useParams() returns a record of route params (string | string[]).
   const params = useParams() as { id: string };
@@ -108,7 +117,7 @@ export default function EditContractPage() {
         setLoading(true);
 
         const { data, error } = await supabase
-          .from("contracts")
+          .from("contracts_visible")
           .select(`
             tracking_id,
             contract_number,
@@ -123,11 +132,7 @@ export default function EditContractPage() {
             status,
             admin_status,
             vendor_id,
-            vendor:profiles!contracts_vendor_id_fkey (
-              id,
-              full_name,
-              email
-            )
+            owner_id
           `)
           .eq("id", id)
           .single<ContractRow>();
@@ -149,11 +154,30 @@ export default function EditContractPage() {
           setSubmissionStatus(submission.completion_status);
         }
 
+        // Owner/vendor names via the directory view (names only — base
+        // profiles are self/admin-only under 0016).
+        const nameIds = [data.owner_id, data.vendor_id].filter(Boolean) as string[];
+        const names: Record<string, string> = {};
+        if (nameIds.length) {
+          const { data: people } = await supabase
+            .from("profiles_directory")
+            .select("id,full_name,first_name,last_name")
+            .in("id", nameIds);
+          (people ?? []).forEach((person: {
+            id: string; full_name: string | null;
+            first_name: string | null; last_name: string | null;
+          }) => {
+            names[person.id] = displayName(person, "Team member");
+          });
+        }
+
         if (!cancelled) {
           setTrackingId(data.tracking_id ?? null);
-
+          setOwnerName(
+            data.owner_id ? names[data.owner_id] ?? "Team member" : null
+          );
           setVendorName(
-            data.vendor?.full_name ?? data.vendor?.email ?? "Unnamed Vendor"
+            data.vendor_id ? names[data.vendor_id] ?? "Assigned vendor" : null
           );
 
           setOriginalStatus(contract.status ?? null);
@@ -213,12 +237,15 @@ export default function EditContractPage() {
       body.set("gov_type", form.gov_type ?? "");
       body.set("title", form.title ?? "");
       body.set("description", form.description ?? "");
-      body.set("final_amount", form.final_amount ?? "");
+      // Omit masked/admin-only fields for non-admins so an employee save
+      // cannot blank the stored amount, client, or admin stage. (API must
+      // treat a missing field as "unchanged" — see report caveat.)
+      if (canSeeValues) body.set("final_amount", form.final_amount ?? "");
       body.set("period_start", form.period_start ?? "");
       body.set("period_end", form.period_end ?? "");
-      body.set("client_id", form.client_id ?? "");
+      if (isAdmin) body.set("client_id", form.client_id ?? "");
       body.set("status", form.status ?? "");
-      body.set("admin_status", form.admin_status ?? "");
+      if (isAdmin) body.set("admin_status", form.admin_status ?? "");
 
       files.forEach((f) => body.append("files", f));
 
@@ -347,10 +374,18 @@ export default function EditContractPage() {
             </div>
           )}
 
-          <AssignVendor
-            contractId={id}
-            mode={vendorName ? "change" : "assign"}
-          />
+          {ownerName && (
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              <span className="font-medium">Contract owner:</span> {ownerName}
+            </p>
+          )}
+
+          {isAdmin && (
+            <AssignVendor
+              contractId={id}
+              mode={vendorName ? "change" : "assign"}
+            />
+          )}
 
         </div>
 
@@ -406,17 +441,20 @@ export default function EditContractPage() {
             />
           </Section>
 
-          {/* Financials */}
-          <Section title="Financial Details" icon={<DollarSign className="h-5 w-5" />}>
-            <Field
-              label="Final Amount"
-              name="final_amount"
-              type="number"
-              value={form.final_amount}
-              placeholder="e.g., 250000"
-              onChange={handleChange}
-            />
-          </Section>
+          {/* Financials — owner/admin/manager only; employees never see
+              contract amounts. */}
+          {canSeeValues && (
+            <Section title="Financial Details" icon={<DollarSign className="h-5 w-5" />}>
+              <Field
+                label="Final Amount"
+                name="final_amount"
+                type="number"
+                value={form.final_amount}
+                placeholder="e.g., 250000"
+                onChange={handleChange}
+              />
+            </Section>
+          )}
 
           {/* Period */}
           <Section title="Period of Performance" icon={<CalendarRange className="h-5 w-5" />}>
@@ -426,16 +464,18 @@ export default function EditContractPage() {
             </div>
           </Section>
 
-          {/* Ownership */}
-          <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" />}>
-            <Field
-              label="Client User ID"
-              name="client_id"
-              value={form.client_id}
-              placeholder="UUID (optional)"
-              onChange={handleChange}
-            />
-          </Section>
+          {/* Ownership — client identifier is admin-only. */}
+          {isAdmin && (
+            <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" />}>
+              <Field
+                label="Client User ID"
+                name="client_id"
+                value={form.client_id}
+                placeholder="UUID (optional)"
+                onChange={handleChange}
+              />
+            </Section>
+          )}
 
           {/* Status */}
           <Section title="Status" icon={<FileSignature className="h-5 w-5" />}>
@@ -455,19 +495,21 @@ export default function EditContractPage() {
                   { value: "terminated", label: "Terminated" },
                 ]}
               />
-              <Select
-                label="Admin Stage"
-                name="admin_status"
-                value={form.admin_status}
-                onChange={handleChange}
-                options={[
-                  { value: "", label: "Select" },
-                  { value: "awarded", label: "Awarded" },
-                  { value: "active", label: "Active" },
-                  { value: "completed", label: "Completed" },
-                  { value: "closed", label: "Closed" },
-                ]}
-              />
+              {isAdmin && (
+                <Select
+                  label="Admin Stage"
+                  name="admin_status"
+                  value={form.admin_status}
+                  onChange={handleChange}
+                  options={[
+                    { value: "", label: "Select" },
+                    { value: "awarded", label: "Awarded" },
+                    { value: "active", label: "Active" },
+                    { value: "completed", label: "Completed" },
+                    { value: "closed", label: "Closed" },
+                  ]}
+                />
+              )}
             </div>
           </Section>
 

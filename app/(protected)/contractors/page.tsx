@@ -52,8 +52,11 @@ export default function ContractorsPage() {
       .map((r: Contractor) => r.profile_id)
       .filter((id: string | null): id is string => Boolean(id));
     if (profileIds.length > 0) {
-      const { data: nameRows } = await supabase.from("profiles")
-        .select("id, first_name, last_name, full_name, email")
+      // Linked-login names via profiles_directory (0016: base profiles
+      // are self/admin-only; a manager managing their contractors still
+      // gets names, never email/phone).
+      const { data: nameRows } = await supabase.from("profiles_directory")
+        .select("id, first_name, last_name, full_name")
         .in("id", profileIds);
       const names: Record<string, NameLike> = {};
       (nameRows ?? []).forEach((r: { id: string } & NonNullable<NameLike>) => {

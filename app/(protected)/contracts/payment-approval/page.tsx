@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import Link from "next/link";
-import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
 
 const supabase = createClient();
 
@@ -13,14 +14,20 @@ type Contract = {
   title: string | null;
   final_amount: number | null;
   payment_status: string | null;
-  vendor: {
-    first_name: string | null;
-    last_name: string | null;
-    email: string | null;
-  } | null;
+  vendor_id: string | null;
+  vendor_name: string | null;
+  // Admin-only; never queried for managers (0016).
+  vendor_email: string | null;
 };
 
 function PaymentApprovalList() {
+  const { profile, loading: profileLoading } = useProfile();
+  // Payment amounts: owner/admin (org-wide) and manager (assigned
+  // contracts only). Members/employees are gated out BEFORE any amount
+  // query runs; contracts_visible also masks final_amount for them.
+  const canApprovePayments = Boolean(profile?.isManager); // owner/admin/manager
+  const isAdmin = Boolean(profile?.isAdmin);
+  const isManagerOnly = Boolean(profile?.isManagerOnly);
 
   const [pendingContracts, setPendingContracts] = useState<Contract[]>([]);
   const [paidContracts, setPaidContracts] = useState<Contract[]>([]);
@@ -30,75 +37,66 @@ function PaymentApprovalList() {
   const [paidTotal, setPaidTotal] = useState(0);
 
   useEffect(() => {
-    loadPendingContracts();
-    loadPaidContracts();
-  }, []);
+    if (profileLoading || !canApprovePayments || !profile) return;
+    loadContracts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileLoading, canApprovePayments, profile?.id, isManagerOnly, isAdmin]);
 
-  async function loadPendingContracts() {
+  async function loadContracts() {
+    if (!profile) return;
+    // contracts_visible scopes rows (admin org-wide, manager assigned);
+    // the explicit owner_id filter for managers also excludes rows the
+    // view returns because the manager happens to be vendor/client.
+    const base = () => {
+      let q = supabase
+        .from("contracts_visible")
+        .select("id, contract_number, title, final_amount, payment_status, vendor_id, owner_id, updated_at");
+      if (isManagerOnly) q = q.eq("owner_id", profile.id);
+      return q;
+    };
+    const [{ data: pending }, { data: paid }] = await Promise.all([
+      base().eq("payment_status", "pending"),
+      base().eq("payment_status", "paid").order("updated_at", { ascending: false }).limit(10),
+    ]);
 
-    const { data } = await supabase
-      .from("contracts")
-      .select(`
-        id,
-        contract_number,
-        title,
-        final_amount,
-        payment_status,
-        vendor:profiles (
-          first_name,
-          last_name,
-          email
-        )
-      `)
-      .eq("payment_status", "pending")
-      .returns<Contract[]>();
-
-       const rows = data || [];
-
-        setPendingContracts(rows);
-
-        const total = rows.reduce((sum, c) => {
-          return sum + (c.final_amount || 0);
-        }, 0);
-
-        setPendingTotal(total);
+    const all = [...(pending ?? []), ...(paid ?? [])];
+    const vendorIds = Array.from(new Set(all.map((c) => c.vendor_id).filter(Boolean))) as string[];
+    const vendorNames = new Map<string, string>();
+    const vendorEmails = new Map<string, string>();
+    if (vendorIds.length) {
+      const { data: people } = await supabase
+        .from("profiles_directory")
+        .select("id, full_name, first_name, last_name")
+        .in("id", vendorIds);
+      (people ?? []).forEach((person) =>
+        vendorNames.set(person.id, displayName(person, "Vendor")));
+      if (isAdmin) {
+        const { data: emails } = await supabase
+          .from("profiles")
+          .select("id, email")
+          .in("id", vendorIds);
+        (emails ?? []).forEach((row) => {
+          if (row.email) vendorEmails.set(row.id, row.email);
+        });
       }
+    }
+    const decorate = (rows: typeof all): Contract[] => rows.map((c) => ({
+      ...c,
+      vendor_name: c.vendor_id ? vendorNames.get(c.vendor_id) ?? "Vendor" : null,
+      vendor_email: c.vendor_id ? vendorEmails.get(c.vendor_id) ?? null : null,
+    }));
 
-  async function loadPaidContracts() {
-
-    const { data } = await supabase
-      .from("contracts")
-      .select(`
-        id,
-        contract_number,
-        title,
-        final_amount,
-        payment_status,
-        vendor:profiles (
-          first_name,
-          last_name,
-          email
-        )
-      `)
-      .eq("payment_status", "paid")
-      .order("updated_at", { ascending: false })
-      .limit(10)
-      .returns<Contract[]>();
-
-    const rows = data || [];
-
-    setPaidContracts(rows);
-
-    const total = rows.reduce((sum, c) => {
-      return sum + (c.final_amount || 0);
-    }, 0);
-
-    setPaidTotal(total);
+    const pendingRows = decorate(pending ?? []);
+    const paidRows = decorate(paid ?? []);
+    setPendingContracts(pendingRows);
+    setPaidContracts(paidRows);
+    setPendingTotal(pendingRows.reduce((sum, c) => sum + (c.final_amount || 0), 0));
+    setPaidTotal(paidRows.reduce((sum, c) => sum + (c.final_amount || 0), 0));
   }
 
   const filteredPaid = paidContracts.filter((c) => {
 
-    const vendorName = `${c.vendor?.first_name ?? ""} ${c.vendor?.last_name ?? ""}`.toLowerCase();
+    const vendorName = (c.vendor_name ?? "").toLowerCase();
 
     return (
       c.contract_number?.toLowerCase().includes(search.toLowerCase()) ||
@@ -107,12 +105,32 @@ function PaymentApprovalList() {
 
   });
 
+  if (profileLoading) {
+    return <div className="p-6 text-sm text-gray-500">Loading…</div>;
+  }
+  if (!canApprovePayments) {
+    return (
+      <div className="mx-auto max-w-3xl p-6">
+        <h1 className="text-2xl font-semibold">Payment Approvals</h1>
+        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-sm text-slate-600">
+            Payment approvals are available to owner, admin, and manager
+            accounts only. Contracts assigned to you are on the contracts list.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="p-6 space-y-8">
 
       <h1 className="text-2xl font-semibold">
         Payment Approvals
       </h1>
+      {isManagerOnly && (
+        <p className="text-sm text-gray-600">Showing contracts assigned to you.</p>
+      )}
 
       <div className="grid grid-cols-3 gap-4">
 
@@ -163,7 +181,7 @@ function PaymentApprovalList() {
 
             {pendingContracts.map((c) => {
 
-              const vendorName = `${c.vendor?.first_name ?? ""} ${c.vendor?.last_name ?? ""}`;
+              const vendorName = c.vendor_name ?? "—";
 
               return (
                 <tr key={c.id} className="border-t">
@@ -187,7 +205,7 @@ function PaymentApprovalList() {
                     </div>
 
                     <div className="text-xs text-gray-500">
-                      {c.vendor?.email}
+                      {isAdmin ? c.vendor_email ?? "" : ""}
                     </div>
 
                   </td>
@@ -270,7 +288,7 @@ function PaymentApprovalList() {
 
               {filteredPaid.map((c) => {
 
-                const vendorName = `${c.vendor?.first_name ?? ""} ${c.vendor?.last_name ?? ""}`;
+                const vendorName = c.vendor_name ?? "—";
 
                 return (
                   <tr key={c.id} className="border-t">
@@ -294,7 +312,7 @@ function PaymentApprovalList() {
                       </div>
 
                       <div className="text-xs text-gray-500">
-                        {c.vendor?.email}
+                        {isAdmin ? c.vendor_email ?? "" : ""}
                       </div>
 
                     </td>
@@ -333,10 +351,7 @@ function PaymentApprovalList() {
 }
 
 export default function Page() {
-
-  return (
-    <ProtectedPage permission="manageOrganization">
-      <PaymentApprovalList />
-    </ProtectedPage>
-  );
+  // No ProtectedPage manageOrganization gate: that excluded managers.
+  // PaymentApprovalList gates by profile (member out, manager assigned).
+  return <PaymentApprovalList />;
 }

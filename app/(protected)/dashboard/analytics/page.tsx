@@ -87,7 +87,8 @@ function AnalyticsPageContent() {
     setLoadError(null);
 
     const { data, error } = await supabase
-      .from('contracts')
+      // contracts_visible: manager assigned-only, final_amount masked for member.
+      .from('contracts_visible')
       .select('id,title,status,gov_type,final_amount,created_at,updated_at')
       .order('created_at', { ascending: false })
 

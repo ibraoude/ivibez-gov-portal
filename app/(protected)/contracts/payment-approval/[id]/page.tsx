@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useParams, useRouter } from "next/navigation";
-import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useProfile } from "@/app/components/backoffice/shared";
 
 
 
@@ -17,69 +17,118 @@ type Contract = {
 };
 
 export default function Page() {
-  return (
-    <ProtectedPage permission="manageOrganization">
-      <PaymentApprovalPage />
-    </ProtectedPage>
-  );
+  // Profile gate inside (member out, manager assigned-only); the old
+  // manageOrganization permission excluded managers entirely.
+  return <PaymentApprovalPage />;
 }
 function PaymentApprovalPage() {
   const supabase = createClient();
   const params = useParams();
   const router = useRouter();
   const contractId = params?.id as string;
+  const { profile, loading: profileLoading } = useProfile();
+  // Amounts: owner/admin org-wide, manager assigned-only, member gated
+  // out before any amount query (contracts_visible masks it regardless).
+  const canApprovePayments = Boolean(profile?.isManager);
+  const isManagerOnly = Boolean(profile?.isManagerOnly);
 
   const [contract, setContract] = useState<Contract | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [reference, setReference] = useState("");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
+    if (profileLoading || !canApprovePayments || !profile) return;
     loadContract();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileLoading, canApprovePayments, profile?.id, contractId]);
 
   async function loadContract() {
-    const { data } = await supabase
-      .from("contracts")
-      .select("id, contract_number, title, final_amount, vendor_id, payment_status")
-      .eq("id", contractId)
-      .single();
-
+    if (!profile) return;
+    let q = supabase
+      .from("contracts_visible")
+      .select("id, contract_number, title, final_amount, vendor_id, payment_status, owner_id")
+      .eq("id", contractId);
+    // Manager: assigned contracts only (also excludes view rows returned
+    // because the manager is the vendor/client on someone else's contract).
+    if (isManagerOnly) q = q.eq("owner_id", profile.id);
+    const { data } = await q.maybeSingle();
+    if (!data) setNotFound(true);
     setContract(data);
   }
 
   async function markPaid() {
+    if (!profile || !contract) return;
     setSaving(true);
+    setError("");
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    await supabase
-      .from("contracts")
+    // Through the view write trigger; .select() proves the row changed
+    // (a manager on an unassigned contract would match 0 rows).
+    const { data: updatedRows, error: updErr } = await supabase
+      .from("contracts_visible")
       .update({
         payment_status: "paid",
         paid_at: new Date().toISOString(),
-        paid_by: user?.id,
+        paid_by: profile.id,
       })
-      .eq("id", contractId);
+      .eq("id", contractId)
+      .select("id");
+
+    if (updErr || !updatedRows?.length) {
+      setSaving(false);
+      setError(updErr?.message || "That contract is not assigned to you, so it was not marked paid.");
+      return;
+    }
 
     await supabase.from("contract_activity").insert({
       contract_id: contractId,
-      actor_id: user?.id,
-      actor_email: user?.email,
+      actor_id: profile.id,
+      actor_email: profile.email,
       activity_type: "payment_marked_paid",
       note: `Payment completed. Ref: ${reference}`,
     });
 
     setSaving(false);
-
     router.push("/contracts");
+  }
+
+  if (profileLoading) {
+    return <div className="p-6 text-sm text-gray-500">Loading…</div>;
+  }
+  if (!canApprovePayments) {
+    return (
+      <div className="mx-auto max-w-3xl p-6">
+        <h1 className="text-2xl font-semibold">Payment Approval</h1>
+        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-sm text-slate-600">
+            Payment approvals are available to owner, admin, and manager
+            accounts only. Contracts assigned to you are on the contracts list.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  if (notFound) {
+    return (
+      <div className="mx-auto max-w-3xl p-6">
+        <h1 className="text-2xl font-semibold">Payment Approval</h1>
+        <p className="mt-4 text-sm text-slate-600">
+          Contract not found{isManagerOnly ? " or not assigned to you" : ""}.
+        </p>
+      </div>
+    );
   }
 
   return (
     <div className="max-w-3xl p-6 space-y-6">
       <h1 className="text-2xl font-semibold">Payment Approval</h1>
 
+      {error && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
       <div className="rounded-xl border bg-white p-6 space-y-4">
         <div>
           <div className="text-xs text-gray-500">Contract</div>

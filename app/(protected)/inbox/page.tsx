@@ -50,7 +50,9 @@ export default function InboxPage() {
 
   async function addToCrm(m: Msg) {
     if (!profile?.org_id) { setError("Your account has no organization yet."); return; }
-    const { data, error: err } = await supabase.from("crm_contacts").insert({
+    // Through the view (0016 write triggers) so manager INSERT...RETURNING
+    // works the same as admin; owner_id is the caller either way.
+    const { data, error: err } = await supabase.from("crm_contacts_visible").insert({
       org_id: profile.org_id, kind: "lead", name: m.name, company: m.company,
       email: m.email, phone: m.phone, source: "website",
       service_interest: m.service, status: "new", owner_id: profile.id, created_by: profile.id,

@@ -31,7 +31,7 @@ type Invitation = {
   expires_at?: string | null;
   accepted_at?: string | null;
   revoked_at?: string | null;
-  inviter?: { email?: string } | null; // mapped from profiles
+  inviter?: { email?: string } | null; // display label: inviter name from profiles_directory
   org_name?: string | null; // mapped from organizations
 };
 
@@ -240,16 +240,21 @@ function InvitationManagementPageContent() {
       } else {
         const list = (data ?? []) as Invitation[];
 
-        // Map inviter emails
+        // Map inviter names via profiles_directory (0016: base profiles
+        // are self/admin-only, so a manager inviter's email lookup would
+        // return nothing; names are the directory-safe label).
         const inviterIds = [...new Set(list.map((r) => r.invited_by).filter(Boolean))] as string[];
         let inviterEmailById: Record<string, string> = {};
         if (inviterIds.length) {
           const { data: profs } = await supabase
-            .from('profiles')
-            .select('id, email')
+            .from('profiles_directory')
+            .select('id, full_name, first_name, last_name')
             .in('id', inviterIds);
           inviterEmailById =
-            Object.fromEntries((profs ?? []).map((p: any) => [p.id, p.email])) ?? {};
+            Object.fromEntries((profs ?? []).map((p: any) => [
+              p.id,
+              [p.first_name, p.last_name].filter(Boolean).join(' ') || p.full_name || '',
+            ])) ?? {};
         }
 
         const orgIds = [...new Set(list.map((r) => r.org_id).filter(Boolean))] as string[];

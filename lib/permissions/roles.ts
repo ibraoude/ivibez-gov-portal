@@ -147,28 +147,23 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       uploadDocuments: true,
       viewPayments: true,
     },
+    // Manager: assigned work only (RLS/views scope rows; labels say
+    // "Assigned" in the UI). No Employees/Contractors roster, Team,
+    // Members, Profiles or Billing — headcounts and roster PII are
+    // owner/admin only. Timesheets/Expenses approval links stay.
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
+      { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
-      { label: "Employees", href: "/employees", group: "People" },
-      { label: "My Timesheet", href: "/my-work", group: "Finance" },
-      { label: "Expenses", href: "/expenses", group: "Finance" },
-      { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
-      { label: "Contractors", href: "/contractors", group: "People" },
-      { label: "Members", href: "/dashboard/members", group: "People" },
-      { label: "Invitations", href: "/invitations", group: "People" },
-      { label: "My Requests", href: "/requests", group: "My Portal" },
-      { label: "Membership Requests", href: "/dashboard/membership-requests", group: "People" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Billing", href: "/billing/payments", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
-      { label: "Team", href: "/team", group: "People" },
+      { label: "My Work", href: "/my-work", group: "Finance" },
+      { label: "Expenses", href: "/expenses", group: "Finance" },
+      { label: "Timesheets", href: "/my-work#timesheet-approvals", group: "Finance" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -183,24 +178,25 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       viewReports: true,
       readOnly: false,
       viewDashboard: true,
-      viewContracts: false ,
+      viewContracts: true, // assigned only, amounts masked by view
       submitCompletion: false,
       uploadDocuments: false,
       viewPayments: false,
     },
+    // Employee (member): own/assigned work only, no dollar values, no
+    // headcounts, no roster PII. CRM + Contracts stay (assigned, masked
+    // views); Proposals/Reports/Employees/Team/Inbox/Billing/Payments/
+    // Email Log/Audit are not in employee nav — assigned proposals are
+    // reached from the dashboard. viewReports stays true above because
+    // the dashboard/contracts pages gate on it; nav + RLS/views are the
+    // real boundary.
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
-      { label: "CRM", href: "/crm", group: "CRM & Requests" },
-      { label: "Proposals", href: "/proposals", group: "Operations" },
-      { label: "Employees", href: "/employees", group: "People" },
-      { label: "My Timesheet", href: "/my-work", group: "Finance" },
+      { label: "My Work", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
-      { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
+      { label: "CRM", href: "/crm", group: "CRM & Requests" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
-      { label: "Team", href: "/team", group: "People" },
+      { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],

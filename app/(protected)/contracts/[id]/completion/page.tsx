@@ -30,17 +30,25 @@ function CompletionForm() {
     try {
       setLoading(true);
 
-      const { error } = await supabase
-        .from("contracts")
+      // Through contracts_visible: an assigned member has no base-table
+      // SELECT, so a base UPDATE would silently match 0 rows. The view
+      // trigger re-checks assignment; .select() proves a row changed.
+      const { data: updatedRows, error } = await supabase
+        .from("contracts_visible")
         .update({
           status: "work_submitted",
           deliverables_submitted: true,
           submitted_at: new Date().toISOString(),
         })
-        .eq("id", contractId);
+        .eq("id", contractId)
+        .select("id");
 
       if (error) {
         alert(error.message);
+        return;
+      }
+      if (!updatedRows?.length) {
+        alert("That contract is not assigned to you, so nothing was submitted.");
         return;
       }
 

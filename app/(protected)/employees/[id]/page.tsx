@@ -3,10 +3,13 @@
 // Employee profile detail: photo, role/contact/employment type, timesheet
 // history and expense history for one employee. Read-only — editing,
 // timesheet entry (shared calendar) and approvals stay on /employees,
-// which this page does not touch. RLS decides who can see the row at
-// all; pay rate is queried and shown ONLY for owner/admin (profile.isAdmin)
-// and employee_pay RLS enforces the same server-side, so managers and
-// employees never receive it.
+// which this page does not touch.
+// Visibility (0016): owner/admin, or the employee themselves
+// (profile_id = signed-in user) ONLY. Anyone else gets an access message
+// and no history/PII is queried or rendered for them. Pay rate is queried
+// and shown ONLY for owner/admin (profile.isAdmin) and employee_pay RLS
+// enforces the same server-side. Linked profile name/photo come from
+// profiles_directory (no email/phone).
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -51,6 +54,7 @@ export default function EmployeeProfilePage() {
   const [pay, setPay] = useState<Pay | null>(null);
   const [expensesMissing, setExpensesMissing] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [error, setError] = useState("");
   const [openingReceiptId, setOpeningReceiptId] = useState<string | null>(null);
 
@@ -68,19 +72,28 @@ export default function EmployeeProfilePage() {
       setLoaded(true);
       return;
     }
+    // Admin or self only — stop before querying history/PII for anyone else.
+    if (!profile.isAdmin && emp.profile_id !== profile.id) {
+      setDenied(true);
+      setEmployee(null);
+      setLoaded(true);
+      return;
+    }
+    setDenied(false);
     setEmployee(emp as Employee);
     setError("");
 
     // Photo, fetched separately: before migration 0008 avatar_url may not
     // exist — then the initials avatar shows.
     if (emp.profile_id) {
-      const [{ data: p }, { data: nameRow }] = await Promise.all([
-        supabase.from("profiles").select("avatar_url").eq("id", emp.profile_id).maybeSingle(),
-        supabase.from("profiles")
-          .select("first_name, last_name, full_name, email")
-          .eq("id", emp.profile_id).maybeSingle(),
-      ]);
-      setPhoto((p as { avatar_url?: string | null } | null)?.avatar_url ?? null);
+      const { data: nameRow } = await supabase
+        .from("profiles_directory")
+        .select("first_name, last_name, full_name, avatar_url")
+        .eq("id", emp.profile_id)
+        .maybeSingle();
+      setPhoto(
+        (nameRow as { avatar_url?: string | null } | null)?.avatar_url ?? null
+      );
       setProfileDisplayName(hasRealName(nameRow) ? displayName(nameRow) : null);
     } else {
       setPhoto(null);
@@ -164,12 +177,26 @@ export default function EmployeeProfilePage() {
         <ErrorNote error={error} />
         <div className={card}>
           <p className="text-sm text-slate-600">
-            This employee was not found, or you do not have access to their
-            record.
+            {denied
+              ? "Employee records are available to owner/admin accounts, or to the employee themselves. Your own profile and timesheet are in My Work."
+              : "This employee was not found, or you do not have access to their record."}
           </p>
-          <Link href="/employees" className={`${btnGhost} mt-4 inline-flex min-h-11 items-center`}>
-            ← Back to employees
-          </Link>
+          <p className="mt-4 flex flex-wrap gap-2">
+            {profile?.isAdmin ? (
+              <Link href="/employees" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                ← Back to employees
+              </Link>
+            ) : (
+              <>
+                <Link href="/settings/profile" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                  My Profile
+                </Link>
+                <Link href="/my-work" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                  My Work
+                </Link>
+              </>
+            )}
+          </p>
         </div>
       </div>
     );
@@ -189,9 +216,15 @@ export default function EmployeeProfilePage() {
   return (
     <div className="mx-auto min-w-0 max-w-7xl">
       <p className="mb-4">
-        <Link href="/employees" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
-          ← Back to employees
-        </Link>
+        {profile?.isAdmin ? (
+          <Link href="/employees" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+            ← Back to employees
+          </Link>
+        ) : (
+          <Link href="/my-work" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+            ← My Work
+          </Link>
+        )}
       </p>
       <PageHeader
         title={employeeName}
@@ -317,11 +350,23 @@ export default function EmployeeProfilePage() {
           )}
           <p className="px-5 py-3 text-xs text-slate-500">
             Showing the latest {Math.min(timesheets.length, 100)} entries.
-            Entry and approvals stay on{" "}
-            <Link href="/employees" className="font-semibold text-emerald-700 underline">
-              Employees
-            </Link>
-            .
+            {profile?.isAdmin ? (
+              <>
+                Entry and approvals stay on{" "}
+                <Link href="/employees" className="font-semibold text-emerald-700 underline">
+                  Employees
+                </Link>
+                .
+              </>
+            ) : (
+              <>
+                Entry stays in{" "}
+                <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+                  My Work
+                </Link>
+                .
+              </>
+            )}
           </p>
         </section>
 

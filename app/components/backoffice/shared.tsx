@@ -21,12 +21,44 @@ export type Profile = {
   /** Actual full name; full email only when no name is on file. */
   displayName: string;
   isAdmin: boolean; // owner/admin (or platform admin) — pay rates, deletes
-  isManager: boolean; // owner/admin/manager
+  isManager: boolean; // owner/admin/manager (unchanged semantics: includes admin)
+  isEmployee: boolean; // role === "member"
+  isManagerOnly: boolean; // role === "manager" (not owner/admin/platform)
+  isPlatformAdmin: boolean;
+  /** Admin-also-employee wearing the employee hat (ClientShell toggle). */
+  employeeView: boolean;
+  /** May see dollar values. Owner/admin/manager (manager: assigned rows
+   *  only, scoped by RLS/views) — but never in employee view. */
+  canSeeValues: boolean;
+  /** May see org-wide dollar values (owner/admin/platform, not employee view). */
+  canSeeAllValues: boolean;
+  /** May see headcounts (employees/contractors). Owner/admin/platform only,
+   *  not manager, and not in employee view. */
+  canSeeCounts: boolean;
 };
+
+function readEmployeeView(): boolean {
+  try { return window.localStorage.getItem("ivibez-view") === "employee"; }
+  catch { return false; }
+}
 
 export function useProfile() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [employeeView, setEmployeeView] = useState(false);
+  // ClientShell's Admin/Employee toggle writes localStorage and fires this
+  // event (same-tab storage events don't fire), so value/count visibility
+  // flips immediately without a reload.
+  useEffect(() => {
+    const sync = () => setEmployeeView(readEmployeeView());
+    sync();
+    window.addEventListener("ivibez-view-change", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("ivibez-view-change", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -62,6 +94,13 @@ export function useProfile() {
           }),
           isAdmin: role === "owner" || role === "admin",
           isManager: role === "owner" || role === "admin" || role === "manager",
+          isEmployee: role === "member",
+          isManagerOnly: role === "manager",
+          isPlatformAdmin: platformAdmin,
+          employeeView: readEmployeeView(),
+          canSeeValues: false, // recomputed by the employeeView effect below
+          canSeeAllValues: false,
+          canSeeCounts: false,
         });
       } finally {
         if (!cancelled) setLoading(false);
@@ -69,7 +108,22 @@ export function useProfile() {
     })();
     return () => { cancelled = true; };
   }, []);
-  return { profile, loading };
+  // Derive visibility flags from role + current view. Employee view masks
+  // values/counts even for an admin; a plain member never sees them.
+  const effective: Profile | null = profile
+    ? {
+        ...profile,
+        employeeView,
+        canSeeValues:
+          !employeeView &&
+          (profile.role === "owner" || profile.role === "admin" || profile.role === "manager"),
+        canSeeAllValues:
+          !employeeView && (profile.role === "owner" || profile.role === "admin"),
+        canSeeCounts:
+          !employeeView && (profile.role === "owner" || profile.role === "admin"),
+      }
+    : null;
+  return { profile: effective, loading };
 }
 
 export const input =

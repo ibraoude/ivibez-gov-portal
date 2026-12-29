@@ -1,5 +1,17 @@
 'use client';
 
+// Visibility (0016): reads go through service_requests_visible and
+// contracts_visible — admin sees all, manager/member only rows assigned to
+// them, form_data is {} and final_amount is null for members. Dollar
+// values (portfolio total, final amount, amount editing, CSV export,
+// compliance report generation) are hidden for anyone who is not
+// owner/admin/manager. Assignee names come from profiles_directory (no
+// email/phone); only admin can (re)assign a request. Writes go through
+// the *_visible views for ALL roles (0016 section 7 INSTEAD OF triggers):
+// a member base-table UPDATE matches 0 rows and the trigger preserves
+// masked final_amount/form_data. Platform admins count
+// as owner, matching useProfile.
+
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -40,6 +52,15 @@ interface ServiceRequest {
   title: string;
   created_at: string;
   awarded?: boolean;
+  assigned_to?: string | null;
+}
+
+interface DirectoryPerson {
+  id: string;
+  full_name: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  role: string | null;
 }
 
 interface GovernmentContract {
@@ -70,6 +91,8 @@ export default function RequestsPage() {
 
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [contracts, setContracts] = useState<GovernmentContract[]>([]);
+  const [people, setPeople] = useState<DirectoryPerson[]>([]);
+  const [assignError, setAssignError] = useState('');
 
   // Filters
   const [filters, setFilters] = useState({
@@ -98,11 +121,17 @@ export default function RequestsPage() {
 
         const authUser = session.user;
 
-        const { data: profile, error: profileError } = await supabase
-          .from('profiles')
-          .select('role, org_id, first_name, last_name, full_name')
-          .eq('id', authUser.id)
-          .single();
+        const [{ data: profile, error: profileError }, ...adminChecks] =
+          await Promise.all([
+            supabase
+              .from('profiles')
+              .select('role, org_id, first_name, last_name, full_name')
+              .eq('id', authUser.id)
+              .single(),
+            supabase.from('admin_users').select('user_id').eq('user_id', authUser.id).maybeSingle(),
+            supabase.from('platform_admins').select('user_id').eq('user_id', authUser.id).maybeSingle(),
+            supabase.from('app_admins').select('user_id').eq('user_id', authUser.id).maybeSingle(),
+          ]);
 
         if (profileError || !profile) {
           console.error('Profile not found:', profileError);
@@ -113,25 +142,44 @@ export default function RequestsPage() {
         setUser({
           id: authUser.id,
           email: authUser.email!,
-          role: (profile.role ?? 'client') as Role,
+          role: (adminChecks.some((r) => r.data)
+            ? 'owner'
+            : profile.role ?? 'client') as Role,
           org_id: profile.org_id ?? null,
           first_name: profile.first_name ?? null,
           last_name: profile.last_name ?? null,
           full_name: profile.full_name ?? null,
         });
 
-        await Promise.all([fetchRequests(), fetchContracts()]);
+        await Promise.all([
+          fetchRequests(),
+          fetchContracts(),
+          fetchPeople(profile.org_id ?? null),
+        ]);
       } finally {
         setLoading(false);
       }
     })();
   }, [router]);
 
+  async function fetchPeople(orgId: string | null) {
+    try {
+      let q = supabase
+        .from('profiles_directory')
+        .select('id,full_name,first_name,last_name,role');
+      if (orgId) q = q.eq('org_id', orgId);
+      const { data } = await q.order('full_name');
+      setPeople((data ?? []) as DirectoryPerson[]);
+    } catch {
+      setPeople([]);
+    }
+  }
+
   async function fetchRequests() {
     try {
       const { data, error } = await supabase
-        .from("service_requests")
-        .select("id,tracking_id,gov_type,gov_entity_type,gov_entity_name,solicitation_number,status,title,created_at,awarded")
+        .from("service_requests_visible")
+        .select("id,tracking_id,gov_type,gov_entity_type,gov_entity_name,solicitation_number,status,title,created_at,awarded,assigned_to")
         .order("created_at", { ascending: false })
         .returns<ServiceRequest[]>();   // ✅ FIX
 
@@ -146,24 +194,24 @@ export default function RequestsPage() {
 
   async function fetchContracts() {
     try {
+      // contracts_visible has no FK embed to service_requests; the contract
+      // row itself carries tracking_id/gov_type/title.
       const { data, error } = await supabase
-        .from('contracts')
+        .from('contracts_visible')
         .select(`
           id,
           service_request_id,
           contract_number,
+          tracking_id,
+          gov_type,
+          title,
           final_amount,
           period_of_performance,
           progress_percentage,
           last_updated,
           admin_status,
           status,
-          created_at,
-          service_requests!contracts_service_request_id_fkey (
-            tracking_id,
-            gov_type,
-            title
-          )
+          created_at
         `)
         .order('created_at', { ascending: false });
 
@@ -171,9 +219,11 @@ export default function RequestsPage() {
 
       const normalized = (data || []).map((row: any) => ({
         ...row,
-        service_requests: Array.isArray(row.service_requests)
-          ? row.service_requests[0] ?? null
-          : row.service_requests ?? null,
+        service_requests: {
+          tracking_id: row.tracking_id,
+          gov_type: row.gov_type,
+          title: row.title,
+        },
       }));
       setContracts(normalized);
     } catch (e) {
@@ -256,12 +306,53 @@ export default function RequestsPage() {
       });
   /* ---------- actions ---------- */
 
+  function personName(id: string | null | undefined) {
+    if (!id) return 'Unassigned';
+    if (user && id === user.id) return 'You';
+    const person = people.find((person) => person.id === id);
+    if (!person) return 'Team member';
+    return (
+      [person.first_name, person.last_name].filter(Boolean).join(' ') ||
+      person.full_name ||
+      'Team member'
+    );
+  }
+
+  // Admin-only assignment, through the view write trigger (admin passes
+  // its re-check; a non-admin caller is rejected by the trigger/guard).
+  async function assignRequest(requestId: string, assignedTo: string) {
+    setAssignError('');
+    const { data: updatedRows, error } = await supabase
+      .from('service_requests_visible')
+      .update({ assigned_to: assignedTo || null })
+      .eq('id', requestId)
+      .select('id');
+    if (error) {
+      setAssignError(`Could not assign request: ${error.message}`);
+      return;
+    }
+    if (!updatedRows?.length) {
+      setAssignError('Could not assign request: not found or not yours to assign.');
+      return;
+    }
+    setRequests((prev) =>
+      prev.map((r) =>
+        r.id === requestId ? { ...r, assigned_to: assignedTo || null } : r
+      )
+    );
+  }
+
   async function updateContractAmount(id: string) {
     if (editedAmount == null) return;
+    // Amount editing is owner/admin/manager only (UI hides it for members;
+    // the view trigger also preserves final_amount against member writes).
+    if (!user || !['owner', 'admin', 'manager'].includes(user.role)) return;
     setSaving(true);
     try {
-      const { error } = await supabase.from('contracts').update({ final_amount: editedAmount }).eq('id', id);
+      const { data: updatedRows, error } = await supabase
+        .from('contracts_visible').update({ final_amount: editedAmount }).eq('id', id).select('id');
       if (error) throw error;
+      if (!updatedRows?.length) throw new Error('Contract not assigned to you');
       setContracts((prev) => prev.map((c) => (c.id === id ? { ...c, final_amount: editedAmount } : c)));
       setEditingId(null);
     } catch (e) {
@@ -274,11 +365,13 @@ export default function RequestsPage() {
 
   async function updateContractStatus(id: string, status: ContractStatus) {
     try {
-      const { error } = await supabase
-        .from('contracts')
+      const { data: updatedRows, error } = await supabase
+        .from('contracts_visible')
         .update({ status, last_updated: new Date().toISOString() })
-        .eq('id', id);
+        .eq('id', id)
+        .select('id');
       if (error) throw error;
+      if (!updatedRows?.length) throw new Error('Contract not assigned to you');
 
       // best-effort audit (non-blocking)
       try {
@@ -381,6 +474,9 @@ export default function RequestsPage() {
   }
   const firstName = greetingFirstName(user, 'there');
   const isAdminRole = ['owner','admin','manager'].includes(user.role); // New Request is public-side only; admin manages list
+  const isAdmin = ['owner', 'admin'].includes(user.role);
+  const canSeeValues = isAdminRole; // owner/admin/manager; member sees no $
+  const isEmployee = user.role === 'member';
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -429,27 +525,31 @@ export default function RequestsPage() {
                 Monitor contract health, timelines, documentation readiness, and audit traceability.
               </p>
             </div>
-            <div className="flex gap-3">
-              <button
-                onClick={exportPortfolioCSV}
-                className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
-              >
-                <Download className="h-4 w-4" />
-                Export CSV
-              </button>
-              <button
-                onClick={generateComplianceReport}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-              >
-                Generate Compliance Report
-              </button>
-            </div>
+            {canSeeValues && (
+              <div className="flex gap-3">
+                <button
+                  onClick={exportPortfolioCSV}
+                  className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
+                >
+                  <Download className="h-4 w-4" />
+                  Export CSV
+                </button>
+                <button
+                  onClick={generateComplianceReport}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                >
+                  Generate Compliance Report
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
         {/* KPIs */}
-        <section className="grid gap-4 md:grid-cols-5">
-          <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
+        <section className={`grid gap-4 ${canSeeValues ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
+          {canSeeValues && (
+            <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
+          )}
           <KPI title="Active Contracts" value={activeCount} />
           <KPI title="Expiring ≤ 60 Days" value={expiringSoonCount} />
           <KPI title="Behind Schedule" value={behindScheduleCount} />
@@ -575,12 +675,14 @@ export default function RequestsPage() {
                         <h3 className="text-lg font-semibold">
                           {c.contract_number || c.service_requests?.tracking_id || c.id}
                         </h3>
-                        <p className="text-sm text-gray-600">
-                          Final Amount:{' '}
-                          <span className="font-medium text-gray-900">
-                            {c.final_amount != null ? `$${c.final_amount.toLocaleString()}` : '—'}
-                          </span>
-                        </p>
+                        {canSeeValues && (
+                          <p className="text-sm text-gray-600">
+                            Final Amount:{' '}
+                            <span className="font-medium text-gray-900">
+                              {c.final_amount != null ? `$${c.final_amount.toLocaleString()}` : '—'}
+                            </span>
+                          </p>
+                        )}
                         <p className="text-sm text-gray-600">
                           Admin Status: <span className="text-gray-800">{c.admin_status || '—'}</span>
                         </p>
@@ -591,7 +693,8 @@ export default function RequestsPage() {
                           </span>
                         </p>
 
-                        {/* Inline amount edit */}
+                        {/* Inline amount edit — owner/admin/manager only */}
+                        {canSeeValues && (
                         <div className="mt-2">
                           {editingId === c.id ? (
                             <div className="flex items-center gap-2">
@@ -625,6 +728,7 @@ export default function RequestsPage() {
                             </button>
                           )}
                         </div>
+                        )}
                       </div>
 
                       {/* Right (actions + progress) */}
@@ -725,7 +829,9 @@ export default function RequestsPage() {
         {/* Recent service requests */}
         <section className="rounded-xl border bg-white shadow-sm">
           <div className="flex items-center justify-between border-b px-6 py-4">
-            <h2 className="text-lg font-semibold">Your Recent Service Requests</h2>
+            <h2 className="text-lg font-semibold">
+              {isAdmin ? 'Service Requests' : 'Service Requests Assigned to You'}
+            </h2>
             {!isAdminRole && <Link
               href="/request-service"
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
@@ -736,6 +842,17 @@ export default function RequestsPage() {
           </div>
 
           <div className="space-y-3 p-6">
+            {assignError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+                {assignError}
+              </p>
+            )}
+            {isEmployee && (
+              <p className="text-sm text-gray-600">
+                Showing requests assigned to you. Budget and form details are
+                handled by your manager/admin.
+              </p>
+            )}
             {requests.slice(0, 25).map((r) => (
               <div key={r.id} className="flex items-center justify-between rounded-xl border border-gray-500 px-6 py-3 transition hover:bg-gray-50">
                 <div className="flex items-center gap-6">
@@ -749,6 +866,36 @@ export default function RequestsPage() {
                 </div>
 
                 <div className="flex items-center gap-4">
+                  {isAdmin ? (
+                    <span className="flex items-center gap-2 text-xs text-gray-600">
+                      <label htmlFor={`assign-${r.id}`}>Assigned to</label>
+                      <select
+                        id={`assign-${r.id}`}
+                        className="rounded-lg border border-gray-500 px-2 py-1 text-sm"
+                        value={r.assigned_to ?? ''}
+                        onChange={(e) => assignRequest(r.id, e.target.value)}
+                      >
+                        <option value="">Unassigned</option>
+                        {people.map((person) => (
+                          <option key={person.id} value={person.id}>
+                            {personName(person.id) === 'You'
+                              ? `${[person.first_name, person.last_name].filter(Boolean).join(' ') || person.full_name || 'Me'} (you)`
+                              : personName(person.id)}
+                          </option>
+                        ))}
+                        {r.assigned_to &&
+                          !people.some((person) => person.id === r.assigned_to) && (
+                            <option value={r.assigned_to}>
+                              {personName(r.assigned_to)}
+                            </option>
+                          )}
+                      </select>
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-600">
+                      Assigned to: {personName(r.assigned_to)}
+                    </span>
+                  )}
                   {!r.awarded && (
                     <Link
                       href={`/requests/edit/${r.id}`}

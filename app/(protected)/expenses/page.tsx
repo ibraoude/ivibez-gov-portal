@@ -123,29 +123,24 @@ export default function ExpensesPage() {
     }
 
     if (profile.isManager && !err) {
-      const [{ data: pending }, { data: roster }] = await Promise.all([
-        supabase.from("expenses").select("*")
-          .in("status", ["submitted", "approved"])
-          .order("submitted_at", { ascending: true }).limit(100),
-        supabase.from("employees").select("id, full_name, profile_id, email"),
-      ]);
+      const { data: pending } = await supabase.from("expenses").select("*")
+        .in("status", ["submitted", "approved"])
+        .order("submitted_at", { ascending: true }).limit(100);
+      // Submitter/approver names via profiles_directory (0016: employees
+      // roster and base profiles are closed to managers — name/role only,
+      // no email/phone). Keyed by profile_id; rows with no linked profile
+      // fall back to "Employee" in the queue.
       const map: Record<string, string> = {};
-      const rosterRows = (roster ?? []) as {
-        id: string; full_name: string; profile_id: string | null; email: string | null;
-      }[];
-      rosterRows.forEach((e) => { map[e.id] = displayName(e, "Employee"); });
-      // Prefer the linked profile's actual full name.
-      const profileIds = rosterRows
-        .map((e) => e.profile_id)
-        .filter((id): id is string => Boolean(id));
+      const profileIds = Array.from(new Set(
+        (pending ?? []).flatMap((x: Expense) => [x.profile_id, x.approved_by])
+          .filter((id): id is string => Boolean(id))
+      ));
       if (profileIds.length > 0) {
-        const { data: nameRows } = await supabase.from("profiles")
-          .select("id, first_name, last_name, full_name, email")
+        const { data: nameRows } = await supabase.from("profiles_directory")
+          .select("id, first_name, last_name, full_name")
           .in("id", profileIds);
-        const byProfile = new Map((nameRows ?? []).map((r) => [r.id, r]));
-        rosterRows.forEach((e) => {
-          const linked = e.profile_id ? byProfile.get(e.profile_id) : null;
-          if (hasRealName(linked)) map[e.id] = displayName(linked);
+        (nameRows ?? []).forEach((r) => {
+          if (hasRealName(r)) map[r.id] = displayName(r);
         });
       }
       setNames(map);
@@ -541,7 +536,7 @@ export default function ExpensesPage() {
                   </tr></thead>
                   <tbody>
                     {queue.map((x) => {
-                      const who = (x.employee_id && names[x.employee_id]) || "Employee";
+                      const who = (x.profile_id && names[x.profile_id]) || "Employee";
                       return (
                         <tr key={x.id} className="border-b">
                           <td className="px-4 py-3 font-semibold text-[#0a1f44]">{who}</td>

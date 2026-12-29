@@ -92,12 +92,12 @@ export default function ContractorProfilePage() {
       .from("contractors").select("logo_url").eq("id", row.id).maybeSingle();
     logoUrl = (logoRow as { logo_url?: string | null } | null)?.logo_url ?? null;
     if (row.profile_id) {
-      const [{ data: p }, { data: nameRow }] = await Promise.all([
-        supabase.from("profiles").select("avatar_url").eq("id", row.profile_id).maybeSingle(),
-        supabase.from("profiles")
-          .select("first_name, last_name, full_name, email")
-          .eq("id", row.profile_id).maybeSingle(),
-      ]);
+      // Avatar + name via profiles_directory (other-user lookup; base
+      // profiles are self/admin-only under 0016).
+      const { data: nameRow } = await supabase.from("profiles_directory")
+        .select("first_name, last_name, full_name, avatar_url")
+        .eq("id", row.profile_id).maybeSingle();
+      const p = nameRow;
       if (!logoUrl) {
         logoUrl = (p as { avatar_url?: string | null } | null)?.avatar_url ?? null;
       }

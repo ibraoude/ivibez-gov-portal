@@ -21,16 +21,27 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       expectedAction: "contract_update",
       requireCaptcha: true,
       requireOrg: true,
-      requiredRoles: ["admin", "owner", "super_admin"],
+      // Visibility (0016): admin edits any contract in the org;
+      // manager/member only contracts assigned to them (owner_id = caller),
+      // enforced explicitly below and again by the view write trigger.
+      // secureRoute's client is user-scoped (RLS), never service-role.
+      requiredRoles: ["admin", "owner", "super_admin", "manager", "member"],
       logCaptcha: true,
     },
     async ({ supabase, profile, body, formData, user, isPlatformAdmin }) => {
-      // 1) Fetch contract to get org context (and to validate existence)
+      const isAdmin =
+        isPlatformAdmin || ["owner", "admin", "super_admin"].includes(profile.role ?? "");
+      const isMember = !isAdmin && profile.role === "member";
+
+      // 1) Fetch via contracts_visible: a member has no base-table SELECT,
+      // so the base table would 404 their own assigned contract. The view
+      // scopes rows (admin org-wide, manager/member assigned-only);
+      // final_amount is masked for members and is not read here.
       const { data: existing, error: getErr } = await supabase
-        .from("contracts")
-        .select("id, org_id")
+        .from("contracts_visible")
+        .select("id, org_id, owner_id, vendor_id, client_id")
         .eq("id", id)
-        .single();
+        .maybeSingle();
 
       if (getErr || !existing) {
         return NextResponse.json({ error: "Contract not found" }, { status: 404 });
@@ -39,40 +50,80 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       if (!isPlatformAdmin && (!existing.org_id || profile.org_id !== existing.org_id)) {
         return NextResponse.json({ error: "Cross-organization access denied" }, { status: 403 });
       }
-      if (body.client_id && !isUuid(String(body.client_id))) {
-        return NextResponse.json({ error: "Invalid client_id" }, { status: 400 });
+      // Manager/member: assigned contracts only. (The view also returns
+      // rows where the caller is vendor/client — that is not assignment.)
+      if (!isAdmin && existing.owner_id !== user.id) {
+        return NextResponse.json(
+          { error: "Only the assigned owner or an admin can update this contract" },
+          { status: 403 }
+        );
+      }
+
+      const has = (k: string) => body != null && k in body && body[k] !== undefined;
+      const sentValue = (k: string) =>
+        has(k) && body[k] !== null && String(body[k]).trim() !== "";
+
+      // Assignment + admin-stage fields are admin-only; final_amount is
+      // additionally off-limits to members (they cannot see it). The edit
+      // page omits these keys for non-admins/members, so a present value
+      // here is a direct API attempt — reject rather than silently apply.
+      if (!isAdmin) {
+        for (const k of ["owner_id", "vendor_id", "client_id", "admin_status"]) {
+          if (sentValue(k)) {
+            return NextResponse.json(
+              { error: `Only an admin can change ${k}` },
+              { status: 403 }
+            );
+          }
+        }
+        if (isMember && sentValue("final_amount")) {
+          return NextResponse.json(
+            { error: "Employees cannot change final_amount" },
+            { status: 403 }
+          );
+        }
+      }
+
+      for (const k of ["client_id", "owner_id", "vendor_id"]) {
+        if (sentValue(k) && !isUuid(String(body[k]))) {
+          return NextResponse.json({ error: `Invalid ${k}` }, { status: 400 });
+        }
       }
       if (body.status && !(CONTRACT_STATUS_FLOW as readonly string[]).includes(String(body.status))) {
         return NextResponse.json({ error: "Invalid status" }, { status: 400 });
       }
-      if (body.final_amount !== undefined && body.final_amount !== null && String(body.final_amount).trim() !== "") {
+      if (sentValue("final_amount")) {
         const n = Number(body.final_amount);
         if (!Number.isFinite(n) || n < 0) return NextResponse.json({ error: "Invalid final_amount" }, { status: 400 });
       }
 
-      // 2) Prepare patch with correct nullability
-      //    - use toStrOrUndef for non-nullable string update fields (contract_number, source_type)
-      //    - use toStrOrNull for nullable string fields (gov_type, title, description, period_*, client_id, status, admin_status)
+      // 2) Patch ONLY fields present in the body. A missing field means
+      // "unchanged" — critically final_amount/client_id/admin_status,
+      // which the edit page omits for members/non-admins so masked or
+      // admin-only values are never blanked. A present empty string
+      // clears a nullable field (admin clearing client_id, etc.).
       const patch: Database["public"]["Tables"]["contracts"]["Update"] = {
-        contract_number: toStrOrUndef(body.contract_number),
-        source_type: toStrOrUndef(body.source_type),
-
-        gov_type: toStrOrNull(body.gov_type),
-        title: toStrOrNull(body.title),
-        description: toStrOrNull(body.description),
-
-        final_amount: toNumOrNull(body.final_amount),
-
-        period_start: toStrOrNull(body.period_start),
-        period_end: toStrOrNull(body.period_end),
-
-        client_id: toStrOrNull(body.client_id),
-
-        status: toStrOrNull(body.status),
-        admin_status: toStrOrNull(body.admin_status),
-
         last_updated: new Date().toISOString(),
       };
+      if (has("contract_number")) patch.contract_number = toStrOrUndef(body.contract_number);
+      if (has("source_type")) patch.source_type = toStrOrUndef(body.source_type);
+      if (has("gov_type")) patch.gov_type = toStrOrNull(body.gov_type);
+      if (has("title")) patch.title = toStrOrNull(body.title);
+      if (has("description")) patch.description = toStrOrNull(body.description);
+      if (has("period_start")) patch.period_start = toStrOrNull(body.period_start);
+      if (has("period_end")) patch.period_end = toStrOrNull(body.period_end);
+      if (has("status")) patch.status = toStrOrNull(body.status);
+      if (isAdmin) {
+        if (has("final_amount")) patch.final_amount = toNumOrNull(body.final_amount);
+        if (has("client_id")) patch.client_id = toStrOrNull(body.client_id);
+        if (has("admin_status")) patch.admin_status = toStrOrNull(body.admin_status);
+        if (has("owner_id")) patch.owner_id = toStrOrNull(body.owner_id);
+        if (has("vendor_id")) patch.vendor_id = toStrOrNull(body.vendor_id);
+      } else if (!isMember && has("final_amount")) {
+        // Manager on their assigned contract may set the amount (visible
+        // to them); member final_amount never reaches the patch.
+        patch.final_amount = toNumOrNull(body.final_amount);
+      }
 
       // Remove keys that are undefined to avoid unintended overwrites
       Object.keys(patch).forEach((k) => {
@@ -80,12 +131,22 @@ export async function PUT(req: NextRequest, context: IdRouteContext
         if (patch[key] === undefined) delete patch[key];
       });
 
-      // 3) Update
-      let updQuery = supabase.from("contracts").update(patch).eq("id", id);
-      if (!isPlatformAdmin) updQuery = updQuery.eq("org_id", profile.org_id!);
-      const { error: updErr } = await updQuery;
+      // 3) Update through the view write trigger (member base-table UPDATE
+      // matches 0 rows; the trigger re-checks assignment and preserves
+      // masked final_amount). .select() proves a row actually changed.
+      const { data: updatedRows, error: updErr } = await supabase
+        .from("contracts_visible")
+        .update(patch)
+        .eq("id", id)
+        .select("id");
       if (updErr) {
         return NextResponse.json({ error: "Request failed" }, { status: 400 });
+      }
+      if (!updatedRows?.length) {
+        return NextResponse.json(
+          { error: "Contract not found or not assigned to you" },
+          { status: 403 }
+        );
       }
 
       // 4) Upload new files (if any)

@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
 
 const supabase = createClient();
 
@@ -12,67 +14,97 @@ type Submission = {
   contract_id: string;
   submitted_at: string | null;
   status: string | null;
-  contracts: {
-    contract_number: string | null;
-    title: string | null;
-    vendor: {
-      first_name: string | null;
-      last_name: string | null;
-      email: string | null;
-    } | null;
-  } | null;
+  contract_number: string | null;
+  title: string | null;
+  vendor_name: string | null;
+  // Admin-only; never queried for manager/member (0016).
+  vendor_email: string | null;
 };
 
 function ReviewListPage() {
-
+  const { profile, loading: profileLoading } = useProfile();
+  const isAdmin = Boolean(profile?.isAdmin);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    loadSubmissions();
-  }, []);
+    if (!profileLoading) loadSubmissions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileLoading, isAdmin]);
 
   async function loadSubmissions() {
-
     try {
-
       setLoading(true);
       setError(null);
 
+      // Submissions RLS follows parent-contract visibility (admin org-wide,
+      // manager/member assigned). Contract fields come from
+      // contracts_visible — a base-table embed returns null for members
+      // (no direct SELECT) — and vendor names from profiles_directory.
+      // Vendor email is queried only for admins.
       const { data, error } = await supabase
         .from("contract_completion_submissions")
-        .select(`
-          id,
-          contract_id,
-          status,
-          submitted_at,
-          contracts (
-            contract_number,
-            title,
-            vendor:profiles (
-              first_name,
-              last_name,
-              email
-            )
-          )
-        `)
-        .order("submitted_at", { ascending: false })
-        .returns<Submission[]>();
+        .select("id, contract_id, status, submitted_at")
+        .order("submitted_at", { ascending: false });
 
       if (error) throw error;
 
-      setSubmissions(data || []);
+      const rows = data || [];
+      const contractIds = Array.from(new Set(rows.map((r) => r.contract_id).filter(Boolean)));
+      const contractsById = new Map<string, {
+        contract_number: string | null; title: string | null; vendor_id: string | null;
+      }>();
+      if (contractIds.length) {
+        const { data: contracts } = await supabase
+          .from("contracts_visible")
+          .select("id, contract_number, title, vendor_id")
+          .in("id", contractIds);
+        (contracts ?? []).forEach((c) => contractsById.set(c.id, c));
+      }
 
+      const vendorIds = Array.from(new Set(
+        [...contractsById.values()].map((c) => c.vendor_id).filter(Boolean)
+      )) as string[];
+      const vendorNames = new Map<string, string>();
+      const vendorEmails = new Map<string, string>();
+      if (vendorIds.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id, full_name, first_name, last_name")
+          .in("id", vendorIds);
+        (people ?? []).forEach((person) =>
+          vendorNames.set(person.id, displayName(person, "Vendor")));
+        if (isAdmin) {
+          const { data: emails } = await supabase
+            .from("profiles")
+            .select("id, email")
+            .in("id", vendorIds);
+          (emails ?? []).forEach((row) => {
+            if (row.email) vendorEmails.set(row.id, row.email);
+          });
+        }
+      }
+
+      setSubmissions(rows.map((r) => {
+        const contract = contractsById.get(r.contract_id);
+        return {
+          ...r,
+          contract_number: contract?.contract_number ?? null,
+          title: contract?.title ?? null,
+          vendor_name: contract?.vendor_id
+            ? vendorNames.get(contract.vendor_id) ?? "Vendor"
+            : null,
+          vendor_email: contract?.vendor_id
+            ? vendorEmails.get(contract.vendor_id) ?? null
+            : null,
+        };
+      }));
     } catch (err: any) {
-
       console.error("Failed to load submissions:", err);
       setError(err.message || "Failed to load submissions");
-
     } finally {
-
       setLoading(false);
-
     }
   }
 
@@ -126,9 +158,7 @@ function ReviewListPage() {
                   ? new Date(s.submitted_at).toLocaleDateString()
                   : "—";
 
-                const vendorName = s.contracts?.vendor
-                  ? `${s.contracts.vendor.first_name ?? ""} ${s.contracts.vendor.last_name ?? ""}`.trim()
-                  : "—";
+                const vendorName = s.vendor_name || "—";
 
                 return (
                   <tr
@@ -140,11 +170,11 @@ function ReviewListPage() {
                     <td className="px-4 py-3">
 
                       <div className="font-medium">
-                        {s.contracts?.contract_number || "—"}
+                        {s.contract_number || "—"}
                       </div>
 
                       <div className="text-gray-500 text-xs">
-                        {s.contracts?.title || ""}
+                        {s.title || ""}
                       </div>
 
                     </td>
@@ -157,7 +187,7 @@ function ReviewListPage() {
                       </div>
 
                       <div className="text-gray-500 text-xs">
-                        {s.contracts?.vendor?.email || ""}
+                        {isAdmin ? s.vendor_email || "" : ""}
                       </div>
 
                     </td>

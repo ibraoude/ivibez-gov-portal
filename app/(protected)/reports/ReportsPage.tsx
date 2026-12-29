@@ -18,6 +18,12 @@ import {
   Loader2,
 } from "lucide-react";
 
+/* Visibility (0016): reports are owner/admin (all org reports) and manager
+   (only reports they generated — RLS scopes the rows). Members/employees
+   have no report access: they get an access message and no report data is
+   queried for them. Generator/approver names come from profiles_directory
+   (no email/phone). Platform admins count as owner, matching useProfile. */
+
 /* ===================== TYPES ===================== */
 
 interface Report {
@@ -28,8 +34,8 @@ interface Report {
   checksum?: string | null;
   approved_at?: string | null;
   approved_by?: string | null;
+  generated_by?: string | null;
   created_at: string;
-  approver?: { email?: string } | null;
 }
 
 /* ===================== COMPONENT ===================== */
@@ -59,6 +65,7 @@ export default function ReportsPage() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const [includeSnapshot, setIncludeSnapshot] = useState(true);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [draftCount, setDraftCount] = useState(0);
   const [lockedCount, setLockedCount] = useState(0);
   const [contractsCovered, setContractsCovered] = useState(0);
@@ -75,15 +82,23 @@ export default function ReportsPage() {
         return;
       }
 
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("role")
-        .eq("id", auth.user.id)
-        .single();
+      const [{ data: profile }, ...adminChecks] = await Promise.all([
+        supabase.from("profiles").select("role").eq("id", auth.user.id).single(),
+        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("platform_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+      ]);
 
-      setRole((profile?.role ?? "client") as Role);
+      const effectiveRole = (
+        adminChecks.some((r) => r.data) ? "owner" : profile?.role ?? "client"
+      ) as Role;
+      setRole(effectiveRole);
 
-      await fetchReports(true);
+      // Employees (member) and other non-staff roles: no report access,
+      // and no report query is made for them.
+      if (["owner", "admin", "manager"].includes(effectiveRole)) {
+        await fetchReports(true);
+      }
 
       setLoading(false);
 
@@ -126,7 +141,7 @@ export default function ReportsPage() {
       let query = supabase
         .from("reports")
         .select(
-          "id,report_type,contract_count,status,checksum,approved_at,approved_by,created_at",
+          "id,report_type,contract_count,status,checksum,approved_at,approved_by,generated_by,created_at",
           { count: "exact" }
         );
 
@@ -149,6 +164,30 @@ export default function ReportsPage() {
 
       setReports(list);
       setTotal(count ?? 0);
+
+      // Generator/approver display names via the directory (no email).
+      const personIds = Array.from(
+        new Set(
+          list.flatMap((r) => [r.generated_by, r.approved_by]).filter(Boolean)
+        )
+      ) as string[];
+      if (personIds.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id,full_name,first_name,last_name")
+          .in("id", personIds);
+        const map: Record<string, string> = {};
+        (people ?? []).forEach((person: {
+          id: string; full_name: string | null;
+          first_name: string | null; last_name: string | null;
+        }) => {
+          map[person.id] =
+            [person.first_name, person.last_name].filter(Boolean).join(" ") ||
+            person.full_name ||
+            "Team member";
+        });
+        setNames(map);
+      }
 
       const drafts = list.filter((r) => r.status === "draft").length;
       const locked = list.filter((r) => r.status === "locked").length;
@@ -562,6 +601,27 @@ export default function ReportsPage() {
     );
   }
 
+  if (!role || !["owner", "admin", "manager"].includes(role)) {
+    return (
+      <div className="mx-auto max-w-3xl px-6 py-10">
+        <h1 className="text-lg font-semibold">Compliance Reports</h1>
+        <div className="mt-4 rounded-xl border bg-white p-5">
+          <p className="text-sm text-gray-600">
+            Reports are available to owner, admin, and manager accounts only.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3 text-sm">
+            <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+              My Work
+            </Link>
+            <Link href="/settings/profile" className="font-semibold text-emerald-700 underline">
+              My Profile
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   /* ===================== UI ===================== */
 
   return (
@@ -577,7 +637,9 @@ export default function ReportsPage() {
             <div>
               <h1 className="text-lg font-semibold">Compliance Reports</h1>
               <p className="text-xs text-gray-500">
-                Create and approve compliance snapshots
+                {role === "manager"
+                  ? "Showing reports you generated. Create and approve compliance snapshots."
+                  : "Create and approve compliance snapshots"}
               </p>
             </div>
           </div>
@@ -714,6 +776,12 @@ export default function ReportsPage() {
 
                     <div className="text-xs text-gray-500">
                       {new Date(r.created_at).toLocaleString()}
+                      {r.generated_by && (
+                        <> • Generated by {names[r.generated_by] ?? "team member"}</>
+                      )}
+                      {r.approved_by && (
+                        <> • Approved by {names[r.approved_by] ?? "team member"}</>
+                      )}
                     </div>
 
                   </div>

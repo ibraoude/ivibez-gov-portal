@@ -1,8 +1,12 @@
 "use client";
 
 // Team: org members + pending invitations.
-// Owner/admin only can invite (direct invitations insert) and revoke (0015);
-// everyone else in the org gets a read-only list. RLS enforces the same.
+// Visibility (0016): owner/admin see the full list (incl. email) and can
+// invite/revoke. Manager/member get a directory-only list from
+// profiles_directory — names, roles, avatars; no email/phone/address, no
+// member count, and only their own profile is linked (detail is
+// self/admin-only). Invitations (which carry email addresses) are queried
+// for admin only. RLS enforces the same server-side.
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -55,28 +59,37 @@ export default function TeamPage() {
 
   const load = useCallback(async () => {
     if (!profile?.org_id) { setLoaded(true); return; }
-    const { data, error: err } = await supabase
-      .from("profiles")
-      .select("id,full_name,first_name,last_name,email,role")
-      .eq("org_id", profile.org_id)
-      .order("full_name", { ascending: true });
-    if (err) setError(err.message);
-    else {
-      // Photos fetched separately: before migration 0008 avatar_url may
-      // not exist — then initials avatars show.
-      const rows = (data ?? []) as Member[];
-      const { data: profs } = await supabase
+    if (profile.isAdmin) {
+      const { data, error: err } = await supabase
         .from("profiles")
-        .select("id, avatar_url")
-        .eq("org_id", profile.org_id);
-      const photos: Record<string, string | null> = {};
-      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
-        photos[p.id] = p.avatar_url;
-      });
-      setMembers(rows.map((m) => ({ ...m, avatar_url: photos[m.id] ?? null })));
+        .select("id,full_name,first_name,last_name,email,role")
+        .eq("org_id", profile.org_id)
+        .order("full_name", { ascending: true });
+      if (err) setError(err.message);
+      else {
+        const rows = (data ?? []) as Member[];
+        const { data: profs } = await supabase
+          .from("profiles_directory")
+          .select("id, avatar_url")
+          .eq("org_id", profile.org_id);
+        const photos: Record<string, string | null> = {};
+        (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
+          photos[p.id] = p.avatar_url;
+        });
+        setMembers(rows.map((m) => ({ ...m, avatar_url: photos[m.id] ?? null })));
+      }
+    } else {
+      // Directory only: names/roles/avatars, never email/phone.
+      const { data, error: err } = await supabase
+        .from("profiles_directory")
+        .select("id,full_name,first_name,last_name,role,avatar_url")
+        .eq("org_id", profile.org_id)
+        .order("full_name", { ascending: true });
+      if (err) setError(err.message);
+      else setMembers((data ?? []) as Member[]);
     }
 
-    if (profile.isManager) {
+    if (profile.isAdmin) {
       const { data: inv, error: invErr } = await supabase
         .from("invitations")
         .select("id,email,role,created_at,expires_at,accepted_at,revoked_at")
@@ -232,31 +245,45 @@ export default function TeamPage() {
 
       <section aria-labelledby="team-members" className={`${card} mb-6 p-0`}>
         <h2 id="team-members" className="px-5 pt-5 text-lg font-bold text-[#0a1f44]">
-          Members ({members.length})
+          Members{canManage ? ` (${members.length})` : ""}
         </h2>
         {members.length === 0 ? (
           <Empty text="No members found in your organization." />
         ) : (
           <ul className="mt-3 divide-y">
-            {members.map((m) => (
-              <li key={m.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
-                <Link
-                  href={`/team/${m.id}`}
-                  className="flex min-h-11 items-center gap-3"
-                  aria-label={`Open profile for ${displayName(m, "team member")}`}
-                >
+            {members.map((m) => {
+              // Detail pages are self/admin-only; other people's names are
+              // plain text for manager/member.
+              const canOpen = canManage || m.id === profile.id;
+              const identity = (
+                <>
                   <Avatar name={displayName(m)} photo={m.avatar_url} />
-                  <span className="font-semibold text-[#0a1f44] underline">
+                  <span className={`font-semibold text-[#0a1f44] ${canOpen ? "underline" : ""}`}>
                     {displayName(m, "Unnamed member")}
                   </span>
-                </Link>
-                {m.role && <Badge text={m.role} />}
-                {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
-                {hasRealName(m) && m.email && (
-                  <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
-                )}
-              </li>
-            ))}
+                </>
+              );
+              return (
+                <li key={m.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
+                  {canOpen ? (
+                    <Link
+                      href={`/team/${m.id}`}
+                      className="flex min-h-11 items-center gap-3"
+                      aria-label={`Open profile for ${displayName(m, "team member")}`}
+                    >
+                      {identity}
+                    </Link>
+                  ) : (
+                    <span className="flex min-h-11 items-center gap-3">{identity}</span>
+                  )}
+                  {m.role && <Badge text={m.role} />}
+                  {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
+                  {canManage && hasRealName(m) && m.email && (
+                    <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

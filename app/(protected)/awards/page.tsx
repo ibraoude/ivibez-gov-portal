@@ -195,7 +195,7 @@ function AwardsPageContent() {
       const to = from + pageSize - 1;
 
       let query = supabase
-        .from("service_requests")
+        .from("service_requests_visible")
         .select(
           "id,tracking_id,gov_type,status,requester_email,title,created_at,awarded,admin_status",
           { count: "exact" }
@@ -206,7 +206,7 @@ function AwardsPageContent() {
         const term = escapeLike(search.trim());
         query = query.or(
           `tracking_id.ilike.%${term}%,title.ilike.%${term}%,requester_email.ilike.%${term}%`,
-          { referencedTable: "service_requests" }
+          { referencedTable: "service_requests_visible" }
         );
       }
 
@@ -265,11 +265,13 @@ function AwardsPageContent() {
   async function updateStatus(id: string, status: ServiceStatus) {
     setBusyIds((b) => [...b, id]);
     try {
-      const { error } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error } = await supabase
+        .from("service_requests_visible")
         .update({ status, updated_at: new Date().toISOString() })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
       if (error) showToast(error.message || "Failed to update status", "error");
+      else if (!updatedRows?.length) showToast("Request not assigned to you — status unchanged", "error");
       else showToast("Status updated", "success");
     } finally {
       setBusyIds((b) => b.filter((x) => x !== id));
@@ -281,7 +283,7 @@ function AwardsPageContent() {
     setBusyIds((b) => [...b, id]);
     try {
       const { data: request, error: fetchError } = await supabase
-        .from("service_requests")
+        .from("service_requests_visible")
         .select("id,awarded,status")
         .eq("id", id)
         .single();
@@ -317,17 +319,19 @@ function AwardsPageContent() {
         }
       }
 
-      const { error: updateError } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error: updateError } = await supabase
+        .from("service_requests_visible")
         .update({
           admin_status: newAdminStatus,
           awarded: newAdminStatus === "awarded" ? true : request.awarded,
           status: newAdminStatus === "awarded" ? ("completed" as ServiceStatus) : request.status,
           updated_at: new Date().toISOString(),
         })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
 
       if (updateError) showToast(updateError.message || "Failed to update admin stage", "error");
+      else if (!updatedRows?.length) showToast("Request not assigned to you — admin stage unchanged", "error");
       else showToast("Admin stage updated", "success");
     } catch (e: unknown) {
       console.error(e);
@@ -386,11 +390,14 @@ function AwardsPageContent() {
     if (!selected.length) return;
     setBulkBusy(true);
     try {
-      const { error } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error } = await supabase
+        .from("service_requests_visible")
         .update({ admin_status: "closed", updated_at: new Date().toISOString() })
-        .in("id", selected);
+        .in("id", selected)
+        .select("id");
       if (error) showToast(error.message || "Bulk close failed", "error");
+      else if ((updatedRows?.length ?? 0) < selected.length)
+        showToast(`Closed ${updatedRows?.length ?? 0} of ${selected.length} — the rest are not assigned to you`, "error");
       else showToast("Selected requests closed", "success");
       setSelected([]);
     } catch (e) {
@@ -765,7 +772,7 @@ function AwardsPageContent() {
                                         }
                                       } else {
                                         await supabase
-                                          .from("service_requests")
+                                          .from("service_requests_visible")
                                           .update({
                                             admin_status: "awarded",
                                             awarded: true,

@@ -1,11 +1,14 @@
 "use client";
 
 // Team member profile detail: photo, role, organization, contact, linked
-// employee/contractor records, and recent activity. Privacy: profiles
-// RLS only returns same-org members (or yourself); home-address fields
-// are deliberately not shown. Activity comes from audit_logs, which RLS
-// limits to org managers/platform admin — it is only queried and shown
-// for managers, and only action/table/time, never old/new row data.
+// employee/contractor records, and recent activity.
+// Visibility (0016): owner/admin, or the person themselves, ONLY —
+// manager/member opening someone else's detail get an access message and
+// nothing is queried for them (the team list shows directory names/roles
+// only). Home-address fields are deliberately not shown. Activity comes
+// from audit_logs, which RLS limits to org managers/platform admin — it
+// is only queried and shown for managers, and only action/table/time,
+// never old/new row data.
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -38,10 +41,19 @@ export default function TeamMemberProfilePage() {
   const [linked, setLinked] = useState<Linked[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     if (!profile || !memberId) return;
+    // Self/admin only — do not query another person's profile/PII at all.
+    if (!profile.isAdmin && memberId !== profile.id) {
+      setDenied(true);
+      setMember(null);
+      setLoaded(true);
+      return;
+    }
+    setDenied(false);
     const { data: row, error: err } = await supabase
       .from("profiles")
       .select("id, full_name, first_name, last_name, email, phone, company, role, org_id, created_at")
@@ -60,9 +72,9 @@ export default function TeamMemberProfilePage() {
     setMember(row as Member);
     setError("");
 
-    // Photo separately: before migration 0008 avatar_url may not exist.
+    // Photo via the directory view (avatar_url; no extra PII).
     const { data: p } = await supabase
-      .from("profiles").select("avatar_url").eq("id", row.id).maybeSingle();
+      .from("profiles_directory").select("avatar_url").eq("id", row.id).maybeSingle();
     setPhoto((p as { avatar_url?: string | null } | null)?.avatar_url ?? null);
 
     if (row.org_id) {
@@ -132,8 +144,9 @@ export default function TeamMemberProfilePage() {
         <ErrorNote error={error} />
         <div className={card}>
           <p className="text-sm text-slate-600">
-            This team member was not found, or you do not have access to
-            their profile.
+            {denied
+              ? "Team member profiles are available to owner/admin accounts, or to the person themselves. Names and roles are on the team list."
+              : "This team member was not found, or you do not have access to their profile."}
           </p>
           <Link href="/team" className={`${btnGhost} mt-4 inline-flex min-h-11 items-center`}>
             ← Back to team

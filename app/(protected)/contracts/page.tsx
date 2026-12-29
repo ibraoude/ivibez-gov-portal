@@ -8,6 +8,14 @@ import { useRouter } from "next/navigation";
 import ProtectedPage from "@/components/auth/ProtectedPage";
 import Link from "next/dist/client/link";
 import ContractsDashboard from "@/components/contracts/ContractsDashboard";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
+
+// Visibility (0016): reads go through contracts_visible — admin sees all,
+// manager/member only contracts assigned to them (owner_id), and
+// final_amount is null for members. Amounts/portfolio totals are also
+// hidden in the UI for anyone who is not owner/admin/manager; owner names
+// come from profiles_directory (no email/phone).
 
 type ContractRow = {
   id: string;
@@ -30,6 +38,7 @@ type ContractRow = {
   payment_status?: string | null;
 
   vendor_id?: string | null;
+  owner_id?: string | null;
 
   period_of_performance: string | null;
   period_start: string | null;
@@ -78,6 +87,11 @@ export default function ContractsPage() {
 }
 function ContractsPageContent() {
   const router = useRouter();
+  const { profile } = useProfile();
+  const isEmployee = profile?.role === "member";
+  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const isAdmin = Boolean(profile?.isAdmin);
+  const [ownerNames, setOwnerNames] = useState<Record<string, string>>({});
 
   // ✅ Hooks at top level (unconditional)
   const [loading, setLoading] = useState(true);
@@ -110,7 +124,7 @@ function ContractsPageContent() {
     setError(null);
 
     const { data, error } = await supabase
-      .from("contracts")
+      .from("contracts_visible")
       .select(`
         id,
         contract_number,
@@ -126,6 +140,7 @@ function ContractsPageContent() {
         completion_status,
         payment_status,
         vendor_id,
+        owner_id,
         period_of_performance,
         period_start,
         created_at,
@@ -142,6 +157,25 @@ function ContractsPageContent() {
 
     setContracts(data ?? []);
     setLoading(false);
+
+    // Owner names via the directory view (base profiles are self/admin-only).
+    const ownerIds = Array.from(
+      new Set((data ?? []).map((c) => c.owner_id).filter(Boolean))
+    ) as string[];
+    if (ownerIds.length) {
+      const { data: people } = await supabase
+        .from("profiles_directory")
+        .select("id,full_name,first_name,last_name")
+        .in("id", ownerIds);
+      const names: Record<string, string> = {};
+      (people ?? []).forEach((person: {
+        id: string; full_name: string | null;
+        first_name: string | null; last_name: string | null;
+      }) => {
+        names[person.id] = displayName(person, "Team member");
+      });
+      setOwnerNames(names);
+    }
   }
 
   const filtered: ContractRow[] = (() => {
@@ -183,6 +217,8 @@ function ContractsPageContent() {
     const ok = confirm("Delete this contract? This cannot be undone.");
     if (!ok) return;
 
+    // Delete stays on the base table: admin-only here (isAdmin gate on the
+    // button) and the contracts_visible DELETE trigger is admin-only too.
     const { error } = await supabase.from("contracts").delete().eq("id", id);
     if (error) {
       setError(error.message);
@@ -219,23 +255,36 @@ function ContractsPageContent() {
           <p className="text-sm text-gray-600">Search, create, update, and track contract progress.</p>
         </div>
 
-        <Link
-          href="/contracts/new"
-          className="rounded-lg bg-blue-600 px-4 py-2 text-white shadow hover:bg-blue-700"
-        >
-          + New Contract
-        </Link>
+        {canSeeValues && (
+          <Link
+            href="/contracts/new"
+            className="rounded-lg bg-blue-600 px-4 py-2 text-white shadow hover:bg-blue-700"
+          >
+            + New Contract
+          </Link>
+        )}
       </div>
 
-      <ContractsDashboard contracts={contracts} />
+      {/* Dashboard component sums final_amount — feed it masked rows when
+          the viewer may not see values. */}
+      <ContractsDashboard
+        contracts={canSeeValues ? contracts : contracts.map((c) => ({ ...c, final_amount: null }))}
+      />
+      {isEmployee && (
+        <p className="mb-4 text-sm text-gray-600">Showing contracts assigned to you.</p>
+      )}
 
       <div className="grid gap-4 md:grid-cols-6">
         <KPI title="Total" value={totalContracts} />
         <KPI title="Active" value={activeContracts} />
         <KPI title="At Risk" value={atRiskContracts} />
         <KPI title="Completed" value={completedContracts} />
-        <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
-        <KPI title="Active Exposure" value={`$${activeExposure.toLocaleString()}`} />
+        {canSeeValues && (
+          <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
+        )}
+        {canSeeValues && (
+          <KPI title="Active Exposure" value={`$${activeExposure.toLocaleString()}`} />
+        )}
         <KPI title="Pending Payments" value={pendingPayments} />
         <KPI title="Completion Submitted" value={submittedCompletion} />
       </div>
@@ -304,7 +353,8 @@ function ContractsPageContent() {
                     <th scope="col" className="px-4 py-2">Completion</th>
                     <th scope="col" className="px-4 py-2">Payment</th>
                     <th scope="col" className="px-4 py-2">Progress</th>
-                    <th scope="col" className="px-4 py-2">Amount</th>
+                    {canSeeValues && <th scope="col" className="px-4 py-2">Amount</th>}
+                    <th scope="col" className="px-4 py-2">Owner</th>
                     <th scope="col" className="px-4 py-2 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -346,7 +396,14 @@ function ContractsPageContent() {
                           <span className="text-xs text-gray-600">{c.progress_percentage ?? 0}%</span>
                         </div>
                       </td>
-                      <td className="px-4 py-2">{money(c.final_amount)}</td>
+                      {canSeeValues && <td className="px-4 py-2">{money(c.final_amount)}</td>}
+                      <td className="px-4 py-2">
+                        {c.owner_id
+                          ? profile && c.owner_id === profile.id
+                            ? `${profile.displayName} (you)`
+                            : ownerNames[c.owner_id] ?? "Team member"
+                          : "Unassigned"}
+                      </td>
                       <td className="px-4 py-2 text-right">
                         <div className="flex justify-end gap-2 flex-wrap">
 
@@ -357,26 +414,32 @@ function ContractsPageContent() {
                             View
                           </a>
 
-                          <a
-                            href={`/contracts/completion-review`}
-                            className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
-                          >
-                            Reviews
-                          </a>
+                          {canSeeValues && (
+                            <a
+                              href={`/contracts/completion-review`}
+                              className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
+                            >
+                              Reviews
+                            </a>
+                          )}
 
-                          <a
-                            href={`/contracts/payment-approval`}
-                            className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
-                          >
-                            Payment
-                          </a>
+                          {canSeeValues && (
+                            <a
+                              href={`/contracts/payment-approval`}
+                              className="rounded-lg border border-gray-500 px-2 py-1 text-xs hover:bg-gray-50"
+                            >
+                              Payment
+                            </a>
+                          )}
 
-                          <button
-                            onClick={() => handleDelete(c.id)}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700 hover:bg-rose-100"
-                          >
-                            Delete
-                          </button>
+                          {isAdmin && (
+                            <button
+                              onClick={() => handleDelete(c.id)}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700 hover:bg-rose-100"
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                     </td>
                     </tr>

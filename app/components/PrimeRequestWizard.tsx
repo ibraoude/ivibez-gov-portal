@@ -138,8 +138,11 @@ export default function PrimeRequestWizard({
 
       if (mode === 'edit' && initialRequest?.id) {
         // UPDATE EXISTING REQUEST (direct Supabase update)
-        const { error } = await supabase
-          .from('service_requests')
+        // Through the view write trigger: a member submitter has no
+        // base-table SELECT, so a base UPDATE would match 0 rows (and the
+        // trigger preserves masked form_data for members).
+        const { data: updatedRows, error } = await supabase
+          .from('service_requests_visible')
           .update({
             gov_type: govType,
             title: extracted.title,
@@ -149,9 +152,11 @@ export default function PrimeRequestWizard({
             admin_status: 'submitted',
             updated_at: new Date().toISOString(),
           })
-          .eq('id', initialRequest.id);
+          .eq('id', initialRequest.id)
+          .select('id');
 
         if (error) throw error;
+        if (!updatedRows?.length) throw new Error('That request is not yours to edit.');
 
         // Optional notification (non-blocking)
         try {

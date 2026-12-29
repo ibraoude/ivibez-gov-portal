@@ -1,8 +1,14 @@
 'use client'
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { useParams } from "next/navigation";
+
+// Visibility (0016): report detail (snapshot includes contract amounts) is
+// owner/admin (all) and manager (own generated reports, RLS-scoped) only.
+// Members/employees get an access message and the report is not queried
+// for them. Platform admins count as owner, matching useProfile.
 
 export default function ReportDetailPage() {
   const params = useParams();
@@ -10,9 +16,31 @@ export default function ReportDetailPage() {
 
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [denied, setDenied] = useState(false);
 
   useEffect(() => {
     const fetchReport = async () => {
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth?.user) {
+        setDenied(true);
+        setLoading(false);
+        return;
+      }
+      const [{ data: profile }, ...adminChecks] = await Promise.all([
+        supabase.from("profiles").select("role").eq("id", auth.user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("platform_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+      ]);
+      const role = adminChecks.some((r) => r.data)
+        ? "owner"
+        : profile?.role ?? null;
+      if (!role || !["owner", "admin", "manager"].includes(role)) {
+        setDenied(true);
+        setLoading(false);
+        return;
+      }
+
       const { data, error } = await supabase
         .from("reports")
         .select("*")
@@ -30,6 +58,27 @@ export default function ReportDetailPage() {
   }, [reportId]);
 
   if (loading) return <div className="p-6">Loading report...</div>;
+
+  if (denied) {
+    return (
+      <div className="mx-auto max-w-3xl p-6">
+        <h1 className="text-xl font-semibold">Report</h1>
+        <div className="mt-4 rounded-xl border bg-white p-5">
+          <p className="text-sm text-gray-600">
+            Reports are available to owner, admin, and manager accounts only.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3 text-sm">
+            <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+              My Work
+            </Link>
+            <Link href="/settings/profile" className="font-semibold text-emerald-700 underline">
+              My Profile
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!report) return <div className="p-6">Report not found.</div>;
 

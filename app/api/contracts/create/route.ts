@@ -24,10 +24,13 @@ export async function POST(req: NextRequest) {
       expectedAction: "contract_create",
       requireCaptcha: true,
       requireOrg: true,
-      requiredRoles: ["admin", "owner", "super_admin"], // adjust if your model differs
+      // Visibility (0016): admin creates for anyone; manager creates
+      // assigned to themselves (owner_id derived below). Member: none.
+      // secureRoute's client is user-scoped (RLS), never service-role.
+      requiredRoles: ["admin", "owner", "super_admin", "manager"],
       logCaptcha: true, // optional: writes a small audit row
     },
-    async ({ supabase, user, profile, body, formData }) => {
+    async ({ supabase, user, profile, body, formData, isPlatformAdmin }) => {
       // 0) Required field: contract_number (Insert requires string)
       const contract_number = String(body.contract_number || "").trim();
       if (contract_number.length > 100) {
@@ -55,7 +58,12 @@ export async function POST(req: NextRequest) {
 
       const period_start = (String(body.period_start || "").trim() || null) as string | null;
       const period_end = (String(body.period_end || "").trim() || null) as string | null;
-      const client_id = (String(body.client_id || "").trim() || null) as string | null;
+      // client_id is admin-assigned; a manager-sent value is ignored.
+      const callerIsAdmin =
+        isPlatformAdmin || ["owner", "admin", "super_admin"].includes(profile.role ?? "");
+      const client_id = (callerIsAdmin
+        ? String(body.client_id || "").trim() || null
+        : null) as string | null;
       if (client_id && !isUuid(client_id)) {
         return NextResponse.json({ error: "Invalid client_id" }, { status: 400 });
       }
@@ -72,22 +80,42 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // 1) Derive owner_id for this org (role = 'owner'), fallback to current user
-      let owner_id: string | null = null;
-      const { data: ownerProfile } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("org_id", org_id)
-        .eq("role", "owner")
-        .maybeSingle();
-
-      owner_id = ownerProfile?.id ?? user.id ?? null;
+      // 1) Owner: a manager's contract is always assigned to the manager
+      // (any owner_id in the body is ignored — assignment is admin-only).
+      // An admin may set owner_id explicitly (validated same-org via
+      // profiles_directory); otherwise the caller owns it (matches the
+      // New Contract page: "Owner: you, assigned automatically").
+      const isAdmin =
+        isPlatformAdmin || ["owner", "admin", "super_admin"].includes(profile.role ?? "");
+      let owner_id: string | null = user.id;
+      if (isAdmin && body.owner_id && String(body.owner_id).trim() !== "") {
+        const requestedOwner = String(body.owner_id).trim();
+        if (!isUuid(requestedOwner)) {
+          return NextResponse.json({ error: "Invalid owner_id" }, { status: 400 });
+        }
+        const { data: ownerRow } = await supabase
+          .from("profiles_directory")
+          .select("id")
+          .eq("id", requestedOwner)
+          .eq("org_id", org_id)
+          .maybeSingle();
+        if (!ownerRow) {
+          return NextResponse.json(
+            { error: "owner_id is not a member of this organization" },
+            { status: 400 }
+          );
+        }
+        owner_id = requestedOwner;
+      }
 
       // 2) Generate a tracking_id and ensure uniqueness (reroll up to 3 times)
       let tracking_id = generateTrackingId();
       for (let i = 0; i < 3; i++) {
+        // View reads: manager sees assigned rows only, so these duplicate
+        // checks are best-effort for managers (DB constraints/random
+        // tracking id are the backstop); admin sees the whole org.
         const { data: existing } = await supabase
-          .from("contracts")
+          .from("contracts_visible")
           .select("id")
           .eq("tracking_id", tracking_id)
           .maybeSingle();
@@ -102,7 +130,7 @@ export async function POST(req: NextRequest) {
 
       // Check if contract number already exists
         const { data: existingContract } = await supabase
-          .from("contracts")
+          .from("contracts_visible")
           .select("id")
           .eq("contract_number", contract_number)
           .eq("org_id", org_id)
@@ -119,13 +147,14 @@ export async function POST(req: NextRequest) {
         if (!isUuid(source_request_id)) {
           return NextResponse.json({ error: "Invalid source_request_id" }, { status: 400 });
         }
-        const { data: srcReq } = await supabase.from("service_requests").select("id").eq("id", source_request_id).eq("org_id", org_id).maybeSingle();
+        const { data: srcReq } = await supabase.from("service_requests_visible").select("id").eq("id", source_request_id).eq("org_id", org_id).maybeSingle();
         if (!srcReq) return NextResponse.json({ error: "Source request not found" }, { status: 404 });
       }
 
-      // 3) Insert the contract (typed + RLS enforced)
+      // 3) Insert through the view write trigger (typed + RLS enforced;
+      // trigger re-checks admin-or-manager-owning-it and returns the row).
       const { data: inserted, error: insertErr } = await supabase
-        .from("contracts")
+        .from("contracts_visible")
         .insert({
           org_id,
           contract_number,         // <-- string (required on Insert)

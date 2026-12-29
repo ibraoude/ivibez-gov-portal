@@ -18,12 +18,14 @@ import {
   Trophy,
   ListTodo,
   Home,
+  Receipt,
 } from "lucide-react";
 import { motion, AnimatePresence, animate } from "framer-motion";
 import { AreaChart, Area, ResponsiveContainer, LineChart, Line } from "recharts";
 import { createClient } from "@/lib/supabase/client";
 import OrganizationOnboarding from "@/app/components/OrganizationOnboarding";
 import { greetingFirstName, type NameLike } from "@/lib/display-name";
+import { useProfile } from "@/app/components/backoffice/shared";
 
 const supabase = createClient();
 
@@ -35,7 +37,8 @@ interface GovernmentContract {
   gov_type: string;
   title: string;
   status: string;
-  final_amount?: number;
+  final_amount?: number | null; // null = masked for employees (contracts_visible)
+  owner_id?: string | null;
   period_of_performance?: string;
   progress_percentage?: number;
   created_at: string;
@@ -59,19 +62,7 @@ type ContractRow = {
   last_updated: string | null;
   period_start: string | null;
   period_end: string | null;
-
-  // additional columns present in your table (safe to keep, ignored by UI model)
-  admin_status: string | null;
-  awarded_at: string | null;
-  awarded_by: string | null;
-  client_id: string | null;
-  description: string | null;
-  org_id: string | null;
-  owner_id: string | null;
-  service_request_id: string | null;
-  source_request_id: string | null;
-  source_type: string; // appears non-null in your example
-  updated_at: string | null;
+  owner_id?: string | null;
 };
 
 /* ===================== Mapper: ContractRow -> GovernmentContract ===================== */
@@ -83,7 +74,8 @@ function normalizeContract(row: ContractRow): GovernmentContract {
     gov_type: row.gov_type ?? "unknown",
     title: row.title ?? "(untitled)",
     status: row.status ?? "unknown",
-    final_amount: row.final_amount ?? 0,
+    final_amount: row.final_amount ?? null,
+    owner_id: row.owner_id ?? null,
     period_of_performance: row.period_of_performance ?? "",
     progress_percentage: row.progress_percentage ?? 0,
     created_at: row.created_at ?? new Date().toISOString(),
@@ -110,6 +102,20 @@ export default function DashboardClient({
   const [hasOrg, setHasOrg] = useState<boolean | null>(null);
   const [orgId, setOrgId] = useState<string | null>(null);
   const [profileName, setProfileName] = useState<NameLike>(null);
+  const { profile, loading: profileLoading } = useProfile();
+
+  // Visibility mode. Fail closed: no profile / member / admin-or-manager in
+  // employee view (localStorage ivibez-view=employee) all get the employee
+  // dashboard — no dollar values, no headcounts, assigned work only.
+  const employeeView = profile?.employeeView ?? false;
+  const effectiveEmployee = !profile || !profile.canSeeValues;
+  const managerMode = Boolean(profile?.isManagerOnly && !employeeView);
+  const canSeeValues = Boolean(profile?.canSeeValues);
+  const dashMode: DashMode = effectiveEmployee
+    ? "employee"
+    : managerMode
+      ? "manager"
+      : "admin";
 
   useEffect(() => {
     // Keep data fresh with Realtime; no auth gating here
@@ -157,10 +163,21 @@ export default function DashboardClient({
   }, [user]);
 
   async function fetchContracts() {
-    const { data, error } = await supabase
-      .from("contracts")
-      .select("*")
+    // contracts_visible (0016) scopes rows + masks final_amount for
+    // employees; never read the base contracts table from the dashboard.
+    const cols =
+      "id,tracking_id,contract_number,gov_type,title,status,final_amount,period_of_performance,progress_percentage,created_at,last_updated,period_start,period_end,owner_id";
+    let { data, error } = await supabase
+      .from("contracts_visible")
+      .select(cols)
       .returns<ContractRow[]>();
+    if (error) {
+      // View may not expose owner_id yet — retry without it.
+      ({ data, error } = await supabase
+        .from("contracts_visible")
+        .select(cols.replace(",owner_id", ""))
+        .returns<ContractRow[]>());
+    }
 
     if (!error) {
       // ✅ Normalize DB rows to UI model
@@ -214,9 +231,20 @@ export default function DashboardClient({
   }
 
   /* ===================== Metrics ===================== */
-  const activeContracts = contracts.filter((c) => c.status === "active");
-  const atRiskContracts = contracts.filter((c) => isAutoAtRisk(c));
-  const portfolioValue = contracts.reduce( (s, c) => s + (c.final_amount || 0), 0);
+  // Employee view of an admin/manager: the view returns their full rows,
+  // so scope to assigned (owner_id) here and strip amounts. A plain
+  // member's rows are already scoped + masked by contracts_visible.
+  const assignedContracts =
+    effectiveEmployee && profile && !profile.isEmployee && user?.id &&
+    contracts.some((c) => c.owner_id)
+      ? contracts.filter((c) => c.owner_id === user.id)
+      : contracts;
+  const visibleContracts = effectiveEmployee
+    ? assignedContracts.map((c) => ({ ...c, final_amount: null }))
+    : assignedContracts;
+  const activeContracts = visibleContracts.filter((c) => c.status === "active");
+  const atRiskContracts = visibleContracts.filter((c) => isAutoAtRisk(c));
+  const portfolioValue = visibleContracts.reduce( (s, c) => s + (c.final_amount || 0), 0);
   const activeExposure = activeContracts.reduce((s, c) => s + (c.final_amount || 0),0);
   const atRiskRevenue = atRiskContracts.reduce( (s, c) => s + (c.final_amount || 0), 0);
   let avgCompletion = 0;
@@ -253,7 +281,7 @@ export default function DashboardClient({
   const endWeek = new Date(start);
   endWeek.setDate(start.getDate() + 7);
 
-  const weekContracts = contracts.filter((c) => {
+  const weekContracts = visibleContracts.filter((c) => {
     if (!c.created_at) return false;
     const created = new Date(c.created_at);
     return created >= start && created < endWeek;
@@ -293,7 +321,9 @@ export default function DashboardClient({
 
 
   const firstName = greetingFirstName(profileName);
-  if (hasOrg === null) {
+  // Wait for the role/view too: initialContracts may carry amounts for an
+  // admin in employee view, and they must never flash on screen.
+  if (hasOrg === null || profileLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center text-gray-500">
         Loading workspace...
@@ -319,8 +349,15 @@ export default function DashboardClient({
 
       {/* MAIN */}
       <div className="mx-auto max-w-7xl space-y-8 py-8">
-        <RichDashboard orgId={orgId} contractsCount={contracts.length} />
-        {/* KPIs */}
+        <RichDashboard
+          orgId={orgId}
+          contractsCount={visibleContracts.length}
+          mode={dashMode}
+          userId={user?.id ?? null}
+        />
+        {/* KPIs — money cards only for owner/admin (org-wide) and manager
+            (assigned rows, scoped by contracts_visible). Employees get
+            counts/percentages of their assigned work, never dollars. */}
         {loading ? (
           <KPISkeleton />
         ) : (
@@ -333,45 +370,79 @@ export default function DashboardClient({
               visible: { opacity: 1, y: 0, transition: { staggerChildren: 0.06 } },
             }}
           >
+            {canSeeValues ? (
+              <>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title={managerMode ? "Assigned Portfolio Value" : "Total Portfolio Value"}
+                    value={portfolioValue}
+                    icon={<DollarSign className="h-6 w-6 text-green-700 dark:text-green-400" />}
+                    gradient="from-green-50 to-green-100 dark:from-green-500/10 dark:to-emerald-500/10"
+                    sparkData={sparklineData}
+                    sparkKey="portfolio"
+                    money
+                  />
+                </motion.div>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title={managerMode ? "Assigned Active Exposure" : "Active Exposure"}
+                    value={activeExposure}
+                    icon={<TrendingUp className="h-6 w-6 text-[#0a1f44]" />}
+                    gradient="from-slate-50 to-blue-50"
+                    sparkData={sparklineData}
+                    sparkKey="active"
+                    money
+                  />
+                </motion.div>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title={managerMode ? "Assigned At Risk Revenue" : "At Risk Revenue"}
+                    value={atRiskRevenue}
+                    icon={<AlertTriangle className="h-6 w-6 text-red-600 dark:text-red-400" />}
+                    gradient="from-red-50 to-red-100 dark:from-red-500/10 dark:to-rose-500/10"
+                    sparkData={sparklineData}
+                    sparkKey="risk"
+                    money
+                  />
+                </motion.div>
+              </>
+            ) : (
+              <>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title="Assigned Contracts"
+                    value={visibleContracts.length}
+                    icon={<FileText className="h-6 w-6 text-[#0a1f44]" />}
+                    gradient="from-slate-50 to-blue-50"
+                    sparkData={sparklineData}
+                    sparkKey="avg"
+                  />
+                </motion.div>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title="Active Assigned Contracts"
+                    value={activeContracts.length}
+                    icon={<TrendingUp className="h-6 w-6 text-emerald-700" />}
+                    gradient="from-emerald-50 to-white"
+                    sparkData={sparklineData}
+                    sparkKey="avg"
+                  />
+                </motion.div>
+                <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
+                  <StatCard
+                    title="Assigned Contracts Needing Attention"
+                    value={atRiskContracts.length}
+                    icon={<AlertTriangle className="h-6 w-6 text-red-600 dark:text-red-400" />}
+                    gradient="from-red-50 to-red-100 dark:from-red-500/10 dark:to-rose-500/10"
+                    sparkData={sparklineData}
+                    sparkKey="avg"
+                  />
+                </motion.div>
+              </>
+            )}
             <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
               <StatCard
-                title="Total Portfolio Value"
-                value={portfolioValue}
-                icon={<DollarSign className="h-6 w-6 text-green-700 dark:text-green-400" />}
-                gradient="from-green-50 to-green-100 dark:from-green-500/10 dark:to-emerald-500/10"
-                sparkData={sparklineData}
-                sparkKey="portfolio"
-                money
-              />
-            </motion.div>
-
-            <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
-              <StatCard
-                title="Active Exposure"
-                value={activeExposure}
-                icon={<TrendingUp className="h-6 w-6 text-[#0a1f44]" />}
-                gradient="from-slate-50 to-blue-50"
-                sparkData={sparklineData}
-                sparkKey="active"
-                money
-              />
-            </motion.div>
-
-            <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
-              <StatCard
-                title="At Risk Revenue"
-                value={atRiskRevenue}
-                icon={<AlertTriangle className="h-6 w-6 text-red-600 dark:text-red-400" />}
-                gradient="from-red-50 to-red-100 dark:from-red-500/10 dark:to-rose-500/10"
-                sparkData={sparklineData}
-                sparkKey="risk"
-                money
-              />
-            </motion.div>
-
-            <motion.div variants={{ hidden: { opacity: 0, y: 8 }, visible: { opacity: 1, y: 0 } }}>
-              <StatCard
-                title="Avg Completion"
+                title={effectiveEmployee ? "Avg Completion (Assigned)" : managerMode ? "Avg Completion (Assigned)" : "Avg Completion"}
                 value={avgCompletion}
                 icon={<Shield className="h-6 w-6 text-emerald-700" />}
                 gradient="from-emerald-50 to-white"
@@ -387,7 +458,9 @@ export default function DashboardClient({
         {/* ATTENTION PANEL */}
         <section className="bg-white dark:bg-white/5 rounded-xl shadow-lg border border-gray-100 dark:border-white/10 p-6">
           <h2 className="text-xl font-semibold mb-4 text-gray-900 dark:text-white">
-            Contracts Requiring Attention
+            {effectiveEmployee || managerMode
+              ? "Assigned Contracts Requiring Attention"
+              : "Contracts Requiring Attention"}
           </h2>
 
           {loading ? (
@@ -427,14 +500,18 @@ export default function DashboardClient({
         {/* ACTIVE CONTRACTS */}
         <section className="bg-white dark:bg-white/5 rounded-xl shadow-lg border border-gray-100 dark:border-white/10">
           <div className="px-6 py-4 border-b border-gray-100 dark:border-white/10">
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Active Contracts</h2>
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
+              {effectiveEmployee || managerMode ? "Assigned Active Contracts" : "Active Contracts"}
+            </h2>
           </div>
 
           <div className="p-6 space-y-4">
             {loading ? (
               <ListSkeleton count={4} />
             ) : activeContracts.length === 0 ? (
-              <p className="text-gray-500 dark:text-gray-400 text-center">No active contracts.</p>
+              <p className="text-gray-500 dark:text-gray-400 text-center">
+                {effectiveEmployee ? "No active contracts assigned to you." : "No active contracts."}
+              </p>
             ) : (
               <AnimatePresence initial={false}>
                 {activeContracts.map((contract) => {
@@ -456,9 +533,14 @@ export default function DashboardClient({
                           <h3 className="font-semibold text-lg text-gray-900 dark:text-white truncate">
                             {contract.contract_number || contract.tracking_id}
                           </h3>
-                          <p className="text-gray-600 dark:text-gray-300">
-                            ${contract.final_amount?.toLocaleString() || "—"}
-                          </p>
+                          {canSeeValues && contract.final_amount != null && (
+                            <p className="text-gray-600 dark:text-gray-300">
+                              ${contract.final_amount.toLocaleString()}
+                            </p>
+                          )}
+                          {contract.title && contract.title !== "(untitled)" && (
+                            <p className="text-sm text-gray-600 dark:text-gray-300">{contract.title}</p>
+                          )}
                           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                             {contract.period_of_performance || "No period set"}
                           </p>
@@ -486,7 +568,7 @@ export default function DashboardClient({
                               {isAutoAtRisk(contract) ? "At Risk" : "Active"}
                             </span>
 
-                            {burn && (
+                            {canSeeValues && burn && (
                               <div className="mt-2 text-xs space-y-1 text-gray-700 dark:text-gray-200">
                                 <FlexRow label="Earned Revenue" value={`$${burn.earnedRevenue.toLocaleString()}`} />
                                 <FlexRow label="Expected by Now" value={`$${burn.expectedRevenue.toLocaleString()}`} />
@@ -724,10 +806,15 @@ function FlexRow({ label, value, className = "" }: { label: string; value: strin
  * that does not exist yet (migration not applied) or an RLS denial yields
  * "—" / an empty section for that card only, never a crashed dashboard. */
 
-type CrmRow = { kind: string; status: string; estimated_value: number | null };
+type DashMode = "admin" | "manager" | "employee";
+type CrmRow = {
+  kind: string; status: string; estimated_value: number | null;
+  owner_id?: string | null;
+};
 type ProposalRow = {
   id: string; title: string; agency: string | null; status: string;
   estimated_value: number | null; due_at: string | null;
+  owner_id?: string | null;
 };
 type InboxRow = {
   id: string; name: string; company: string | null; service: string | null;
@@ -750,6 +837,10 @@ type RichData = {
   inboxUnread: number | null;
   sellerLeads: SellerLeadRow[] | null;
   tasks: CrmTaskRow[] | null;
+  tasksCount: number | null;
+  requestsAssigned: number | null;
+  timesheetDrafts: number | null;
+  expensesOpen: number | null;
   activeEmployees: number | null;
   activeContractors: number | null;
 };
@@ -791,16 +882,25 @@ const fmtDayTime = (v: string | null | undefined) => {
 function RichDashboard({
   orgId,
   contractsCount,
+  mode,
+  userId,
 }: {
   orgId: string | null;
   contractsCount: number;
+  mode: DashMode;
+  userId: string | null;
 }) {
+  const employee = mode === "employee";
+  const manager = mode === "manager";
+  const canSeeValues = !employee; // manager: assigned values; admin: all
+  const canSeeCounts = mode === "admin"; // headcounts: owner/admin/platform only
   const [data, setData] = useState<RichData | null>(null);
   const [unavailable, setUnavailable] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     const missing: string[] = [];
+    setData(null); // never show the previous mode's numbers after a view switch
 
     // Run one query; on any error record the friendly name and return null.
     async function safe<TData, TOut>(
@@ -818,72 +918,125 @@ function RichDashboard({
       }
     }
 
+    // *_visible views (0016) scope rows to the caller and mask values for
+    // employees. owner_id lets an admin in employee view scope to their
+    // assigned rows client-side; if a view doesn't expose it, retry without.
+    async function visibleRows<T>(
+      friendlyName: string,
+      table: string,
+      cols: string,
+      order?: { col: string; ascending: boolean; nullsFirst?: boolean }
+    ): Promise<T[] | null> {
+      const run = (c: string, useOrg = true) => {
+        let q = supabase.from(table).select(c).limit(1000);
+        if (useOrg && orgId && table !== "seller_leads_visible") q = q.eq("org_id", orgId);
+        if (order) q = q.order(order.col, { ascending: order.ascending, nullsFirst: order.nullsFirst });
+        return q as unknown as PromiseLike<{ data: T[] | null; error: unknown }>;
+      };
+      const first = await run(cols);
+      if (!first.error) return first.data;
+      const retry = await run(cols.replace(",owner_id", ""), false);
+      if (retry.error) { missing.push(friendlyName); return null; }
+      return retry.data;
+    }
+
     (async () => {
       const orgEq = <Q extends { eq: (c: string, v: string) => Q }>(q: Q): Q =>
         orgId ? q.eq("org_id", orgId) : q;
+      const skip = Promise.resolve(null);
       const [crm, proposals, inboxRecent, inboxUnread, sellerLeads, tasks,
+        tasksCount, requestsAssigned, timesheetDrafts, expensesOpen,
         activeEmployees, activeContractors] = await Promise.all([
-        safe("CRM", () =>
-          orgEq(supabase.from("crm_contacts")
-            .select("kind,status,estimated_value").limit(1000)),
-          (r) => r.data),
-        safe("Proposals", () =>
-          orgEq(supabase.from("proposals")
-            .select("id,title,agency,status,estimated_value,due_at")
-            .order("due_at", { ascending: true, nullsFirst: false })
-            .limit(1000)),
-          (r) => r.data),
-        safe("Inbox", () => {
+        visibleRows<CrmRow>("CRM", "crm_contacts_visible",
+          "kind,status,estimated_value,owner_id"),
+        visibleRows<ProposalRow>("Proposals", "proposals_visible",
+          "id,title,agency,status,estimated_value,due_at,owner_id",
+          { col: "due_at", ascending: true, nullsFirst: false }),
+        // Inbox is manager/admin only — employees don't even fetch it.
+        employee ? skip : safe("Inbox", () => {
           let q = supabase.from("inbox_messages")
             .select("id,name,company,service,subject,message,status,created_at")
             .order("created_at", { ascending: false }).limit(5);
           if (orgId) q = q.or(`org_id.eq.${orgId},org_id.is.null`);
           return q;
         }, (r) => r.data),
-        safe("Inbox", () => {
+        employee ? skip : safe("Inbox", () => {
           let q = supabase.from("inbox_messages")
             .select("id", { count: "exact", head: true })
             .eq("status", "unread");
           if (orgId) q = q.or(`org_id.eq.${orgId},org_id.is.null`);
           return q;
         }, (r) => r.count ?? 0),
-        safe("Seller leads", () =>
-          supabase.from("seller_leads")
+        // Seller leads (names/addresses/prices): not fetched for employees.
+        employee ? skip : safe("Seller leads", () =>
+          supabase.from("seller_leads_visible")
             .select("id,first_name,last_name,property_address,city,state,asking_price,sell_timeline,created_at")
             .order("created_at", { ascending: false }).limit(5),
           (r) => r.data),
-        safe("CRM tasks", () =>
-          orgEq(supabase.from("crm_tasks")
+        safe("CRM tasks", () => {
+          let q = orgEq(supabase.from("crm_tasks")
             .select("id,title,due_date,priority,status")
             .eq("status", "open")
             .order("due_date", { ascending: true, nullsFirst: false })
-            .limit(10)),
-          (r) => r.data),
-        safe("Employees", () => {
+            .limit(10));
+          // Employee/manager: own assigned tasks only (also scopes an
+          // admin in employee view, whose RLS would return everything).
+          if (mode !== "admin" && userId) q = q.eq("assigned_to", userId);
+          return q;
+        }, (r) => r.data),
+        mode === "admin" ? skip : safe("CRM tasks", () => {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          let q: any = supabase.from("crm_tasks")
+            .select("id", { count: "exact", head: true })
+            .eq("status", "open");
+          if (orgId) q = q.eq("org_id", orgId);
+          if (userId) q = q.eq("assigned_to", userId);
+          return q;
+        }, (r) => r.count ?? 0),
+        mode === "admin" ? skip : safe("Service requests", () => {
+          let q = supabase.from("service_requests_visible")
+            .select("id", { count: "exact", head: true });
+          if (userId) q = q.eq("assigned_to", userId);
+          return q;
+        }, (r) => r.count ?? 0),
+        // Own timesheet/expense shortcuts — counts only, never amounts.
+        employee && userId ? safe("Timesheet", () =>
+          supabase.from("timesheets")
+            .select("id", { count: "exact", head: true })
+            .eq("profile_id", userId).eq("status", "draft"),
+          (r) => r.count ?? 0) : skip,
+        employee && userId ? safe("Expenses", () =>
+          supabase.from("expenses")
+            .select("id", { count: "exact", head: true })
+            .eq("profile_id", userId).in("status", ["draft", "submitted"]),
+          (r) => r.count ?? 0) : skip,
+        // Headcounts: owner/admin/platform only — not fetched otherwise.
+        canSeeCounts ? safe("Employees", () => {
           let q = supabase.from("employees")
             .select("id", { count: "exact", head: true })
             .eq("status", "active");
           if (orgId) q = q.eq("org_id", orgId);
           return q;
-        }, (r) => r.count ?? 0),
-        safe("Contractors", () => {
+        }, (r) => r.count ?? 0) : skip,
+        canSeeCounts ? safe("Contractors", () => {
           let q = supabase.from("contractors")
             .select("id", { count: "exact", head: true })
             .eq("status", "active");
           if (orgId) q = q.eq("org_id", orgId);
           return q;
-        }, (r) => r.count ?? 0),
+        }, (r) => r.count ?? 0) : skip,
       ]);
       if (cancelled) return;
       setUnavailable([...new Set(missing)]);
       setData({
         crm, proposals, inboxRecent, inboxUnread, sellerLeads, tasks,
+        tasksCount, requestsAssigned, timesheetDrafts, expensesOpen,
         activeEmployees, activeContractors,
       });
     })();
 
     return () => { cancelled = true; };
-  }, [orgId]);
+  }, [orgId, mode, userId, employee, canSeeCounts]);
 
   if (!data) {
     return (
@@ -897,18 +1050,29 @@ function RichDashboard({
             </div>
           ))}
         </div>
-        <p className="mt-3 text-sm text-slate-500">Loading CRM, inbox, proposals and people…</p>
+        <p className="mt-3 text-sm text-slate-500">
+          {employee ? "Loading your assigned work…" : "Loading CRM, inbox, proposals and people…"}
+        </p>
       </section>
     );
   }
 
   const now = Date.now();
-  const leads = (data.crm ?? []).filter((c) => c.kind === "lead");
+  // Admin/manager in employee view: views return full rows, so scope to
+  // assigned (owner_id) here. A plain member's rows arrive already scoped
+  // + value-masked. If owner_id isn't exposed, rows are used as returned.
+  const scopeAssigned = <T extends { owner_id?: string | null }>(rows: T[] | null): T[] | null =>
+    employee && userId && rows?.some((r) => r.owner_id)
+      ? rows.filter((r) => r.owner_id === userId)
+      : rows;
+  const crmRows = scopeAssigned(data.crm);
+  const proposalRows = scopeAssigned(data.proposals);
+  const leads = (crmRows ?? []).filter((c) => c.kind === "lead");
   const openLeads = leads.filter((c) => !["won", "lost"].includes(c.status));
   const crmPipeline = openLeads.reduce(
     (s, c) => s + Number(c.estimated_value ?? 0), 0
   );
-  const proposals = data.proposals ?? [];
+  const proposals = proposalRows ?? [];
   const proposalPipeline = proposals
     .filter((p) => OPEN_PROPOSALS.includes(p.status))
     .reduce((s, p) => s + Number(p.estimated_value ?? 0), 0);
@@ -935,86 +1099,152 @@ function RichDashboard({
     )
     .slice(0, 7);
 
-  const pipelineKnown = data.crm !== null || data.proposals !== null;
+  const pipelineKnown = crmRows !== null || proposalRows !== null;
   const pipelineValue =
-    (data.crm ? crmPipeline : 0) + (data.proposals ? proposalPipeline : 0);
+    (crmRows ? crmPipeline : 0) + (proposalRows ? proposalPipeline : 0);
+  const openProposals = proposals.filter((p) => OPEN_PROPOSALS.includes(p.status)).length;
+  const assigned = manager || employee ? "Assigned " : "";
 
-  const kpis: {
+  type Kpi = {
     label: string; value: string; sub: string; href: string;
     icon: React.ReactNode; accent?: boolean;
-  }[] = [
-    {
-      label: "CRM leads open",
-      value: data.crm ? String(openLeads.length) : "—",
-      sub: data.crm ? `${leads.length} leads total` : "CRM unavailable",
-      href: "/crm",
-      icon: <ListTodo className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      label: "Inbox unread",
-      value: data.inboxUnread === null ? "—" : String(data.inboxUnread),
-      sub: data.inboxUnread === null ? "Inbox unavailable" : "Website messages to triage",
-      href: "/inbox",
-      icon: <Inbox className="h-5 w-5" aria-hidden="true" />,
-      accent: (data.inboxUnread ?? 0) > 0,
-    },
-    {
-      label: "Proposals due ≤14 days",
-      value: data.proposals ? String(dueIn14) : "—",
-      sub: !data.proposals
-        ? "Proposals unavailable"
-        : overdueProposals
-          ? `Draft / in review · ${overdueProposals} overdue`
-          : "Draft / in review",
-      href: "/proposals",
-      icon: <CalendarClock className="h-5 w-5" aria-hidden="true" />,
-      accent: dueIn14 > 0 || overdueProposals > 0,
-    },
-    {
-      label: "Won / Lost",
-      value: data.proposals ? `${won}W · ${lost}L` : "—",
-      sub: !data.proposals
-        ? "Proposals unavailable"
-        : winRate === null
-          ? "Win rate — (none decided yet)"
-          : `${winRate}% win rate`,
-      href: "/proposals",
-      icon: <Trophy className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      label: "Pipeline value",
-      value: pipelineKnown ? fmtMoney(pipelineValue) : "—",
-      sub: pipelineKnown
-        ? `CRM ${data.crm ? fmtMoney(crmPipeline) : "—"} + proposals ${
-            data.proposals ? fmtMoney(proposalPipeline) : "—"
-          }`
-        : "CRM and proposals unavailable",
-      href: "/proposals",
-      icon: <DollarSign className="h-5 w-5" aria-hidden="true" />,
-      accent: true,
-    },
-    {
-      label: "Active employees",
-      value: data.activeEmployees === null ? "—" : String(data.activeEmployees),
-      sub: data.activeEmployees === null ? "Employees unavailable" : "On the roster",
-      href: "/employees",
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      label: "Active contractors",
-      value: data.activeContractors === null ? "—" : String(data.activeContractors),
-      sub: data.activeContractors === null ? "Contractors unavailable" : "Ready for assignments",
-      href: "/contractors",
-      icon: <Briefcase className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      label: "Contracts",
-      value: String(contractsCount),
-      sub: "All contracts on file",
-      href: "/contracts",
-      icon: <FileText className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  };
+  const crmKpi: Kpi = {
+    label: `${assigned}CRM leads open`,
+    value: crmRows ? String(openLeads.length) : "—",
+    sub: crmRows
+      ? employee || manager
+        ? `${leads.length} assigned leads total`
+        : `${leads.length} leads total`
+      : "CRM unavailable",
+    href: "/crm",
+    icon: <ListTodo className="h-5 w-5" aria-hidden="true" />,
+  };
+  const proposalsDueKpi: Kpi = {
+    label: `${assigned}proposals due ≤14 days`,
+    value: proposalRows ? String(dueIn14) : "—",
+    sub: !proposalRows
+      ? "Proposals unavailable"
+      : overdueProposals
+        ? `Draft / in review · ${overdueProposals} overdue`
+        : "Draft / in review",
+    href: "/proposals",
+    icon: <CalendarClock className="h-5 w-5" aria-hidden="true" />,
+    accent: dueIn14 > 0 || overdueProposals > 0,
+  };
+  const contractsKpi: Kpi = {
+    label: employee || manager ? "Assigned contracts" : "Contracts",
+    value: String(contractsCount),
+    sub: employee || manager ? "Assigned to you" : "All contracts on file",
+    href: "/contracts",
+    icon: <FileText className="h-5 w-5" aria-hidden="true" />,
+  };
+  const tasksKpi: Kpi = {
+    label: "My open tasks",
+    value: data.tasksCount === null ? "—" : String(data.tasksCount),
+    sub: data.tasksCount === null ? "Tasks unavailable" : "Assigned to you",
+    href: "/crm",
+    icon: <ListTodo className="h-5 w-5" aria-hidden="true" />,
+    accent: (data.tasksCount ?? 0) > 0,
+  };
+  const requestsKpi: Kpi = {
+    label: "Requests assigned",
+    value: data.requestsAssigned === null ? "—" : String(data.requestsAssigned),
+    sub: data.requestsAssigned === null ? "Requests unavailable" : "Assigned to you",
+    href: "/requests",
+    icon: <Inbox className="h-5 w-5" aria-hidden="true" />,
+  };
+  const pipelineKpi: Kpi = {
+    // Dollar values: admin (org-wide) and manager (assigned) only.
+    label: manager ? "Assigned pipeline value" : "Pipeline value",
+    value: pipelineKnown ? fmtMoney(pipelineValue) : "—",
+    sub: pipelineKnown
+      ? `CRM ${crmRows ? fmtMoney(crmPipeline) : "—"} + proposals ${
+          proposalRows ? fmtMoney(proposalPipeline) : "—"
+        }`
+      : "CRM and proposals unavailable",
+    href: "/proposals",
+    icon: <DollarSign className="h-5 w-5" aria-hidden="true" />,
+    accent: true,
+  };
+  const inboxKpi: Kpi = {
+    label: "Inbox unread",
+    value: data.inboxUnread === null ? "—" : String(data.inboxUnread),
+    sub: data.inboxUnread === null ? "Inbox unavailable" : "Website messages to triage",
+    href: "/inbox",
+    icon: <Inbox className="h-5 w-5" aria-hidden="true" />,
+    accent: (data.inboxUnread ?? 0) > 0,
+  };
+  const wonLostKpi: Kpi = {
+    label: manager ? "Assigned won / lost" : "Won / Lost",
+    value: proposalRows ? `${won}W · ${lost}L` : "—",
+    sub: !proposalRows
+      ? "Proposals unavailable"
+      : winRate === null
+        ? "Win rate — (none decided yet)"
+        : `${winRate}% win rate`,
+    href: "/proposals",
+    icon: <Trophy className="h-5 w-5" aria-hidden="true" />,
+  };
+
+  const kpis: Kpi[] = employee
+    ? [
+        tasksKpi,
+        contractsKpi,
+        {
+          label: "Proposals assigned",
+          value: proposalRows ? String(openProposals) : "—",
+          sub: proposalRows
+            ? `${proposals.length} assigned total · count only`
+            : "Proposals unavailable",
+          href: "/proposals",
+          icon: <FileText className="h-5 w-5" aria-hidden="true" />,
+        },
+        requestsKpi,
+        crmKpi,
+        proposalsDueKpi,
+        {
+          label: "My timesheet drafts",
+          value: data.timesheetDrafts === null ? "—" : String(data.timesheetDrafts),
+          sub: data.timesheetDrafts === null ? "Open My Work" : "Draft entries to finish",
+          href: "/my-work",
+          icon: <CalendarClock className="h-5 w-5" aria-hidden="true" />,
+        },
+        {
+          label: "My open expenses",
+          value: data.expensesOpen === null ? "—" : String(data.expensesOpen),
+          sub: data.expensesOpen === null ? "Open Expenses" : "Draft / submitted by you",
+          href: "/expenses",
+          icon: <Receipt className="h-5 w-5" aria-hidden="true" />,
+        },
+      ]
+    : manager
+      ? [
+          crmKpi, inboxKpi, proposalsDueKpi, wonLostKpi,
+          pipelineKpi, contractsKpi, requestsKpi, tasksKpi,
+        ]
+      : [
+          crmKpi,
+          inboxKpi,
+          proposalsDueKpi,
+          wonLostKpi,
+          pipelineKpi,
+          {
+            label: "Active employees",
+            value: data.activeEmployees === null ? "—" : String(data.activeEmployees),
+            sub: data.activeEmployees === null ? "Employees unavailable" : "On the roster",
+            href: "/employees",
+            icon: <Users className="h-5 w-5" aria-hidden="true" />,
+          },
+          {
+            label: "Active contractors",
+            value: data.activeContractors === null ? "—" : String(data.activeContractors),
+            sub: data.activeContractors === null ? "Contractors unavailable" : "Ready for assignments",
+            href: "/contractors",
+            icon: <Briefcase className="h-5 w-5" aria-hidden="true" />,
+          },
+          contractsKpi,
+        ];
 
   const proposalBars = PROPOSAL_STATUSES.map((s) => ({
     label: s.replaceAll("_", " "),
@@ -1077,24 +1307,24 @@ function RichDashboard({
       {/* Charts */}
       <div className="grid gap-6 lg:grid-cols-2">
         <StatusBarChart
-          title="Proposals by status"
+          title={employee || manager ? "Assigned proposals by status" : "Proposals by status"}
           href="/proposals"
           rows={proposalBars}
           barClass="bg-[#0a1f44]"
           emptyText={
-            data.proposals
-              ? "No proposals yet."
+            proposalRows
+              ? employee || manager ? "No proposals assigned to you yet." : "No proposals yet."
               : "Proposals unavailable — migration may not be applied yet."
           }
         />
         <StatusBarChart
-          title="CRM leads by status"
+          title={employee || manager ? "Assigned CRM leads by status" : "CRM leads by status"}
           href="/crm"
           rows={leadBars}
           barClass="bg-emerald-700"
           emptyText={
-            data.crm
-              ? "No CRM leads yet."
+            crmRows
+              ? employee || manager ? "No CRM leads assigned to you yet." : "No CRM leads yet."
               : "CRM unavailable — migration may not be applied yet."
           }
         />
@@ -1102,6 +1332,7 @@ function RichDashboard({
 
       {/* Recent activity + deadlines + tasks */}
       <div className="grid items-start gap-6 lg:grid-cols-2">
+        {!employee && (
         <DashboardListCard title="Recent inbox" href="/inbox" linkLabel="Open inbox">
           {data.inboxRecent === null ? (
             <EmptyLine text="Inbox unavailable — migration may not be applied yet, or managers only." />
@@ -1134,8 +1365,10 @@ function RichDashboard({
             </ul>
           )}
         </DashboardListCard>
+        )}
 
-        <div id="seller-leads" className="scroll-mt-6"><DashboardListCard title="Recent seller leads">
+        {!employee && (
+        <div id="seller-leads" className="scroll-mt-6"><DashboardListCard title={manager ? "Assigned seller leads" : "Recent seller leads"}>
           {data.sellerLeads === null ? (
             <EmptyLine text="Seller leads unavailable — migration may not be applied yet, or platform admins only." />
           ) : data.sellerLeads.length === 0 ? (
@@ -1160,7 +1393,7 @@ function RichDashboard({
                     <span className="block truncate text-sm text-slate-500">
                       {[
                         name ? place : null,
-                        s.asking_price != null
+                        canSeeValues && s.asking_price != null
                           ? `Asking ${fmtMoney(Number(s.asking_price))}`
                           : null,
                         s.sell_timeline,
@@ -1172,16 +1405,17 @@ function RichDashboard({
             </ul>
           )}
         </DashboardListCard></div>
+        )}
 
         <DashboardListCard
-          title="Upcoming proposal deadlines"
+          title={employee || manager ? "Upcoming assigned proposal deadlines" : "Upcoming proposal deadlines"}
           href="/proposals"
           linkLabel="Open proposals"
         >
-          {data.proposals === null ? (
+          {proposalRows === null ? (
             <EmptyLine text="Proposals unavailable — migration may not be applied yet." />
           ) : upcomingDeadlines.length === 0 ? (
-            <EmptyLine text="No draft / in-review proposals with a due date." />
+            <EmptyLine text={employee || manager ? "No assigned draft / in-review proposals with a due date." : "No draft / in-review proposals with a due date."} />
           ) : (
             <ul className="divide-y">
               {upcomingDeadlines.map((p) => {
@@ -1233,11 +1467,11 @@ function RichDashboard({
           )}
         </DashboardListCard>
 
-        <DashboardListCard title="CRM tasks due" href="/crm" linkLabel="Open CRM">
+        <DashboardListCard title={employee || manager ? "My tasks due" : "CRM tasks due"} href="/crm" linkLabel="Open CRM">
           {data.tasks === null ? (
             <EmptyLine text="CRM tasks unavailable — migration may not be applied yet." />
           ) : data.tasks.length === 0 ? (
-            <EmptyLine text="No open CRM tasks." />
+            <EmptyLine text={employee || manager ? "No open tasks assigned to you." : "No open CRM tasks."} />
           ) : (
             <ul className="divide-y">
               {data.tasks.map((t) => {

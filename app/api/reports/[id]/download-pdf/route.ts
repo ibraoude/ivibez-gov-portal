@@ -49,10 +49,12 @@ export async function POST(
     {
       requireCaptcha: false,
       requireOrg: true,
+      // Admin: any org report. Manager/auditor: own-generated only
+      // (checked below + reports RLS). Member/viewer: none.
       requiredRoles: ["owner", "admin", "manager", "auditor"],
       logCaptcha: false,
     },
-    async ({ supabase, profile, user }) => {
+    async ({ supabase, profile, user, isPlatformAdmin }) => {
       const reportId = extractId(req, params);
       if (!reportId) {
         return NextResponse.json({ error: "Missing report id" }, { status: 400 });
@@ -65,7 +67,7 @@ export async function POST(
       const { data: report, error: fetchErr } = await supabase
         .from("reports")
         .select(
-          "id, org_id, report_type, contract_count, status, checksum, approved_at, approved_by, created_at, snapshot"
+          "id, org_id, report_type, contract_count, status, checksum, approved_at, approved_by, created_at, snapshot, generated_by"
         )
         .eq("id", reportId)
         .eq("org_id", orgId)
@@ -73,19 +75,30 @@ export async function POST(
 
       if (fetchErr) return NextResponse.json({ error: "Request failed" }, { status: 400 });
       if (!report) return NextResponse.json({ error: "Report not found" }, { status: 404 });
+      const isAdmin =
+        isPlatformAdmin || ["owner", "admin"].includes(profile.role ?? "");
+      if (!isAdmin && report.generated_by !== user.id) {
+        return NextResponse.json({ error: "Report not found" }, { status: 404 });
+      }
       if (report.status !== "locked") {
         return NextResponse.json({ error: "Report must be locked before download" }, { status: 409 });
       }
 
-      // Approver email via profiles
-      let approverEmail = "unknown-approver";
+      // Approver NAME via profiles_directory (0016: base profiles are
+      // self/admin-only, so a manager downloading their own report could
+      // not read the approver's profile row; email is not printed).
+      let approverLabel = "unknown-approver";
       if (report.approved_by) {
         const { data: approver } = await supabase
-          .from("profiles")
-          .select("email")
+          .from("profiles_directory")
+          .select("full_name, first_name, last_name")
           .eq("id", report.approved_by)
           .maybeSingle();
-        approverEmail = approver?.email ?? String(report.approved_by);
+        const approverName = approver
+          ? [approver.first_name, approver.last_name].filter(Boolean).join(" ") ||
+            approver.full_name
+          : null;
+        approverLabel = approverName ?? String(report.approved_by);
       }
 
       const payload = JSON.stringify({
@@ -95,7 +108,7 @@ export async function POST(
         contract_count: report.contract_count,
         checksum: report.checksum ?? "no-checksum",
         approved_at: report.approved_at ?? "no-approved-at",
-        approved_by: approverEmail,
+        approved_by: approverLabel,
       });
       const signature = signPayload(payload);
 
@@ -125,7 +138,7 @@ export async function POST(
         `Report ID: ${report.id}`,
         `Type: ${String(report.report_type || "").replaceAll("_", " ")}`,
         `Contract Count: ${report.contract_count ?? "—"}`,
-        `Approved By: ${approverEmail}`,
+        `Approved By: ${approverLabel}`,
         `Approved At: ${safeDate(report.approved_at)}`,
         `Generated At: ${safeDate(report.created_at)}`,
         `Checksum (SHA-256): ${report.checksum ?? "—"}`,
