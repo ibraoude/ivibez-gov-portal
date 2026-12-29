@@ -36,6 +36,10 @@ type Proposal = {
   estimated_value: number | null;
   awarded_value: number | null;
   owner_id: string | null;
+  // Migration 0020 client sharing (present only if proposals_visible
+  // exposes them; used to prefill the Send-to-client prompt).
+  client_email?: string | null;
+  client_name?: string | null;
   notes: string | null;
   source_url: string | null;
   created_at?: string | null;
@@ -143,6 +147,7 @@ export default function ProposalsPage() {
   const [filesError, setFilesError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [sendingToClientId, setSendingToClientId] = useState<string | null>(null);
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [now] = useState(() => Date.now());
 
@@ -396,6 +401,56 @@ export default function ProposalsPage() {
       prev.map((x) => (x.id === p.id ? { ...x, status } : x))
     );
     if (editing?.id === p.id) setForm((f) => ({ ...f, status }));
+  }
+
+  // Signed-link parity: email the client a secure view/approve link
+  // (/api/access/send, migration 0020) — no client account needed.
+  // The server authorizes (owner/admin/manager, same org), stamps
+  // proposals.client_email, and logs the email with the token scrubbed.
+  async function sendToClient(p: Proposal) {
+    const entered = window.prompt(
+      `Send a secure view-and-approve link for "${p.title}" to which client email? The client does not need an account.`,
+      p.client_email ?? ""
+    );
+    if (entered === null) return;
+    const email = entered.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError("Enter a valid client email address to send the proposal link.");
+      return;
+    }
+    setSendingToClientId(p.id);
+    setError("");
+    setNotice("");
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("Sign in again to send the proposal link.");
+      const res = await fetch("/api/access/send", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          resourceType: "proposal",
+          resourceId: p.id,
+          email,
+          name: p.client_name ?? undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || "Could not send the proposal link.");
+      if (data?.emailStatus === "sent") {
+        setNotice(`Secure proposal link sent to ${email}.`);
+      } else if (data?.emailStatus === "not_configured") {
+        setError("The link was created, but email is not configured in this environment, so nothing was sent. See the Email Log.");
+      } else {
+        setError(`The link was created, but the email to ${email} failed. See the Email Log, then try again.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send the proposal link.");
+    } finally {
+      setSendingToClientId(null);
+    }
   }
 
   async function uploadFiles(p: Proposal, picked: FileList | null) {
@@ -750,6 +805,17 @@ export default function ProposalsPage() {
                             <button type="button" className={btnGhost} onClick={() => startEdit(p)}>
                               Edit
                             </button>
+                            {canSeeValues && (
+                              <button
+                                type="button"
+                                className={`${btnGhost} min-h-11`}
+                                disabled={sendingToClientId === p.id}
+                                onClick={() => sendToClient(p)}
+                                aria-label={`Send proposal ${p.title} to client`}
+                              >
+                                {sendingToClientId === p.id ? "Sending…" : "Send to client"}
+                              </button>
+                            )}
                             {isAdmin && (
                               <button
                                 type="button" className={`${btnGhost} min-h-11`}

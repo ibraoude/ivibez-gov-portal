@@ -196,18 +196,29 @@ export function contactConfirmationEmail(p: { name: string; service?: string | n
 
 export function serviceRequestConfirmationEmail(p: {
   name: string; service?: string | null; tracking?: string | null;
+  /** Signed access link (/access/<token>, migration 0020). Bearer
+   *  secret: callers must pass the raw token in redactValues so the
+   *  Email Log copy is scrubbed. Without it the CTAs fall back to
+   *  create-account / portal login. */
+  accessUrl?: string | null;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
     heading: "Service request received",
     paragraphs: [
       greeting(p.name),
       `Thank you — your service request${p.service ? ` for ${p.service}` : ""} has been received. Our team will review it and follow up with next steps.`,
-      "You do not need an account for this request. If you create one with this email address, you can track your requests in the client portal.",
+      p.accessUrl
+        ? "Use the secure link below to track or update your request — no account needed. The link expires, so please use the most recent email from us. If you create an account with this email address, this request will also appear in your client portal."
+        : "You do not need an account for this request. If you create one with this email address, you can track your requests in the client portal.",
       `Questions in the meantime? Call ${EMAIL_BRAND.phone}.`,
     ],
     details: detailRows([["Tracking reference", p.tracking], ["Service", p.service]]),
-    cta: { label: "Create an account to track", path: "/signup" },
-    secondaryCta: { label: "Client portal login", path: "/login?returnTo=/client" },
+    cta: p.accessUrl
+      ? { label: "Track or update your request", path: p.accessUrl }
+      : { label: "Create an account to track", path: "/signup" },
+    secondaryCta: p.accessUrl
+      ? { label: "Create an account", path: "/signup" }
+      : { label: "Client portal login", path: "/login?returnTo=/client" },
   });
   return { subject: `Service request received${p.tracking ? ` (${p.tracking})` : ""} — ${EMAIL_BRAND.name}`, html, text };
 }
@@ -333,7 +344,32 @@ export function welcomeEmail(p: { name?: string | null }): RenderedEmail {
 export function proposalUpdateEmail(p: {
   name?: string | null; title: string; status: string;
   agency?: string | null; solicitation?: string | null; dueDate?: string | null;
+  /** Signed access link (/access/<token>, migration 0020). Bearer
+   *  secret: callers must pass the raw token in redactValues. */
+  accessUrl?: string | null;
+  /** True when the recipient is the client (not internal staff):
+   *  client-facing copy + approve CTA, and internal-only details
+   *  (pipeline status, submission due date) are left out. */
+  clientFacing?: boolean;
 }): RenderedEmail {
+  if (p.clientFacing) {
+    const { html, text } = renderEmailLayout({
+      heading: "Proposal ready for your review",
+      paragraphs: [
+        greeting(p.name),
+        `We have shared the proposal "${p.title}" with you. ${p.accessUrl ? "Use the secure link below to view it and approve it or respond — no account needed. The link expires, so please use the most recent email from us." : "Sign in to view it and approve it or respond."}`,
+        `Questions? Contact ${EMAIL_BRAND.email} or ${EMAIL_BRAND.phone}.`,
+      ],
+      details: detailRows([
+        ["Proposal", p.title], ["Solicitation", p.solicitation],
+      ]),
+      cta: { label: "View and approve proposal", path: p.accessUrl ?? "/login?returnTo=/client" },
+      ...(p.accessUrl
+        ? { secondaryCta: { label: "Create an account", path: "/signup" } }
+        : {}),
+    });
+    return { subject: `Proposal ready for your review: ${p.title}`, html, text };
+  }
   const { html, text } = renderEmailLayout({
     heading: `Proposal update: ${p.status}`,
     paragraphs: [
@@ -344,25 +380,61 @@ export function proposalUpdateEmail(p: {
       ["Proposal", p.title], ["Status", p.status], ["Agency / client", p.agency],
       ["Solicitation", p.solicitation], ["Due date", p.dueDate],
     ]),
-    cta: { label: "Open proposal tracker", path: "/proposals" },
+    cta: p.accessUrl
+      ? { label: "View and approve proposal", path: p.accessUrl }
+      : { label: "Open proposal tracker", path: "/proposals" },
   });
   return { subject: `Proposal ${p.status}: ${p.title}`, html, text };
 }
 
 export function contractUpdateEmail(p: {
   name?: string | null; title: string; status: string; reference?: string | null;
+  /** Signed access link (/access/<token>, migration 0020). Bearer
+   *  secret: callers must pass the raw token in redactValues. Without
+   *  it the CTA falls back to the client-portal login. */
+  accessUrl?: string | null;
+  /** Approval is being asked of the recipient on the access page. */
+  actionNeeded?: boolean;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
     heading: `Contract update: ${p.status}`,
     paragraphs: [
       greeting(p.name),
-      `Contract "${p.title}" is now ${p.status}. Sign in to view the contract, documents, and any actions needed from you.`,
+      p.accessUrl
+        ? `Contract "${p.title}" is now ${p.status}. Use the secure link below to view the contract and its documents — no login needed. The link expires, so please use the most recent email from us.${p.actionNeeded ? " Your approval is requested: you can approve or respond from that page." : " If approval is requested there, you can approve or respond from that page."}`
+        : `Contract "${p.title}" is now ${p.status}. Sign in to view the contract, documents, and any actions needed from you.`,
       `Questions? Contact ${EMAIL_BRAND.email} or ${EMAIL_BRAND.phone}.`,
     ],
     details: detailRows([["Contract", p.title], ["Status", p.status], ["Reference", p.reference]]),
-    cta: { label: "View contract", path: "/login?returnTo=/client" },
+    cta: { label: "View contract", path: p.accessUrl ?? "/login?returnTo=/client" },
+    ...(p.accessUrl
+      ? { secondaryCta: { label: "Create an account", path: "/signup" } }
+      : {}),
   });
   return { subject: `Contract ${p.status}: ${p.title}`, html, text };
+}
+
+/**
+ * A document shared with a client (client_documents, migration 0020
+ * client_email). accessUrl is the signed /access/<token> link — a
+ * bearer secret, so callers must pass the raw token in redactValues.
+ */
+export function documentSharedEmail(p: {
+  name?: string | null; title: string; accessUrl: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "A document was shared with you",
+    paragraphs: [
+      greeting(p.name),
+      `${EMAIL_BRAND.name} shared the document "${p.title}" with you. Use the secure link below to view it — no account needed. The link expires, so please use the most recent email from us.`,
+      "If you were not expecting this document, you can ignore this email.",
+      `Questions? Contact ${EMAIL_BRAND.email} or ${EMAIL_BRAND.phone}.`,
+    ],
+    details: detailRows([["Document", p.title]]),
+    cta: { label: "View document", path: p.accessUrl },
+    secondaryCta: { label: "Create an account", path: "/signup" },
+  });
+  return { subject: `Document shared with you: ${p.title} — ${EMAIL_BRAND.name}`, html, text };
 }
 
 /* ---------------- Invoices / payments ---------------- */
@@ -414,21 +486,31 @@ export function paymentReceivedEmail(p: {
   name?: string | null; invoiceNumber?: string | null; amount?: number | null;
   /** Remaining balance after this payment (0 = paid in full). */
   balanceDue?: number | null;
+  /** Signed invoice link (migration 0017 pay page, rotated for this
+   *  receipt). Bearer secret: callers must pass the raw token in
+   *  redactValues. Without it the CTA falls back to portal login. */
+  receiptUrl?: string | null;
 }): RenderedEmail {
+  const hasBalance = p.balanceDue != null && p.balanceDue > 0;
   const { html, text } = renderEmailLayout({
     heading: "Payment received — thank you",
     paragraphs: [
       greeting(p.name),
       `We received your payment${p.invoiceNumber ? ` for invoice ${p.invoiceNumber}` : ""}. Thank you for your business.`,
-      p.balanceDue != null && p.balanceDue > 0
-        ? `A balance of ${money(p.balanceDue)} remains on this invoice.`
-        : "This invoice is now paid in full. Keep this email for your records.",
+      hasBalance
+        ? `A balance of ${money(p.balanceDue)} remains on this invoice.${p.receiptUrl ? " Use the secure link below to view the invoice and pay the remaining balance — no account needed." : ""}`
+        : `This invoice is now paid in full. Keep this email for your records.${p.receiptUrl ? " Use the secure link below to view the invoice / receipt — no account needed." : ""}`,
     ],
     details: detailRows([
       ["Invoice", p.invoiceNumber], ["Amount paid", money(p.amount)],
       ["Balance remaining", p.balanceDue != null ? money(p.balanceDue) : null],
     ]),
-    cta: { label: "View billing", path: "/login?returnTo=/client" },
+    cta: p.receiptUrl
+      ? { label: "View invoice / receipt", path: p.receiptUrl }
+      : { label: "View billing", path: "/login?returnTo=/client" },
+    ...(p.receiptUrl
+      ? { secondaryCta: { label: "Create an account", path: "/signup" } }
+      : {}),
   });
   return { subject: `Payment received${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""} — ${EMAIL_BRAND.name}`, html, text };
 }

@@ -13,6 +13,7 @@
 import { isEmail, escapeFilterValue } from "@/lib/security/validate";
 import { adminLeadAlertEmail, contactConfirmationEmail, serviceRequestConfirmationEmail, sellerLeadConfirmationEmail, contractorApplicationConfirmationEmail } from "@/lib/email/templates";
 import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
+import { issueAccessLink } from "@/lib/access-links/token";
 
 
 type EmailStatus = "queued" | "sent" | "failed" | "not_configured";
@@ -29,6 +30,12 @@ export type WebsiteLeadInput = {
   /** crm_contacts.source for a newly created lead, e.g. "seller-lead-sheet". */
   crmSource: string;
   serviceInterest?: string | null;
+  /** service_requests.id when crmSource is "service-request": the
+   *  confirmation email then carries a signed /access/<token> link
+   *  (migration 0020) so the sender can track/update with no account. */
+  serviceRequestId?: string | null;
+  /** Human tracking reference (REQ-…) shown in the confirmation. */
+  tracking?: string | null;
 };
 
 export type WebsiteLeadResult = {
@@ -143,17 +150,42 @@ export async function recordWebsiteLead(
           : input.crmSource === "contractor-application"
             ? "contractor_application_confirmation"
             : "contact_confirmation";
+    // Signed-link parity: a service-request confirmation carries an
+    // /access/<token> link for that request (no account needed). Best
+    // effort — if 0020 is not run yet or issuing fails, the email
+    // still goes out with the create-account fallback CTA. The raw
+    // token is redacted from the stored Email Log copy.
+    let accessUrl: string | null = null;
+    let redactValues: string[] = [];
+    if (input.crmSource === "service-request" && input.serviceRequestId) {
+      try {
+        const link = await issueAccessLink(supabase, {
+          orgId,
+          resourceType: "service_request",
+          resourceId: input.serviceRequestId,
+          email,
+        });
+        accessUrl = link.url;
+        redactValues = [link.rawToken, link.url];
+      } catch (err) {
+        console.error("[website-lead] access link issue failed:", err instanceof Error ? err.message : err);
+      }
+    }
     const confirmation =
       input.crmSource === "seller-lead-sheet"
         ? sellerLeadConfirmationEmail({ name, property: input.serviceInterest ?? null })
         : input.crmSource === "service-request"
-          ? serviceRequestConfirmationEmail({ name, service: input.service ?? null })
+          ? serviceRequestConfirmationEmail({
+              name, service: input.service ?? null,
+              tracking: input.tracking ?? null, accessUrl,
+            })
           : input.crmSource === "contractor-application"
             ? contractorApplicationConfirmationEmail({ name, trade: input.serviceInterest ?? null })
             : contactConfirmationEmail({ name, service: input.service ?? null });
     result.clientEmailStatus = await sendRenderedEmail({
       to: email, email: confirmation,
       template: confirmationTemplate, organizationId: orgId,
+      redactValues,
     });
 
     await supabase

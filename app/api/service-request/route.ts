@@ -25,15 +25,16 @@ export async function POST(req:Request){
  const supabase=createServiceClient() as any;
  const {data:org}=await supabase.from("organizations").select("id").order("created_at",{ascending:true}).limit(1).maybeSingle();
  const tracking=`REQ-${new Date().getFullYear()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
- const {error}=await supabase.from("service_requests").insert({
+ const {data:inserted,error}=await supabase.from("service_requests").insert({
   org_id:org?.id??null, submitted_by:null, client_id:null, requester_email:email,
   title:`${service} request — ${company||name}`, description, status:"pending", tracking_id:tracking,
   gov_type:type==="government"?"government":"commercial", gov_entity_type:govEntityType, gov_entity_name:govEntityName, solicitation_number:solicitation,
-  form_data:{requester_type:type,name,company,gov_entity_type:govEntityType,gov_entity_name:govEntityName,solicitation_number:solicitation,phone,service,location,timeline,budget,source:"public-request-service",account_offered:true}});
+  form_data:{requester_type:type,name,company,gov_entity_type:govEntityType,gov_entity_name:govEntityName,solicitation_number:solicitation,phone,service,location,timeline,budget,source:"public-request-service",account_offered:true}}).select("id").single();
  if(error){console.error("[service-request]",error.message);return NextResponse.json({error:"Could not save your request. Please call 302-468-7119."},{status:500});}
  await recordWebsiteLead(supabase,{name,email,phone,company,service,
   subject:`Service request ${tracking} (${type})`,
   message:`${service}\nType: ${type}${govEntityType?`\nGovernment entity: ${govEntityType} — ${govEntityName}`:""}${solicitation?`\nSolicitation: ${solicitation}`:""}${type==="commercial"&&company?`\nCompany: ${company}`:""}${location?`\nLocation: ${location}`:""}${timeline?`\nTimeline: ${timeline}`:""}${budget?`\nBudget: ${budget}`:""}\n\n${description}\n\nTracking: ${tracking}. No account required; client was offered signup to track.`,
-  sourcePage:"/request-service",crmSource:"service-request",serviceInterest:service});
+  sourcePage:"/request-service",crmSource:"service-request",serviceInterest:service,
+  serviceRequestId:inserted?.id??null,tracking});
  return NextResponse.json({ok:true,tracking_id:tracking});
 }

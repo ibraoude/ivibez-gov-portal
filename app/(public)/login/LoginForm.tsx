@@ -124,6 +124,20 @@ export default function LoginForm({
       const { data: { session } } = await supabase.auth.getSession();
       const accessToken = session?.access_token ?? signInData?.session?.access_token;
       if (accessToken) {
+        // Signed-link parity: claim any records shared to this email
+        // via /access/<token> links (service requests, contracts,
+        // proposals, documents) into the account. Best-effort, like
+        // repair-pending below — never block login on it.
+        try {
+          await fetch("/api/access/claim", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({}),
+          });
+        } catch { /* claim is best-effort — never block login */ }
         const res = await fetch("/api/invitations/repair-pending", {
           method: "POST",
           headers: {

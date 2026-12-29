@@ -21,14 +21,18 @@
 //     readable yet (0011 not run) the send proceeds — the log insert
 //     inside sendRenderedEmail is already best-effort.
 //
-// NOT wired here, deliberately: invoiceSentEmail / invoiceReminderEmail
-// / paymentReceivedEmail. There is no invoices table and no client
-// payment-receipt point in this app (client portal billing is
-// contracts.final_amount/payment_status; contract_payments is a payout
-// TO the vendor). Sending "we received your payment" for a vendor
-// payout would be factually inverted, so those templates stay unused
-// until real invoicing exists. Vendor payout is covered as a contract
-// update ("Contract paid") with no amount.
+// Signed-link parity (migration 0020): contract mail and the client
+// copy of proposal mail carry an /access/<token> link (no login);
+// the token is redacted from the Email Log copy, and dedupe is
+// checked BEFORE issuing so a re-trigger cannot rotate/kill the
+// previously emailed link without sending a new one.
+//
+// NOT wired here: invoiceSentEmail / invoiceReminderEmail /
+// paymentReceivedEmail are wired in lib/invoices/email.ts (migration
+// 0017, real invoicing + Stripe webhook), not from contract status
+// changes — contract_payments is a payout TO the vendor, so a payment
+// receipt must never fire from here. Vendor payout is covered as a
+// contract update ("Contract paid") with no amount.
 
 import {
   welcomeEmail,
@@ -41,6 +45,8 @@ import {
 import { sendRenderedEmail, type EmailSendStatus } from "./send";
 import { captureError } from "@/lib/monitoring";
 import { createServiceClient } from "@/lib/supabase/service";
+import { issueAccessLink, type AccessResourceType } from "@/lib/access-links/token";
+import { isEmail } from "@/lib/security/validate";
 
 export interface NotifyActor {
   id: string;
@@ -156,6 +162,8 @@ async function sendDeduped(
     organizationId?: string | null;
     actor?: NotifyActor | null;
     dedupeMs: number | null;
+    /** Bearer secrets (signed-link token/URL) scrubbed from the log copy. */
+    redactValues?: string[];
   }
 ): Promise<NotifyResult> {
   const to = params.to.trim().toLowerCase();
@@ -170,8 +178,66 @@ async function sendDeduped(
     organizationId: params.organizationId ?? null,
     sentBy: params.actor?.id ?? null,
     sentByEmail: params.actor?.email ?? null,
+    redactValues: params.redactValues ?? [],
   });
   return { status };
+}
+
+/**
+ * Issue a signed /access/<token> link (migration 0020) for one
+ * recipient, best-effort: any failure (0020 not run yet, bad input)
+ * returns null and the email falls back to its login CTA.
+ */
+async function accessLinkFor(
+  svc: any,
+  params: {
+    orgId?: string | null;
+    resourceType: AccessResourceType;
+    resourceId: string;
+    email: string;
+    actor?: NotifyActor | null;
+  }
+): Promise<{ url: string; redactValues: string[] } | null> {
+  try {
+    const link = await issueAccessLink(svc, {
+      orgId: params.orgId ?? null,
+      resourceType: params.resourceType,
+      resourceId: params.resourceId,
+      email: params.email,
+      createdBy: params.actor?.id ?? null,
+    });
+    return { url: link.url, redactValues: [link.rawToken, link.url] };
+  } catch (e) {
+    console.error(
+      "[notify] access link issue failed:",
+      e instanceof Error ? e.message : e
+    );
+    return null;
+  }
+}
+
+/**
+ * Best-effort stamp of <table>.client_email (migration 0020) so later
+ * status mail and /api/access/claim can find the client by email.
+ * Tolerates the column not existing yet; never throws.
+ */
+async function stampClientEmail(
+  svc: any,
+  table: "contracts" | "proposals" | "client_documents",
+  id: string,
+  email: string
+): Promise<void> {
+  try {
+    const { error } = await svc
+      .from(table)
+      .update({ client_email: email.trim().toLowerCase() })
+      .eq("id", id);
+    if (error) {
+      console.error(`[notify] ${table}.client_email stamp failed:`, error.message);
+    }
+  } catch {
+    /* 0020 not run yet — the email itself still goes out */
+  }
 }
 
 function actorCanAccessOrg(actor: NotifyActor, orgId: string | null | undefined): boolean {
@@ -235,25 +301,94 @@ export async function notifyProposalStatus(
       return skipped("unauthorized");
     }
     if (!PROPOSAL_NOTIFY_STATUSES.includes(p.status)) return skipped("status_not_notified");
-    if (!p.owner_id || p.owner_id === actor.id) return skipped("self_or_unassigned");
-    const owner = await profileContact(svc, p.owner_id);
-    if (!owner) return skipped("no_recipient");
+
+    // Internal copy: proposal owner, login CTA is fine for staff.
     // No estimated/awarded values: a member owner must not see them.
-    return await sendDeduped(svc, {
-      to: owner.email,
-      email: proposalUpdateEmail({
-        name: owner.name,
-        title: p.title || "Proposal",
-        status: label(p.status),
-        agency: p.agency ?? null,
-        solicitation: p.solicitation_number ?? null,
-        dueDate: fmtDate(p.due_at),
-      }),
-      template: "proposal_update",
-      organizationId: p.org_id ?? null,
-      actor,
-      dedupeMs: DEDUPE_MS,
-    });
+    let ownerResult: NotifyResult | null = null;
+    let ownerEmail: string | null = null;
+    if (!p.owner_id || p.owner_id === actor.id) {
+      ownerResult = skipped("self_or_unassigned");
+    } else {
+      const owner = await profileContact(svc, p.owner_id);
+      if (!owner) {
+        ownerResult = skipped("no_recipient");
+      } else {
+        ownerEmail = owner.email;
+        ownerResult = await sendDeduped(svc, {
+          to: owner.email,
+          email: proposalUpdateEmail({
+            name: owner.name,
+            title: p.title || "Proposal",
+            status: label(p.status),
+            agency: p.agency ?? null,
+            solicitation: p.solicitation_number ?? null,
+            dueDate: fmtDate(p.due_at),
+          }),
+          template: "proposal_update",
+          organizationId: p.org_id ?? null,
+          actor,
+          dedupeMs: DEDUPE_MS,
+        });
+      }
+    }
+
+    // Client copy (signed-link parity): when proposals.client_email is
+    // set (migration 0020; select * above tolerates it missing), the
+    // client also gets a client-facing signed approve link — no
+    // account needed. Only for in_review/submitted: won/lost/no_bid/
+    // withdrawn are internal pipeline outcomes and must not go to the
+    // client as an approve request. Skipped when it would duplicate
+    // the owner copy or mail the actor themselves.
+    const clientEmail =
+      typeof p.client_email === "string" && isEmail(p.client_email.trim())
+        ? p.client_email.trim().toLowerCase()
+        : null;
+    let clientResult: NotifyResult | null = null;
+    if (
+      clientEmail &&
+      ["in_review", "submitted"].includes(p.status) &&
+      clientEmail !== ownerEmail &&
+      clientEmail !== (actor.email ?? "").trim().toLowerCase()
+    ) {
+      // Dedupe BEFORE issuing: issuing rotates (kills) the previous
+      // emailed link, so a deduped re-trigger must not rotate it.
+      if (
+        await alreadySent(
+          svc, "proposal_client_update", clientEmail,
+          `Proposal ready for your review: ${p.title || "Proposal"}`, DEDUPE_MS
+        )
+      ) {
+        clientResult = skipped("duplicate");
+      } else {
+      const link = await accessLinkFor(svc, {
+        orgId: p.org_id ?? null,
+        resourceType: "proposal",
+        resourceId: p.id,
+        email: clientEmail,
+        actor,
+      });
+      clientResult = await sendDeduped(svc, {
+        to: clientEmail,
+        email: proposalUpdateEmail({
+          name: p.client_name ?? null,
+          title: p.title || "Proposal",
+          status: label(p.status),
+          solicitation: p.solicitation_number ?? null,
+          accessUrl: link?.url ?? null,
+          clientFacing: true,
+        }),
+        template: "proposal_client_update",
+        organizationId: p.org_id ?? null,
+        actor,
+        dedupeMs: DEDUPE_MS,
+        redactValues: link?.redactValues ?? [],
+      });
+      }
+    }
+
+    if (clientResult?.status === "sent") return clientResult;
+    if (ownerResult && ownerResult.status !== "skipped") return ownerResult;
+    return clientResult ?? ownerResult ?? skipped("no_recipient");
   } catch (e) {
     captureError(e, { route: "lib/email/notify", kind: "proposal" });
     return { status: "failed", reason: "exception" };
@@ -285,9 +420,38 @@ async function contractRecipient(
     const id = contract[field];
     if (!id || id === actor.id) continue;
     const contact = await profileContact(svc, id);
-    if (contact) return contact;
+    if (contact) return { ...contact, via: field };
   }
   return null;
+}
+
+/**
+ * contracts.client_email / client_approval_status (migration 0020),
+ * read separately from loadContract so a pre-0020 database (columns
+ * missing) degrades to nulls instead of breaking contract mail.
+ */
+async function loadContractClientInfo(
+  svc: any,
+  contractId: string
+): Promise<{ clientEmail: string | null; approvalPending: boolean }> {
+  try {
+    const { data, error } = await svc
+      .from("contracts")
+      .select("client_email,client_approval_status")
+      .eq("id", contractId)
+      .maybeSingle();
+    if (error || !data) return { clientEmail: null, approvalPending: false };
+    const email =
+      typeof data.client_email === "string" && isEmail(data.client_email.trim())
+        ? data.client_email.trim().toLowerCase()
+        : null;
+    return {
+      clientEmail: email,
+      approvalPending: data.client_approval_status === "pending",
+    };
+  } catch {
+    return { clientEmail: null, approvalPending: false };
+  }
 }
 
 async function sendContractUpdate(
@@ -299,20 +463,100 @@ async function sendContractUpdate(
   dedupeMs: number
 ): Promise<NotifyResult> {
   const recipient = await contractRecipient(svc, contract, actor, prefer);
-  if (!recipient) return skipped("no_recipient");
-  return sendDeduped(svc, {
-    to: recipient.email,
-    email: contractUpdateEmail({
-      name: recipient.name,
-      title: contract.title || contract.contract_number || "Contract",
-      status: statusLabel,
-      reference: contract.contract_number ?? null,
-    }),
-    template: "contract_update",
-    organizationId: contract.org_id ?? null,
-    actor,
-    dedupeMs,
-  });
+  const { clientEmail, approvalPending } = await loadContractClientInfo(svc, contract.id);
+  const title = contract.title || contract.contract_number || "Contract";
+
+  let recipientResult: NotifyResult | null = null;
+  if (recipient) {
+    // Signed-link parity: the recipient views/approves via
+    // /access/<token>, no login. When the recipient IS the client,
+    // stamp contracts.client_email so claim + later mail find them.
+    if (recipient.via === "client_id") {
+      await stampClientEmail(svc, "contracts", contract.id, recipient.email);
+    }
+    // Dedupe before issuing — issuing rotates/kills the prior link.
+    if (
+      await alreadySent(
+        svc, "contract_update", recipient.email,
+        `Contract ${statusLabel}: ${title}`, dedupeMs
+      )
+    ) {
+      recipientResult = skipped("duplicate");
+    } else {
+    const link = await accessLinkFor(svc, {
+      orgId: contract.org_id ?? null,
+      resourceType: "contract",
+      resourceId: contract.id,
+      email: recipient.email,
+      actor,
+    });
+    recipientResult = await sendDeduped(svc, {
+      to: recipient.email,
+      email: contractUpdateEmail({
+        name: recipient.name,
+        title,
+        status: statusLabel,
+        reference: contract.contract_number ?? null,
+        accessUrl: link?.url ?? null,
+        actionNeeded:
+          approvalPending &&
+          (recipient.via === "client_id" || recipient.email === clientEmail),
+      }),
+      template: "contract_update",
+      organizationId: contract.org_id ?? null,
+      actor,
+      dedupeMs,
+      redactValues: link?.redactValues ?? [],
+    });
+    }
+  }
+
+  // A no-account client (contracts.client_email set, e.g. via
+  // /api/access/send) who was not the resolved recipient above still
+  // gets the update at their signed link.
+  let clientResult: NotifyResult | null = null;
+  if (
+    clientEmail &&
+    clientEmail !== recipient?.email &&
+    clientEmail !== (actor.email ?? "").trim().toLowerCase()
+  ) {
+    if (
+      await alreadySent(
+        svc, "contract_update", clientEmail,
+        `Contract ${statusLabel}: ${title}`, dedupeMs
+      )
+    ) {
+      clientResult = skipped("duplicate");
+    } else {
+    const link = await accessLinkFor(svc, {
+      orgId: contract.org_id ?? null,
+      resourceType: "contract",
+      resourceId: contract.id,
+      email: clientEmail,
+      actor,
+    });
+    clientResult = await sendDeduped(svc, {
+      to: clientEmail,
+      email: contractUpdateEmail({
+        name: null,
+        title,
+        status: statusLabel,
+        reference: contract.contract_number ?? null,
+        accessUrl: link?.url ?? null,
+        actionNeeded: approvalPending,
+      }),
+      template: "contract_update",
+      organizationId: contract.org_id ?? null,
+      actor,
+      dedupeMs,
+      redactValues: link?.redactValues ?? [],
+    });
+    }
+  }
+
+  if (clientResult?.status === "sent") return clientResult;
+  if (recipientResult && recipientResult.status !== "skipped") return recipientResult;
+  return clientResult ?? recipientResult ?? skipped("no_recipient");
 }
 
 const CONTRACT_NOTIFY_STATUSES = ["active", "at_risk", "completed", "closed", "terminated"];

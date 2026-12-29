@@ -1,0 +1,548 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- service-role reads of untyped tables, same pattern as app/api/invoices/public/[id]. */
+// app/api/access/[token]/route.ts — signed-link client access
+// (migration 0020). No account needed: the hashed-token + expiry check
+// in lib/access-links/token.ts is the auth. Rate-limited per IP.
+//
+// GET  -> { resourceType, recipientEmail, expiresAt, resource,
+//           documents, invoices } with client-safe fields only: no
+//           contract final_amount, no proposal estimated/awarded value
+//           or notes, no internal form_data keys (budget, phone, ...),
+//           document file_url only when http(s), draft/void invoices
+//           hidden.
+// POST { action, message?, note? }:
+//   request_update    (service_request) append to
+//                     form_data.client_updates (capped at 50) + best-
+//                     effort inbox_messages row for the dashboard.
+//   request_cancel    (service_request) pending -> cancelled only,
+//                     atomic; 409 once it has moved past pending.
+//   contract_approve / contract_decline
+//                     set client_approval_status/at/note + best-effort
+//                     contract_activity row (client_approved /
+//                     client_declined).
+//   proposal_approve / proposal_decline
+//                     set client_approval_status/at/note.
+//   -> { ok, resourceType, recipientEmail, expiresAt, resource }
+//
+// Invalid token / missing resource: 404. Expired or revoked: 410.
+// Both use one generic message — the response never oracles which
+// part failed, and the raw token is never logged or echoed.
+import { NextRequest, NextResponse } from "next/server";
+import { createServiceClient } from "@/lib/supabase/service";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import {
+  resolveAccessLink,
+  type AccessLinkRow,
+  type AccessResourceType,
+} from "@/lib/access-links/token";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type Row = Record<string, any>;
+
+const INVALID = "This link is invalid. Please use the most recent email from us, or contact us for a new link.";
+const GONE = "This link has expired or been revoked. Please contact us for a new link.";
+const MAX_MESSAGE = 2000;
+const MAX_NOTE = 1000;
+const MAX_CLIENT_UPDATES = 50;
+
+const TABLES: Record<AccessResourceType, string> = {
+  service_request: "service_requests",
+  contract: "contracts",
+  proposal: "proposals",
+  client_document: "client_documents",
+};
+
+// Selected columns are exactly the client-safe summary fields (+ org_id
+// for scoping, never returned). `fallback` drops the 0020 approval
+// columns so reads still work before the migration runs.
+const COLUMNS: Record<AccessResourceType, { full: string; fallback: string }> = {
+  service_request: {
+    full: "id,org_id,tracking_id,title,description,status,created_at,updated_at,form_data,requester_email",
+    fallback: "id,org_id,tracking_id,title,description,status,created_at,updated_at,form_data,requester_email",
+  },
+  contract: {
+    full: "id,org_id,title,contract_number,status,description,contract_description,period_start,period_end,progress_percentage,client_approval_status,client_approved_at",
+    fallback: "id,org_id,title,contract_number,status,description,contract_description,period_start,period_end,progress_percentage",
+  },
+  proposal: {
+    full: "id,org_id,title,agency,solicitation_number,status,due_at,client_approval_status,client_approved_at",
+    fallback: "id,org_id,title,agency,solicitation_number,status,due_at",
+  },
+  client_document: {
+    full: "id,org_id,title,doc_type,file_url,created_at,contract_id",
+    fallback: "id,org_id,title,doc_type,file_url,created_at,contract_id",
+  },
+};
+
+function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  const text = `${error.message ?? ""} ${error.details ?? ""}`;
+  return (
+    error.code === "PGRST204" ||
+    error.code === "42703" ||
+    /column .* does not exist|schema cache/i.test(text)
+  );
+}
+
+/** http(s) URLs only — anything else (javascript:, data:, paths) -> null. */
+function safeHttpUrl(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (!/^https?:\/\//i.test(s)) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeClientUpdates(v: unknown): { at: string; message: string }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { at: string; message: string }[] = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") continue;
+    const at = typeof (item as Row).at === "string" ? (item as Row).at : null;
+    const message =
+      typeof (item as Row).message === "string"
+        ? (item as Row).message.trim().slice(0, MAX_MESSAGE)
+        : "";
+    if (at && message) out.push({ at, message });
+  }
+  return out.slice(-MAX_CLIENT_UPDATES);
+}
+
+/** Only the client-facing form_data keys; budget/phone/source stay internal. */
+function filterFormData(v: unknown): Row {
+  const fd: Row = v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {};
+  const out: Row = {};
+  for (const key of ["service", "location", "timeline", "company", "name"]) {
+    const val = fd[key];
+    if (typeof val === "string" && val.trim()) out[key] = val.trim().slice(0, 500);
+    else if (typeof val === "number" && Number.isFinite(val)) out[key] = val;
+  }
+  out.client_updates = sanitizeClientUpdates(fd.client_updates);
+  return out;
+}
+
+function summarize(type: AccessResourceType, row: Row): Row {
+  switch (type) {
+    case "service_request":
+      return {
+        id: row.id,
+        tracking_id: row.tracking_id ?? null,
+        title: row.title ?? null,
+        description: row.description ?? null,
+        status: row.status ?? null,
+        created_at: row.created_at ?? null,
+        updated_at: row.updated_at ?? null,
+        form_data: filterFormData(row.form_data),
+        requester_email: row.requester_email ?? null,
+      };
+    case "contract":
+      return {
+        id: row.id,
+        title: row.title ?? null,
+        contract_number: row.contract_number ?? null,
+        status: row.status ?? null,
+        description: row.description ?? null,
+        contract_description: row.contract_description ?? null,
+        period_start: row.period_start ?? null,
+        period_end: row.period_end ?? null,
+        progress_percentage: row.progress_percentage ?? null,
+        client_approval_status: row.client_approval_status ?? null,
+        client_approved_at: row.client_approved_at ?? null,
+      };
+    case "proposal":
+      return {
+        id: row.id,
+        title: row.title ?? null,
+        agency: row.agency ?? null,
+        solicitation_number: row.solicitation_number ?? null,
+        status: row.status ?? null,
+        due_at: row.due_at ?? null,
+        client_approval_status: row.client_approval_status ?? null,
+        client_approved_at: row.client_approved_at ?? null,
+      };
+    case "client_document":
+      return {
+        id: row.id,
+        title: row.title ?? null,
+        doc_type: row.doc_type ?? null,
+        file_url: safeHttpUrl(row.file_url),
+        created_at: row.created_at ?? null,
+        contract_id: row.contract_id ?? null,
+      };
+  }
+}
+
+/**
+ * Load the linked resource, scoped: by id, and when both the link and
+ * the resource carry an org_id they must agree (a null org on either
+ * side — e.g. a public request not yet assigned — does not block).
+ */
+async function loadResource(svc: any, link: AccessLinkRow): Promise<Row | null> {
+  const table = TABLES[link.resource_type];
+  const cols = COLUMNS[link.resource_type];
+  let { data, error } = await svc
+    .from(table)
+    .select(cols.full)
+    .eq("id", link.resource_id)
+    .maybeSingle();
+  if (error && cols.fallback !== cols.full && isMissingColumnError(error)) {
+    ({ data, error } = await svc
+      .from(table)
+      .select(cols.fallback)
+      .eq("id", link.resource_id)
+      .maybeSingle());
+  }
+  if (error || !data) return null;
+  if (link.org_id && data.org_id && data.org_id !== link.org_id) return null;
+  return data as Row;
+}
+
+function documentSummary(row: Row): Row {
+  return {
+    id: row.id,
+    title: row.title ?? null,
+    doc_type: row.doc_type ?? null,
+    created_at: row.created_at ?? null,
+    file_url: safeHttpUrl(row.file_url),
+  };
+}
+
+/**
+ * Documents for the resource: a contract's client_documents; for a
+ * service request, documents of contracts created from it
+ * (service_request_id / source_request_id); a client_document link
+ * lists itself. Proposals have none. Best-effort: [] on any error.
+ */
+async function loadDocuments(svc: any, link: AccessLinkRow, row: Row): Promise<Row[]> {
+  try {
+    if (link.resource_type === "client_document") return [documentSummary(row)];
+    let contractIds: string[] = [];
+    if (link.resource_type === "contract") {
+      contractIds = [row.id];
+    } else if (link.resource_type === "service_request") {
+      const { data } = await svc
+        .from("contracts")
+        .select("id")
+        .or(`service_request_id.eq.${row.id},source_request_id.eq.${row.id}`)
+        .limit(20);
+      contractIds = (data ?? []).map((c: Row) => c.id);
+    }
+    if (contractIds.length === 0) return [];
+    const { data, error } = await svc
+      .from("client_documents")
+      .select("id,org_id,title,doc_type,created_at,file_url")
+      .in("contract_id", contractIds)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error || !data) return [];
+    return data
+      .filter((d: Row) => !link.org_id || !d.org_id || d.org_id === link.org_id)
+      .map(documentSummary);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Invoices linked to the resource (contract / service request /
+ * proposal). Draft and void invoices are not client-facing and stay
+ * hidden. Best-effort: [] on any error (e.g. 0017 not run).
+ */
+async function loadInvoices(svc: any, link: AccessLinkRow, row: Row): Promise<Row[]> {
+  const fk =
+    link.resource_type === "contract"
+      ? "contract_id"
+      : link.resource_type === "service_request"
+        ? "service_request_id"
+        : link.resource_type === "proposal"
+          ? "proposal_id"
+          : null;
+  if (!fk) return [];
+  try {
+    const { data, error } = await svc
+      .from("invoices")
+      .select("id,org_id,invoice_number,status,balance_due_cents,total_cents,due_date")
+      .eq(fk, row.id)
+      .not("status", "in", "(draft,void)")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error || !data) return [];
+    return data
+      .filter((i: Row) => !link.org_id || !i.org_id || i.org_id === link.org_id)
+      .map((i: Row) => ({
+        id: i.id,
+        invoice_number: i.invoice_number ?? null,
+        status: i.status ?? null,
+        balance_due_cents: i.balance_due_cents ?? null,
+        total_cents: i.total_cents ?? null,
+        due_date: i.due_date ?? null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+type Resolved =
+  | { svc: any; link: AccessLinkRow; row: Row }
+  | { response: NextResponse };
+
+async function resolveRequest(token: string): Promise<Resolved> {
+  let svc: any;
+  try {
+    svc = createServiceClient();
+  } catch {
+    return {
+      response: NextResponse.json({ error: "Server configuration missing" }, { status: 500 }),
+    };
+  }
+  const check = await resolveAccessLink(svc, token);
+  if (!check.ok) {
+    return check.reason === "invalid"
+      ? { response: NextResponse.json({ error: INVALID }, { status: 404 }) }
+      : { response: NextResponse.json({ error: GONE }, { status: 410 }) };
+  }
+  const row = await loadResource(svc, check.link);
+  if (!row) {
+    return { response: NextResponse.json({ error: INVALID }, { status: 404 }) };
+  }
+  return { svc, link: check.link, row };
+}
+
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ token: string }> }
+) {
+  try {
+    if (!(await checkRateLimit(req, "GET:/api/access/[token]", 30))) {
+      return NextResponse.json(
+        { error: "Too many requests. Please try again later." },
+        { status: 429 }
+      );
+    }
+    const { token } = await params;
+    const resolved = await resolveRequest(token);
+    if ("response" in resolved) return resolved.response;
+    const { svc, link, row } = resolved;
+
+    const [documents, invoices] = await Promise.all([
+      loadDocuments(svc, link, row),
+      loadInvoices(svc, link, row),
+    ]);
+
+    return NextResponse.json({
+      resourceType: link.resource_type,
+      recipientEmail: link.recipient_email,
+      expiresAt: link.expires_at,
+      resource: summarize(link.resource_type, row),
+      documents,
+      invoices,
+    });
+  } catch (e) {
+    console.error("[access] read error:", (e as Error).message);
+    return NextResponse.json({ error: "Failed to load this link" }, { status: 500 });
+  }
+}
+
+/** Best-effort dashboard inbox row so staff see the client's message. */
+async function insertInboxMessage(
+  svc: any,
+  link: AccessLinkRow,
+  row: Row,
+  subject: string,
+  message: string
+): Promise<void> {
+  try {
+    const fd = filterFormData(row.form_data);
+    await svc.from("inbox_messages").insert({
+      org_id: link.org_id ?? row.org_id ?? null,
+      name: typeof fd.name === "string" ? fd.name : "Client (signed link)",
+      company: typeof fd.company === "string" ? fd.company : null,
+      email: link.recipient_email,
+      service: typeof fd.service === "string" ? fd.service : null,
+      subject,
+      message,
+      source_page: "/access",
+      status: "unread",
+    });
+  } catch {
+    // Best-effort: the client_updates entry is the record of truth.
+  }
+}
+
+async function appendClientUpdate(
+  svc: any,
+  row: Row,
+  message: string
+): Promise<{ error: any }> {
+  const fd: Row =
+    row.form_data && typeof row.form_data === "object" && !Array.isArray(row.form_data)
+      ? { ...row.form_data }
+      : {};
+  const updates = sanitizeClientUpdates(fd.client_updates);
+  updates.push({ at: new Date().toISOString(), message });
+  fd.client_updates = updates.slice(-MAX_CLIENT_UPDATES);
+  const { error } = await svc
+    .from("service_requests")
+    .update({ form_data: fd, updated_at: new Date().toISOString() })
+    .eq("id", row.id);
+  return { error };
+}
+
+function cleanField(v: unknown, max: number): string | null | "too_long" {
+  if (v == null) return null;
+  if (typeof v !== "string") return "too_long";
+  const s = v.trim();
+  if (s.length > max) return "too_long";
+  return s || null;
+}
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: Promise<{ token: string }> }
+) {
+  try {
+    if (!(await checkRateLimit(req, "POST:/api/access/[token]", 10))) {
+      return NextResponse.json(
+        { error: "Too many requests. Please try again later." },
+        { status: 429 }
+      );
+    }
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+    }
+    const action = typeof body.action === "string" ? body.action : "";
+    const message = cleanField(body.message, MAX_MESSAGE);
+    const note = cleanField(body.note, MAX_NOTE);
+    if (message === "too_long" || note === "too_long") {
+      return NextResponse.json(
+        { error: `Message must be ${MAX_MESSAGE} characters or less and note ${MAX_NOTE} or less.` },
+        { status: 400 }
+      );
+    }
+
+    const { token } = await params;
+    const resolved = await resolveRequest(token);
+    if ("response" in resolved) return resolved.response;
+    const { svc, link, row } = resolved;
+    const type = link.resource_type;
+    const unavailable = NextResponse.json(
+      { error: "That action is not available for this link." },
+      { status: 400 }
+    );
+
+    if (action === "request_update" || action === "request_cancel") {
+      if (type !== "service_request") return unavailable;
+      const label = row.tracking_id || row.title || "service request";
+
+      if (action === "request_update") {
+        if (!message) {
+          return NextResponse.json({ error: "A message is required." }, { status: 400 });
+        }
+        const { error } = await appendClientUpdate(svc, row, message);
+        if (error) {
+          console.error("[access] request_update failed:", error.message);
+          return NextResponse.json({ error: "Could not save your message." }, { status: 500 });
+        }
+        await insertInboxMessage(
+          svc, link, row,
+          `Update on request ${label}`,
+          `${message}\n\nTracking: ${label}. Sent via signed client link.`
+        );
+      } else {
+        // Atomic: only a still-pending request can be cancelled online.
+        const { data: cancelled, error } = await svc
+          .from("service_requests")
+          .update({ status: "cancelled", updated_at: new Date().toISOString() })
+          .eq("id", row.id)
+          .eq("status", "pending")
+          .select("id");
+        if (error) {
+          console.error("[access] request_cancel failed:", error.message);
+          return NextResponse.json({ error: "Could not cancel this request." }, { status: 500 });
+        }
+        if (!cancelled || cancelled.length === 0) {
+          return NextResponse.json(
+            { error: "This request can no longer be cancelled online. Please contact us." },
+            { status: 409 }
+          );
+        }
+        if (message) {
+          await appendClientUpdate(svc, row, `Cancellation requested: ${message}`);
+        }
+        await insertInboxMessage(
+          svc, link, row,
+          `Cancellation: request ${label}`,
+          `${message ? `${message}\n\n` : ""}The client cancelled this request via signed link.\nTracking: ${label}.`
+        );
+      }
+    } else if (
+      action === "contract_approve" || action === "contract_decline" ||
+      action === "proposal_approve" || action === "proposal_decline"
+    ) {
+      const isContract = action.startsWith("contract_");
+      if ((isContract && type !== "contract") || (!isContract && type !== "proposal")) {
+        return unavailable;
+      }
+      const approved = action.endsWith("_approve");
+      const table = isContract ? "contracts" : "proposals";
+      const now = new Date().toISOString();
+      const { error } = await svc
+        .from(table)
+        .update({
+          client_approval_status: approved ? "approved" : "declined",
+          client_approved_at: now,
+          client_approval_note: note,
+          updated_at: now,
+        })
+        .eq("id", row.id);
+      if (error) {
+        if (isMissingColumnError(error)) {
+          // Migration 0020 not run in this database yet.
+          return NextResponse.json(
+            { error: "Approvals are not available yet. Please contact us." },
+            { status: 503 }
+          );
+        }
+        console.error("[access] approval failed:", error.message);
+        return NextResponse.json({ error: "Could not save your decision." }, { status: 500 });
+      }
+      if (isContract) {
+        // Best-effort audit trail; contract_activity.activity_type is
+        // free text (cf. payment_marked_paid, admin_approved).
+        try {
+          await svc.from("contract_activity").insert({
+            contract_id: row.id,
+            actor_id: null,
+            actor_email: link.recipient_email,
+            activity_type: approved ? "client_approved" : "client_declined",
+            note,
+            details: `Client ${approved ? "approved" : "declined"} via signed link.`,
+            metadata: { source: "signed_link", recipient_email: link.recipient_email },
+          });
+        } catch {
+          // The approval columns above are the record of truth.
+        }
+      }
+    } else {
+      return unavailable;
+    }
+
+    const fresh = (await loadResource(svc, link)) ?? row;
+    return NextResponse.json({
+      ok: true,
+      resourceType: type,
+      recipientEmail: link.recipient_email,
+      expiresAt: link.expires_at,
+      resource: summarize(type, fresh),
+    });
+  } catch (e) {
+    console.error("[access] action error:", (e as Error).message);
+    return NextResponse.json({ error: "Failed to process this action" }, { status: 500 });
+  }
+}

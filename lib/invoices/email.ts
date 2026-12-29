@@ -16,6 +16,7 @@ import {
   type EmailSendStatus,
 } from "@/lib/email/send";
 import { issueInvoiceLink } from "./token";
+import { createServiceClient } from "@/lib/supabase/service";
 
 function dollars(cents: number): number {
   return Math.round(cents) / 100;
@@ -73,13 +74,39 @@ export async function emailInvoiceLink(params: {
   return { emailStatus, payUrl: link.payUrl, expiresAt: link.expiresAt };
 }
 
-/** Payment-received receipt email + Email Log entry (webhook path). */
+/**
+ * Payment-received receipt email + Email Log entry (webhook path).
+ *
+ * Signed-link parity: the receipt carries a fresh signed invoice link
+ * ("View invoice / receipt", no login; a remaining balance can still
+ * be paid from that page). Issuing ROTATES the link, so any earlier
+ * pay link stops working — this receipt link replaces it. Callers
+ * (Stripe webhook, record-payment) do not pass a service client, so
+ * one is created here; `svc` may be passed to reuse the caller's.
+ * Link failure never blocks the receipt: it falls back to the
+ * portal-login CTA. The raw token is redacted from the log copy.
+ */
 export async function emailPaymentReceived(params: {
   invoice: InvoiceRow;
   amountPaidCents: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  svc?: any;
 }): Promise<EmailSendStatus> {
   const { invoice } = params;
   if (!invoice.billing_email) return "failed";
+  let receiptUrl: string | null = null;
+  let redactValues: string[] = [];
+  try {
+    const svc = params.svc ?? createServiceClient();
+    const link = await issueInvoiceLink(svc, invoice);
+    receiptUrl = link.payUrl;
+    redactValues = [link.rawToken, link.payUrl];
+  } catch (e) {
+    console.error(
+      "[invoices] receipt link issue failed:",
+      e instanceof Error ? e.message : e
+    );
+  }
   return sendRenderedEmail({
     to: invoice.billing_email,
     email: paymentReceivedEmail({
@@ -90,9 +117,11 @@ export async function emailPaymentReceived(params: {
         invoice.balance_due_cents != null
           ? dollars(Math.max(0, invoice.balance_due_cents))
           : null,
+      receiptUrl,
     }),
     template: "payment_received",
     organizationId: invoice.org_id,
+    redactValues,
   });
 }
 
