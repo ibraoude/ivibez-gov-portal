@@ -25,6 +25,8 @@ import { contractorAgreementSentEmail, siteBaseUrl } from "@/lib/email/templates
 import { sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
+import { fillAgreementVariables } from "@/lib/agreement-pdf";
+import { agreementPdfAttachment } from "@/lib/agreement-attachment";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -56,7 +58,7 @@ function requireAdmin(a: InvoiceAccess): NextResponse | null {
 async function loadContractor(svc: any, id: string) {
   const { data, error } = await svc
     .from("contractors")
-    .select("id,org_id,profile_id,company_name,contact_name,email")
+    .select("id,org_id,profile_id,company_name,contact_name,email,phone,trade")
     .eq("id", id)
     .maybeSingle();
   if (error) throw new Error(migrationHint(error.message));
@@ -103,7 +105,14 @@ async function issueAndEmail(
   if (error) throw new Error(migrationHint(error.message));
 
   const signUrl = `${siteBaseUrl()}/agreement/${rawToken}`;
+  const attachment = await agreementPdfAttachment({
+    title: agreement.title, body: agreement.body, status: "sent",
+    sentAt: new Date().toISOString(),
+    contractor: { companyName: contractor.company_name, contactName: contractor.contact_name,
+      email: contractor.email, phone: contractor.phone, trade: contractor.trade },
+  });
   const emailStatus = await sendRenderedEmail({
+    attachments: attachment ? [attachment] : undefined,
     to: contractor.email,
     email: contractorAgreementSentEmail({
       name: contractor.contact_name,
@@ -263,7 +272,10 @@ export async function POST(req: NextRequest) {
         contractor_id: contractor.id,
         template_id: template?.id ?? null,
         title: template?.title ?? SAMPLE_AGREEMENT_TITLE,
-        body: template?.body ?? SAMPLE_AGREEMENT_BODY,
+        body: fillAgreementVariables(template?.body ?? SAMPLE_AGREEMENT_BODY, {
+          companyName: contractor.company_name, contactName: contractor.contact_name,
+          email: contractor.email, phone: contractor.phone, trade: contractor.trade,
+        }),
         status: "sent",
         recipient_email: contractor.email,
         sent_by: a.user.id,

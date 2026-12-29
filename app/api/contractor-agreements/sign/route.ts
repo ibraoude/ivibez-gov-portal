@@ -28,6 +28,7 @@ import {
 import { ADMIN_EMAIL, sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isUuid } from "@/lib/security/validate";
+import { agreementPdfAttachment } from "@/lib/agreement-attachment";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -127,7 +128,7 @@ export async function POST(req: NextRequest) {
 
     const { data: contractor } = await svc
       .from("contractors")
-      .select("id,org_id,company_name,contact_name,email")
+      .select("id,org_id,company_name,contact_name,email,phone,trade")
       .eq("id", agreement.contractor_id)
       .maybeSingle();
     const publicView = {
@@ -223,6 +224,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Signed branded PDF copy attached to both emails.
+    const signedAttachment = await agreementPdfAttachment({
+      title: agreement.title, body: agreement.body, status: "signed",
+      signerName, signerEmail: agreement.recipient_email ?? contractor?.email ?? null,
+      signedAt, signedIp: clientIp(req),
+      contractor: { companyName: contractor?.company_name, contactName: contractor?.contact_name,
+        email: contractor?.email, phone: contractor?.phone, trade: contractor?.trade },
+    });
+    const attachments = signedAttachment ? [signedAttachment] : undefined;
     // Confirmation to contractor + alert to admin (Email Log tracked).
     let contractorEmailStatus: string | null = null;
     const to = agreement.recipient_email ?? contractor?.email;
@@ -235,6 +245,7 @@ export async function POST(req: NextRequest) {
           signerName,
           signedAt,
         }),
+        attachments,
         template: "contractor_agreement_signed",
         organizationId: agreement.org_id,
       });
@@ -248,6 +259,7 @@ export async function POST(req: NextRequest) {
         signedAt,
         contractorId: agreement.contractor_id,
       }),
+      attachments,
       template: "contractor_agreement_signed_admin",
       organizationId: agreement.org_id,
     });

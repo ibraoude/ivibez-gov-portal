@@ -115,7 +115,7 @@ export function formatBytes(n: number | null | undefined): string {
 export const SAMPLE_AGREEMENT_TITLE = "Subcontractor Agreement";
 export const SAMPLE_AGREEMENT_BODY = `SUBCONTRACTOR AGREEMENT
 
-This Subcontractor Agreement ("Agreement") is between iVIbeZ Solutions LLC ("iVIbeZ", "Prime Contractor") and the undersigned subcontractor ("Subcontractor"), effective on the date Subcontractor signs below.
+This Subcontractor Agreement ("Agreement") is between iVIbeZ Solutions LLC ("iVIbeZ", "Prime Contractor") and {{contractor_company}} ("Subcontractor"), contact {{contractor_contact}} ({{contractor_email}}), effective on the date Subcontractor signs below.
 
 1. SERVICES
 Subcontractor will perform the services described in each written work order, assignment, or task order issued by iVIbeZ (each, an "Assignment"), which may include facility, janitorial, waste, property, logistics, or related support services at the locations stated in the Assignment. Subcontractor will perform in a professional and workmanlike manner, follow site rules and safety requirements, and complete each Assignment on schedule. Subcontractor will promptly notify iVIbeZ of any issue that may affect performance, safety, or the client.

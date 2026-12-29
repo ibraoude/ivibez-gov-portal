@@ -18,6 +18,8 @@ import {
   CONTRACTOR_AGREEMENT_COLUMNS,
   type ContractorAgreementRow,
 } from "@/lib/contractor-documents";
+import { AGREEMENT_VARIABLES, type AgreementPdfInput } from "@/lib/agreement-pdf";
+import { AgreementPreviewModal } from "@/app/components/backoffice/agreement-preview-modal";
 
 interface TemplateState {
   id: string | null;
@@ -31,7 +33,7 @@ export function ContractorAgreementAdmin({
   contractor,
   onChanged,
 }: {
-  contractor: { id: string; company_name: string; email?: string | null };
+  contractor: { id: string; company_name: string; contact_name?: string | null; email?: string | null; phone?: string | null; trade?: string | null };
   onChanged?: () => void;
 }) {
   const [template, setTemplate] = useState<TemplateState | null>(null);
@@ -41,6 +43,11 @@ export function ContractorAgreementAdmin({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<AgreementPdfInput | null>(null);
+  const party = {
+    companyName: contractor.company_name, contactName: contractor.contact_name,
+    email: contractor.email, phone: contractor.phone, trade: contractor.trade,
+  };
 
   const load = useCallback(async () => {
     try {
@@ -144,7 +151,7 @@ export function ContractorAgreementAdmin({
       <p className="mt-1 text-sm text-slate-500">
         {signed
           ? `Signed by ${signed.signer_name} on ${fmtDate(signed.signed_at)}.`
-          : "Not signed yet. Send the agreement below — the contractor reviews and e-signs from a secure email link, no login needed."}
+          : "Not signed yet. Send the agreement below — the contractor reviews and e-signs from a secure email link."}
       </p>
       <ErrorNote error={error} />
       {notice && (
@@ -177,11 +184,16 @@ export function ContractorAgreementAdmin({
               {busy ? "Sending…" : `Send to ${contractor.company_name} for signature`}
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
+              onClick={() => setPreview({ title: template.title, body: template.body,
+                contractor: party, status: "draft" })}>
+              Preview PDF
+            </button>
+            <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
               onClick={() => {
                 setDraft({ title: template.title, body: template.body });
                 setEditing(true);
               }}>
-              Edit template
+              Edit content
             </button>
           </div>
           {!contractor.email && (
@@ -191,7 +203,7 @@ export function ContractorAgreementAdmin({
           )}
           <p className="mt-2 text-xs text-slate-500">
             Sample template only — have your attorney review it before relying on it.
-            Complete any [bracketed] terms when you edit.
+            Branding/formatting is locked in the PDF. Edit content only; company/contact are prefilled automatically.
           </p>
         </div>
       )}
@@ -202,14 +214,31 @@ export function ContractorAgreementAdmin({
             <input className={input} maxLength={200} value={draft.title}
               onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
           </Field>
+          <p className="mb-2 rounded bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            Formatting is locked (logo, navy/green header, footer, page numbers,
+            parties box, signature block). Edit the content only. Insert prefilled
+            fields:{" "}
+            {AGREEMENT_VARIABLES.map((v) => (
+              <button key={v.token} type="button"
+                className="mr-1 mt-1 rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-[#0a1f44]"
+                onClick={() => setDraft({ ...draft, body: `${draft.body} ${v.token}` })}>
+                {v.label}
+              </button>
+            ))}
+          </p>
           <Field label="Agreement text" required
-            hint="This exact text is snapshotted into each agreement you send. Editing later never changes agreements already sent or signed.">
+            hint="This exact text is snapshotted into each agreement you send, with contractor company/contact prefilled. Editing later never changes agreements already sent or signed.">
             <textarea className={`${input} min-h-96 font-sans`} value={draft.body}
               onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
           </Field>
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="submit" className={`${btnPrimary} min-h-11`} disabled={busy}>
               {busy ? "Saving…" : "Save template"}
+            </button>
+            <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
+              onClick={() => setPreview({ title: draft.title, body: draft.body,
+                contractor: party, status: "draft" })}>
+              Preview PDF
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
               onClick={() => setEditing(false)}>
@@ -257,6 +286,14 @@ export function ContractorAgreementAdmin({
                   {a.body}
                 </pre>
               </details>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
+                  onClick={() => setPreview({ title: a.title, body: a.body, contractor: party,
+                    status: a.status, signerName: a.signer_name, signerEmail: a.signer_email,
+                    signedAt: a.signed_at, signedIp: a.signed_ip, sentAt: a.sent_at })}>
+                  {a.status === "signed" ? "Preview signed PDF" : "Preview PDF"}
+                </button>
+              </div>
               {(a.status === "sent" || a.status === "declined" || a.status === "revoked") && (
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
@@ -275,6 +312,7 @@ export function ContractorAgreementAdmin({
           ))}
         </ul>
       )}
+      {preview && <AgreementPreviewModal input={preview} onClose={() => setPreview(null)} />}
     </div>
   );
 }
@@ -296,6 +334,7 @@ export function ContractorAgreementPortal({
   const [signerName, setSignerName] = useState("");
   const [agree, setAgree] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<AgreementPdfInput | null>(null);
 
   const load = useCallback(async () => {
     const { data, error: err } = await supabase
@@ -371,6 +410,13 @@ export function ContractorAgreementPortal({
           <button type="button" className="font-semibold text-emerald-700 underline"
             onClick={() => setOpenId(openId === signed.id ? null : signed.id)}>
             {openId === signed.id ? "Hide" : "View signed agreement"}
+          </button>{" "}
+          <button type="button" className="font-semibold text-emerald-700 underline"
+            onClick={() => setPreview({ title: signed.title, body: signed.body,
+              contractor: { email: signed.signer_email }, status: "signed",
+              signerName: signed.signer_name, signerEmail: signed.signer_email,
+              signedAt: signed.signed_at, signedIp: signed.signed_ip })}>
+            Preview signed PDF
           </button>
         </p>
       )}
@@ -401,12 +447,19 @@ export function ContractorAgreementPortal({
               as my electronic signature.
             </span>
           </label>
+          <button type="button" className={`${btnGhost} mt-3 mr-2 min-h-11`} disabled={busy}
+            onClick={() => setPreview({ title: pending.title, body: pending.body,
+              contractor: { email: pending.recipient_email }, status: pending.status,
+              sentAt: pending.sent_at })}>
+            Preview PDF
+          </button>
           <button type="button" className={`${btnGreen} mt-3 min-h-11`} disabled={busy}
             onClick={() => sign(pending)}>
             {busy ? "Signing…" : "Sign agreement"}
           </button>
         </div>
       )}
+      {preview && <AgreementPreviewModal input={preview} onClose={() => setPreview(null)} />}
     </div>
   );
 }

@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { AgreementPreviewModal } from "@/app/components/backoffice/agreement-preview-modal";
 
 interface AgreementView {
   id: string;
@@ -28,6 +29,7 @@ export function AgreementSignClient({ token }: { token: string }) {
   const [agree, setAgree] = useState(false);
   const [declining, setDeclining] = useState(false);
   const [declineNote, setDeclineNote] = useState("");
+  const [showPreview, setShowPreview] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -77,7 +79,7 @@ export function AgreementSignClient({ token }: { token: string }) {
       if (!res.ok) throw new Error(json?.error ?? "Something went wrong. Please try again.");
       if (action === "sign") {
         setNotice(
-          "Agreement signed — thank you. A confirmation email is on its way. " +
+          "Agreement signed — thank you. A confirmation email with your signed PDF copy is on its way. " +
           "Next, upload your W-9, insurance certificate and any required license in your contractor portal."
         );
         setAgreement((a) =>
@@ -135,6 +137,10 @@ export function AgreementSignClient({ token }: { token: string }) {
                 . This agreement is on file — you can also view it in your contractor portal.
               </p>
             )}
+            <button type="button" onClick={() => setShowPreview(true)}
+              className="mt-3 min-h-11 rounded border border-slate-300 px-4 py-2 text-sm font-semibold text-[#0a1f44] hover:bg-slate-50">
+              {agreement.status === "signed" ? "Preview signed PDF" : "Preview PDF"}
+            </button>
             <pre className="mt-4 max-h-[60vh] overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-4 font-sans text-sm leading-relaxed text-slate-800">
               {agreement.body}
             </pre>
@@ -194,13 +200,21 @@ export function AgreementSignClient({ token }: { token: string }) {
                     href="mailto:Contact@ivibezsolutions.com">
                     Contact@ivibezsolutions.com
                   </a>{" "}
-                  or 302-468-7119. No account or login is needed to sign.
+                  or 302-468-7119.
                 </p>
               </div>
             )}
           </>
         )}
       </div>
+      {showPreview && agreement && (
+        <AgreementPreviewModal
+          input={{ title: agreement.title, body: agreement.body,
+            contractor: { companyName: agreement.contractorName },
+            status: agreement.status, signerName: agreement.signerName,
+            signedAt: agreement.signedAt }}
+          onClose={() => setShowPreview(false)} />
+      )}
     </main>
   );
 }

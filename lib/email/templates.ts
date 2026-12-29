@@ -669,7 +669,7 @@ export function contractorAgreementSentEmail(p: {
     heading: "Please sign your subcontractor agreement",
     paragraphs: [
       greeting(p.name),
-      `iVIbeZ Solutions has sent you the ${p.title} to review and sign electronically. The secure link below opens the full agreement — no account or login is needed. Type your full legal name to sign.`,
+      `iVIbeZ Solutions has sent you the ${p.title} to review and sign electronically. The secure link below opens the full agreement. Type your full legal name to sign.`,
       p.expiresAt
         ? `This link expires on ${new Date(p.expiresAt).toLocaleDateString("en-US")}. If it expires, contact us and we will send a new one.`
         : "If the link stops working, contact us and we will send a new one.",

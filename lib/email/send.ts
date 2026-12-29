@@ -138,6 +138,8 @@ export async function sendRenderedEmail(params: {
   /** Secret values (invite token, temp password) to mask in the
    *  stored log copy. The sent email is not altered. */
   redactValues?: string[];
+  /** File attachments (e.g. signed agreement PDF). Not stored in Email Log. */
+  attachments?: { filename: string; content: Buffer }[];
 }): Promise<EmailSendStatus> {
   const to = (params.to ?? "").trim();
   const template = (params.template ?? "unknown").slice(0, 120) || "unknown";
@@ -184,6 +186,7 @@ export async function sendRenderedEmail(params: {
       subject: params.email.subject,
       ...(params.email.html ? { html: params.email.html } : {}),
       ...(params.email.text ? { text: params.email.text } : {}),
+      ...(params.attachments?.length ? { attachments: params.attachments } : {}),
     } as any);
     if (error) {
       const message = scrubSecrets(
