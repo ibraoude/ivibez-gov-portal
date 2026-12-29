@@ -5,6 +5,7 @@ import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
 import { isEmail, capString, escapeFilterValue } from "@/lib/security/validate";
 import { adminLeadAlertEmail, contactConfirmationEmail } from "@/lib/email/templates";
 import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
+import { notifyOrgAdmins } from "@/lib/notifications/create";
 
 // Public contact form -> dashboard inbox (inbox_messages) + CRM lead +
 // email notification to admin (Contact@ivibezsolutions.com) + confirmation
@@ -74,16 +75,29 @@ export async function POST(req: Request) {
 
     // CRM lead (dedupe by email within org: reuse existing lead/client).
     let crmContactId: string | null = null;
+    // Login that previously claimed this email's CRM contact (verified
+    // claim), so the message lands in their portal immediately.
+    let profileId: string | null = null;
     if (orgId) {
-      const { data: existing } = await supabase
+      let { data: existing } = await supabase
         .from("crm_contacts")
-        .select("id")
+        .select("id, profile_id")
         .eq("org_id", orgId)
         .ilike("email", escapeFilterValue(email))
         .limit(1)
         .maybeSingle();
+      if (!existing) {
+        ({ data: existing } = await supabase
+          .from("crm_contacts")
+          .select("id")
+          .eq("org_id", orgId)
+          .ilike("email", escapeFilterValue(email))
+          .limit(1)
+          .maybeSingle());
+      }
       if (existing) {
         crmContactId = existing.id;
+        profileId = existing.profile_id ?? null;
       } else {
         const { data: lead } = await supabase
           .from("crm_contacts")
@@ -103,17 +117,21 @@ export async function POST(req: Request) {
       }
     }
 
-    const { data: saved, error: insertError } = await supabase
-      .from("inbox_messages")
-      .insert({
-        org_id: orgId, name, company, email, phone, service, subject, message,
-        source_page: sourcePage, status: "unread",
-        email_notification_status: "queued",
-        client_confirmation_status: "queued",
-        crm_contact_id: crmContactId,
-      })
-      .select("id")
-      .single();
+    const inboxRow: Record<string, unknown> = {
+      org_id: orgId, name, company, email, phone, service, subject, message,
+      source_page: sourcePage, status: "unread",
+      email_notification_status: "queued",
+      client_confirmation_status: "queued",
+      crm_contact_id: crmContactId,
+      ...(profileId ? { profile_id: profileId } : {}),
+    };
+    let { data: saved, error: insertError } = await supabase
+      .from("inbox_messages").insert(inboxRow).select("id").single();
+    if (insertError && profileId) {
+      delete inboxRow.profile_id; // pre-0029
+      ({ data: saved, error: insertError } = await supabase
+        .from("inbox_messages").insert(inboxRow).select("id").single());
+    }
     if (insertError || !saved) {
       console.error("[contact] inbox insert failed", insertError?.message);
       return NextResponse.json(
@@ -130,6 +148,7 @@ export async function POST(req: Request) {
       replyTo: email,
       template: "admin_lead_alert",
       organizationId: orgId,
+      relatedType: "inbox_message", relatedId: saved.id, crmContactId,
       email: adminLeadAlertEmail({
         name, email, phone, company, service: service || null,
         subject: `New website inquiry: ${service || subject || "General"}`,
@@ -142,8 +161,20 @@ export async function POST(req: Request) {
       email: contactConfirmationEmail({ name, service: service || null }),
       template: "contact_confirmation",
       organizationId: orgId,
+      relatedType: "inbox_message", relatedId: saved.id, crmContactId,
     });
 
+    await notifyOrgAdmins(supabase, {
+      orgId, title: `New website inquiry — ${name}`,
+      body: message.slice(0, 500), link: "/inbox", type: "website_lead",
+      relatedType: "inbox_message", relatedId: saved.id,
+    });
+    if (crmContactId) {
+      try {
+        await supabase.from("crm_contacts")
+          .update({ last_contact_at: new Date().toISOString() }).eq("id", crmContactId);
+      } catch { /* best-effort */ }
+    }
     await supabase
       .from("inbox_messages")
       .update({

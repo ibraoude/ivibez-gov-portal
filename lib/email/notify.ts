@@ -40,8 +40,10 @@ import {
   contractUpdateEmail,
   timesheetDecisionEmail,
   expenseDecisionEmail,
+  serviceRequestUpdateEmail,
   type RenderedEmail,
 } from "./templates";
+import { createNotifications } from "@/lib/notifications/create";
 import { sendRenderedEmail, type EmailSendStatus } from "./send";
 import { captureError } from "@/lib/monitoring";
 import { createServiceClient } from "@/lib/supabase/service";
@@ -164,6 +166,13 @@ async function sendDeduped(
     dedupeMs: number | null;
     /** Bearer secrets (signed-link token/URL) scrubbed from the log copy. */
     redactValues?: string[];
+    relatedType?: string | null;
+    relatedId?: string | null;
+    crmContactId?: string | null;
+    /** Recipient login, when known: mirrors the email as an in-app
+     *  notification so it shows on their Notifications page too. */
+    recipientUserId?: string | null;
+    notificationLink?: string | null;
   }
 ): Promise<NotifyResult> {
   const to = params.to.trim().toLowerCase();
@@ -179,7 +188,26 @@ async function sendDeduped(
     sentBy: params.actor?.id ?? null,
     sentByEmail: params.actor?.email ?? null,
     redactValues: params.redactValues ?? [],
+    relatedType: params.relatedType ?? null,
+    relatedId: params.relatedId ?? null,
+    crmContactId: params.crmContactId ?? null,
+    recipientProfileId: params.recipientUserId ?? null,
   });
+  // In-app mirror (0029): created even when email is not_configured —
+  // the Notifications page must not depend on Resend being set up.
+  if (params.recipientUserId) {
+    await createNotifications(svc, {
+      orgId: params.organizationId ?? null,
+      userIds: [params.recipientUserId],
+      title: params.email.subject,
+      link: params.notificationLink ?? "/notifications",
+      type: params.template,
+      relatedType: params.relatedType ?? null,
+      relatedId: params.relatedId ?? null,
+      actorId: params.actor?.id ?? null,
+      excludeUserId: params.actor?.id ?? null,
+    });
+  }
   return { status };
 }
 
@@ -271,6 +299,8 @@ export async function notifyWelcomeOnce(
       to: params.email,
       email: welcomeEmail({ name: params.name ?? null }),
       template: "welcome",
+      recipientUserId: params.userId,
+      notificationLink: "/notifications",
       organizationId: params.orgId ?? null,
       actor: { id: params.userId, email: params.email },
       dedupeMs: null, // ever: verification + invite-accept cannot double-send
@@ -325,6 +355,9 @@ export async function notifyProposalStatus(
             dueDate: fmtDate(p.due_at),
           }),
           template: "proposal_update",
+          relatedType: "proposal", relatedId: p.id,
+          crmContactId: p.crm_contact_id ?? null,
+          recipientUserId: owner.id, notificationLink: "/proposals",
           organizationId: p.org_id ?? null,
           actor,
           dedupeMs: DEDUPE_MS,
@@ -378,6 +411,10 @@ export async function notifyProposalStatus(
           clientFacing: true,
         }),
         template: "proposal_client_update",
+        relatedType: "proposal", relatedId: p.id,
+        crmContactId: p.crm_contact_id ?? null,
+        recipientUserId: p.client_profile_id ?? null,
+        notificationLink: "/client",
         organizationId: p.org_id ?? null,
         actor,
         dedupeMs: DEDUPE_MS,
@@ -403,7 +440,7 @@ async function loadContract(svc: any, contractId: string) {
     // final_amount is deliberately never selected for email.
     .select(
       "id,org_id,title,contract_number,status,completion_status,payment_status," +
-        "client_id,vendor_id,owner_id,paid_by"
+        "client_id,vendor_id,owner_id,paid_by,source_crm_contact_id"
     )
     .eq("id", contractId)
     .maybeSingle();
@@ -483,13 +520,19 @@ async function sendContractUpdate(
     ) {
       recipientResult = skipped("duplicate");
     } else {
-    const link = await accessLinkFor(svc, {
-      orgId: contract.org_id ?? null,
-      resourceType: "contract",
-      resourceId: contract.id,
-      email: recipient.email,
-      actor,
-    });
+    // 0034 amount visibility: /access/<token> is a CLIENT view (own
+    // invoices, balances, approved scope prices). Only the client may
+    // receive it — a vendor/owner recipient gets the login CTA, never
+    // a client link that would show client dollars.
+    const link = recipient.via === "client_id"
+      ? await accessLinkFor(svc, {
+          orgId: contract.org_id ?? null,
+          resourceType: "contract",
+          resourceId: contract.id,
+          email: recipient.email,
+          actor,
+        })
+      : null;
     recipientResult = await sendDeduped(svc, {
       to: recipient.email,
       email: contractUpdateEmail({
@@ -503,6 +546,10 @@ async function sendContractUpdate(
           (recipient.via === "client_id" || recipient.email === clientEmail),
       }),
       template: "contract_update",
+      relatedType: "contract", relatedId: contract.id,
+      crmContactId: contract.crm_contact_id ?? contract.source_crm_contact_id ?? null,
+      recipientUserId: recipient.id,
+      notificationLink: recipient.via === "client_id" ? "/client" : `/contracts/${contract.id}`,
       organizationId: contract.org_id ?? null,
       actor,
       dedupeMs,
@@ -515,8 +562,12 @@ async function sendContractUpdate(
   // /api/access/send) who was not the resolved recipient above still
   // gets the update at their signed link.
   let clientResult: NotifyResult | null = null;
+  const vendorContact = contract.vendor_id ? await profileContact(svc, contract.vendor_id) : null;
+  const ownerContact = contract.owner_id ? await profileContact(svc, contract.owner_id) : null;
   if (
     clientEmail &&
+    clientEmail !== vendorContact?.email &&
+    clientEmail !== ownerContact?.email &&
     clientEmail !== recipient?.email &&
     clientEmail !== (actor.email ?? "").trim().toLowerCase()
   ) {
@@ -546,6 +597,10 @@ async function sendContractUpdate(
         actionNeeded: approvalPending,
       }),
       template: "contract_update",
+      relatedType: "contract", relatedId: contract.id,
+      crmContactId: contract.crm_contact_id ?? contract.source_crm_contact_id ?? null,
+      recipientUserId: contract.client_id ?? null,
+      notificationLink: "/client",
       organizationId: contract.org_id ?? null,
       actor,
       dedupeMs,
@@ -734,6 +789,8 @@ export async function notifyTimesheetDecision(
         hours: t.hours != null ? Number(t.hours) : null,
       }),
       template: "timesheet_decision",
+      relatedType: "timesheet", relatedId: t.id,
+      recipientUserId: (recipient as any).id ?? null, notificationLink: "/my-work",
       organizationId: t.org_id ?? null,
       actor,
       dedupeMs: DEDUPE_MS,
@@ -771,12 +828,108 @@ export async function notifyExpenseDecision(
         note: x.status === "rejected" ? x.rejection_reason ?? null : null,
       }),
       template: "expense_decision",
+      relatedType: "expense", relatedId: x.id,
+      recipientUserId: (recipient as any).id ?? null, notificationLink: "/expenses",
       organizationId: x.org_id ?? null,
       actor,
       dedupeMs: x.status === "reimbursed" ? PAYMENT_DEDUPE_MS : DEDUPE_MS,
     });
   } catch (e) {
     captureError(e, { route: "lib/email/notify", kind: "expense" });
+    return { status: "failed", reason: "exception" };
+  }
+}
+
+/* ---------------- Service request status -> requester ---------------- */
+
+const REQUEST_NOTIFY_STATUSES = [
+  "in_review", "review", "approved", "in_progress", "completed",
+  "closed", "cancelled", "declined",
+];
+
+/**
+ * Admin changed a service request's status/stage: email + in-app
+ * notify the requester with a signed tracking link (parity with the
+ * confirmation email). Internal admin stages that are not client
+ * meaningful (submitted/awarded) are skipped — award already emails
+ * via the contract. Budget/form_data internals never leave here.
+ */
+export async function notifyServiceRequestStatus(
+  svc: any,
+  requestId: string,
+  actor: NotifyActor
+): Promise<NotifyResult> {
+  try {
+    const { data: r } = await svc
+      .from("service_requests")
+      .select("id,org_id,title,tracking_id,status,admin_status,requester_email,client_id,user_id,assigned_to,form_data")
+      .eq("id", requestId)
+      .maybeSingle();
+    if (!r) return skipped("not_found");
+    if (!actorCanAccessOrg(actor, r.org_id) && r.org_id) return skipped("unauthorized");
+    const isManager = MANAGER_ROLES.includes(actor.role ?? "");
+    if (!actor.isPlatformAdmin && !isManager && r.assigned_to !== actor.id) {
+      return skipped("unauthorized");
+    }
+    const raw = String(r.status ?? "").toLowerCase();
+    const adminRaw = String(r.admin_status ?? "").toLowerCase();
+    const effective = REQUEST_NOTIFY_STATUSES.includes(raw)
+      ? raw
+      : REQUEST_NOTIFY_STATUSES.includes(adminRaw)
+        ? adminRaw
+        : null;
+    if (!effective) return skipped("status_not_notified");
+    const email =
+      typeof r.requester_email === "string" && isEmail(r.requester_email.trim())
+        ? r.requester_email.trim().toLowerCase()
+        : null;
+    const recipientId = r.client_id ?? r.user_id ?? null;
+    const contact = recipientId ? await profileContact(svc, recipientId) : null;
+    const to = email ?? contact?.email ?? null;
+    if (!to || to === (actor.email ?? "").trim().toLowerCase()) {
+      return skipped("no_recipient");
+    }
+    const title = r.title || "Service request";
+    const statusLabel = label(effective);
+    if (
+      await alreadySent(
+        svc, "service_request_update", to,
+        `Service request ${statusLabel}: ${title}`, DEDUPE_MS
+      )
+    ) {
+      return skipped("duplicate");
+    }
+    const link = await accessLinkFor(svc, {
+      orgId: r.org_id ?? null,
+      resourceType: "service_request",
+      resourceId: r.id,
+      email: to,
+      actor,
+    });
+    let crmContactId: string | null = null;
+    try {
+      const { data } = await svc.from("service_requests")
+        .select("crm_contact_id").eq("id", r.id).maybeSingle();
+      crmContactId = data?.crm_contact_id ?? null;
+    } catch { /* pre-0029 */ }
+    return await sendDeduped(svc, {
+      to,
+      email: serviceRequestUpdateEmail({
+        name: contact?.name ?? (typeof r.form_data?.name === "string" ? r.form_data.name : null),
+        title, status: statusLabel, tracking: r.tracking_id ?? null,
+        accessUrl: link?.url ?? null,
+      }),
+      template: "service_request_update",
+      relatedType: "service_request", relatedId: r.id, crmContactId,
+      recipientUserId: contact?.id ?? recipientId,
+      notificationLink: "/client",
+      organizationId: r.org_id ?? null,
+      actor,
+      dedupeMs: DEDUPE_MS,
+      redactValues: link?.redactValues ?? [],
+    });
+  } catch (e) {
+    captureError(e, { route: "lib/email/notify", kind: "service_request" });
     return { status: "failed", reason: "exception" };
   }
 }

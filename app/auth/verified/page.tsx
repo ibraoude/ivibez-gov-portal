@@ -202,6 +202,19 @@ export default function EmailVerifiedPage() {
     setResendError(null);
     setResendNotice(null);
 
+    // Logged path first (Email Log); Supabase-direct only as fallback.
+    try {
+      const res = await fetch("/api/auth/email", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "resend_verification", email: normalized }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && !data.fallback) {
+        setResending(false);
+        setResendNotice("Verification email sent. Check your inbox (and spam folder) and click the new link.");
+        return;
+      }
+    } catch { /* fall through */ }
     const supabase = createClient();
     const { error } = await supabase.auth.resend({
       type: "signup",
@@ -254,7 +267,7 @@ export default function EmailVerifiedPage() {
               <span className="text-4xl font-black sm:text-5xl text-green-700 tracking-tight dark:text-green-400">
                 iVibeZ
               </span>
-              <span className="ml-3 text-2xl font-bold text-blue-700 tracking-tight dark:text-blue-400">
+              <span className="ml-3 text-2xl font-bold text-emerald-700 tracking-tight dark:text-emerald-300">
                 Solutions
               </span>
             </Link>

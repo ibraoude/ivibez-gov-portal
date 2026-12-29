@@ -10,6 +10,7 @@ import {
 } from "@/lib/invitations/apply";
 import { notifyBestEffort, notifyWelcomeOnce } from "@/lib/email/notify";
 import { captureError } from "@/lib/monitoring";
+import { claimRecordsForUser } from "@/lib/access-links/claim";
 
 export const runtime = "nodejs";
 
@@ -70,6 +71,13 @@ export async function POST(req: NextRequest) {
     });
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+
+    // Claim pre-account records for this email (signed-link parity):
+    // an invited client/contractor must not wait for a second login.
+    if (user.email && ((user as any).email_confirmed_at || (user as any).confirmed_at)) {
+      try { await claimRecordsForUser(supabase, user.id, user.email); }
+      catch { /* best-effort */ }
     }
 
     // One-time welcome (deduped per address; users who already got it

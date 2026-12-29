@@ -19,6 +19,7 @@ import {
   UUID_RE,
 } from "@/lib/invoices/access";
 import { verifyInvoiceLink } from "@/lib/invoices/token";
+import { resolveAccessLink } from "@/lib/access-links/token";
 import { createCheckoutSession, isStripeConfigured } from "@/lib/invoices/stripe";
 
 export const runtime = "nodejs";
@@ -46,6 +47,7 @@ export async function POST(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const body: any = await req.json().catch(() => ({}));
     const rawToken = typeof body?.token === "string" ? body.token : null;
+    const accessToken = typeof body?.accessToken === "string" ? body.accessToken : null;
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let svc: any;
@@ -58,9 +60,45 @@ export async function POST(
     const { invoice, error } = await loadInvoice(svc, id);
     if (error) return error;
 
-    // Authorize: signed token, else signed-in viewer of this invoice.
+    // Authorize: invoice signed token, a client access link for a
+    // record this invoice is linked to (contract/request/proposal/
+    // document — signed-link parity, no rotation of the invoice link),
+    // else signed-in viewer of this invoice.
     let authorized = false;
-    if (rawToken) {
+    if (accessToken) {
+      const check = await resolveAccessLink(svc, accessToken);
+      if (check.ok) {
+        const link = check.link;
+        const linked =
+          (link.resource_type === "contract" && invoice.contract_id === link.resource_id) ||
+          (link.resource_type === "service_request" && invoice.service_request_id === link.resource_id) ||
+          (link.resource_type === "proposal" && invoice.proposal_id === link.resource_id);
+        let documentLinked = false;
+        if (link.resource_type === "client_document") {
+          const { data: doc } = await svc.from("client_documents")
+            .select("contract_id").eq("id", link.resource_id).maybeSingle()
+            .then((r: any) => r, () => ({ data: null }));
+          documentLinked = Boolean(doc?.contract_id && invoice.contract_id === doc.contract_id);
+          if (!documentLinked) {
+            try {
+              const { data: doc2 } = await svc.from("client_documents")
+                .select("invoice_id").eq("id", link.resource_id).maybeSingle();
+              documentLinked = doc2?.invoice_id === invoice.id;
+            } catch { /* pre-0029 */ }
+          }
+        }
+        authorized = Boolean(
+          (linked || documentLinked) &&
+          (!link.org_id || !invoice.org_id || link.org_id === invoice.org_id)
+        );
+      }
+      if (!authorized) {
+        return NextResponse.json(
+          { error: "This link cannot pay this invoice. Please use the most recent email from us." },
+          { status: 410 }
+        );
+      }
+    } else if (rawToken) {
       authorized = (await verifyInvoiceLink(svc, id, rawToken)).ok;
       if (!authorized) {
         return NextResponse.json(

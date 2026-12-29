@@ -15,6 +15,9 @@ export const ACCESS_RESOURCE_TYPES = [
   "contract",
   "proposal",
   "client_document",
+  // 0032: client quote — its signed link lands on /quote/<token>
+  // (app/quote/[token]), not /access/<token>; callers build that URL.
+  "quote",
 ] as const;
 
 export type AccessResourceType = (typeof ACCESS_RESOURCE_TYPES)[number];

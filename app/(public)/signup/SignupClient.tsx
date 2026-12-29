@@ -358,7 +358,7 @@ return (
 {/* Big iVibeZ Solutions logo only (mini wordmark image removed) */}
 <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
 <span className="text-4xl font-black text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
-<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
+<span className="ml-2 text-xl font-bold text-emerald-700 tracking-tight dark:text-emerald-300">Solutions</span>
 </Link>
 </div>
 
@@ -367,7 +367,7 @@ Create Your Account
 </h1>
 <p className="text-center text-sm text-gray-600 mb-8">Fields marked <span aria-hidden="true">*</span> are required.</p>
 {inviteToken && (
-<p role="status" className="mb-6 rounded-xl border border-blue-300 bg-blue-50 p-4 text-sm font-medium text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200">
+<p role="status" className="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
 You are creating an account to accept an invitation. Use the same email address the invitation was sent to, then verify your email and log in — your invitation will be completed automatically.
 </p>
 )}
@@ -536,14 +536,14 @@ className="md:col-span-2 w-full py-4 bg-green-700 hover:bg-green-800 text-white 
 
 <p className="text-center text-sm text-gray-600 mt-6">
 Already have an account?{" "}
-<Link href={loginHref} className="text-blue-600 font-semibold hover:underline">
+<Link href={loginHref} className="text-emerald-700 font-semibold hover:underline">
 Log in
 </Link>
 </p>
 
 <p className="text-center text-sm text-gray-600 mt-3">
-Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
-or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+Need help? Call <a href="tel:+13024687119" className="font-semibold text-emerald-700 underline">302-468-7119</a>{" "}
+or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-emerald-700 underline">Contact@ivibezsolutions.com</a>
 </p>
 
 </div>

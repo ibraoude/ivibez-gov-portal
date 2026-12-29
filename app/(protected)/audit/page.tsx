@@ -31,7 +31,7 @@ const PAGE_SIZE = 15;
 
 export default function AuditPage() {
   return (
-    <ProtectedPage permission="viewReports">
+    <ProtectedPage permission="viewAudit">
       <AuditPageContent />
     </ProtectedPage>
   );
@@ -204,12 +204,12 @@ function AuditPageContent() {
 
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8 text-gray-900 transition-colors duration-300 dark:bg-[#0b1220] dark:text-[#e6edf7]">
-      <div className="max-w-6xl mx-auto">
+    <div className="w-full min-w-0 text-gray-900 dark:text-[#e6edf7]">
+      <div className="w-full min-w-0">
         {/* HEADER */}
         <div className="flex justify-between items-center mb-8">
           <div>
-            <h1 className="text-3xl font-bold">Platform Audit Logs</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Platform Audit Logs</h1>
             <p className="text-sm opacity-70">Real-time immutable system history</p>
           </div>
         </div>

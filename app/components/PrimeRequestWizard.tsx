@@ -216,7 +216,7 @@ export default function PrimeRequestWizard({
 
   return (
     <div className="min-h-screen bg-gray-100 py-12 px-6">
-      <div className="mx-auto max-w-5xl rounded-xl bg-white p-10 shadow-sm">
+      <div className="w-full rounded-xl bg-white p-10 shadow-sm">
         <h1 className="mb-2 text-3xl font-semibold">
           {mode === 'edit' ? 'Edit Government Service Request' : 'Government Service Request'}
         </h1>
@@ -268,7 +268,7 @@ export default function PrimeRequestWizard({
                 onClick={next}
                 className={`rounded-lg px-6 py-3 font-medium ${
                   govType
-                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    ? 'bg-[#0a1f44] text-white hover:bg-[#12306b]'
                     : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
@@ -311,7 +311,7 @@ export default function PrimeRequestWizard({
                 onClick={next}
                 className={`rounded-lg px-6 py-3 font-medium ${
                   canContinueStep2
-                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    ? 'bg-[#0a1f44] text-white hover:bg-[#12306b]'
                     : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
@@ -373,7 +373,7 @@ export default function PrimeRequestWizard({
                 onClick={handleSubmit}
                 className={`rounded-lg px-6 py-3 font-medium ${
                   certified && !submitting
-                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    ? 'bg-[#0a1f44] text-white hover:bg-[#12306b]'
                     : 'cursor-not-allowed bg-gray-200 text-gray-500'
                 }`}
               >
@@ -398,7 +398,7 @@ export default function PrimeRequestWizard({
             <div className="mt-10">
               <button
                 onClick={() => router.push('/requests')}
-                className="rounded-lg bg-blue-600 px-6 py-3 text-white hover:bg-blue-700"
+                className="rounded-lg bg-[#0a1f44] px-6 py-3 text-white hover:bg-[#12306b]"
               >
                 Back to Dashboard
               </button>
@@ -419,12 +419,12 @@ function StepIndicator({ step }: { step: number }) {
         <div key={s} className="flex flex-1 items-center">
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-full font-semibold ${
-              step >= s ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-500'
+              step >= s ? 'bg-[#0a1f44] text-white' : 'bg-gray-200 text-gray-500'
             }`}
           >
             {step > s ? <CheckCircle className="h-5 w-5" /> : s}
           </div>
-          {s !== 4 && <div className={`h-1 flex-1 ${step > s ? 'bg-blue-600' : 'bg-gray-200'}`} />}
+          {s !== 4 && <div className={`h-1 flex-1 ${step > s ? 'bg-[#0a1f44]' : 'bg-gray-200'}`} />}
         </div>
       ))}
     </div>
@@ -436,11 +436,11 @@ function SelectableCard({ icon: Icon, title, subtitle, selected, onClick }: any)
     <div
       onClick={onClick}
       className={`cursor-pointer rounded-xl border p-8 transition ${
-        selected ? 'border-blue-600 bg-blue-50' : 'border-gray-200 hover:shadow-md'
+        selected ? 'border-emerald-700 bg-emerald-50' : 'border-gray-200 hover:shadow-md'
       }`}
     >
       <div className="mb-4 flex justify-center">
-        <Icon className="h-8 w-8 text-blue-600" />
+        <Icon className="h-8 w-8 text-emerald-700" />
       </div>
       <h3 className="text-center font-semibold">{title}</h3>
       <p className="mt-1 text-center text-sm text-gray-500">{subtitle}</p>

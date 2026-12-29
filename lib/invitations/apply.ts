@@ -271,6 +271,7 @@ async function ensureContractorRecord(
     .select("id, org_id, profile_id")
     .eq("org_id", inv.org_id)
     .ilike("email", escLike(user.email.trim()))
+    .is("profile_id", null) // never steal a record linked to another login
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
@@ -280,6 +281,7 @@ async function ensureContractorRecord(
       .from("contractors")
       .update({ profile_id: user.id, updated_at: new Date().toISOString() })
       .eq("id", byEmail.data.id)
+      .is("profile_id", null)
       .select("id")
       .maybeSingle();
     if (error) return { id: null, error };
@@ -321,6 +323,79 @@ async function ensureContractorRecord(
     if (!retry.error && retry.data) return { id: retry.data.id, error: null };
   }
   return { id: null, error: error ?? new Error("contractor insert failed") };
+}
+
+/**
+ * Create or link the employees record for a staff invitee
+ * (member/manager/admin), mirroring ensureContractorRecord for
+ * vendors. Without this, an invited employee had a profile role but
+ * no employee row: My Work/timesheets/expenses found nothing, and
+ * self-creating the row is admin-only under RLS for member/manager.
+ *   1. a record already linked by profile_id wins as-is;
+ *   2. else an unlinked record in the same org with a matching email
+ *      is linked (never a record linked to another login);
+ *   3. else a new 1099 record is inserted, role mapped from the
+ *      profile role (member -> employee).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function ensureEmployeeRecord(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  inv: InvitationRow,
+  profile: ProfileRow,
+  user: { id: string; email: string },
+  role: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<{ id: string; error: null } | { id: null; error: any }> {
+  const byProfile = await supabase
+    .from("employees").select("id, org_id").eq("profile_id", user.id)
+    .limit(1).maybeSingle();
+  if (byProfile.error) return { id: null, error: byProfile.error };
+  if (byProfile.data) return { id: byProfile.data.id, error: null };
+
+  const byEmail = await supabase
+    .from("employees").select("id")
+    .eq("org_id", inv.org_id)
+    .ilike("email", escLike(user.email.trim()))
+    .is("profile_id", null)
+    .order("created_at", { ascending: true })
+    .limit(1).maybeSingle();
+  if (byEmail.error) return { id: null, error: byEmail.error };
+  if (byEmail.data) {
+    const { data: linked, error } = await supabase
+      .from("employees").update({ profile_id: user.id })
+      .eq("id", byEmail.data.id).is("profile_id", null)
+      .select("id").maybeSingle();
+    if (error) return { id: null, error };
+    if (!linked) return { id: null, error: new Error("employee record not found to link") };
+    return { id: linked.id, error: null };
+  }
+
+  const fullName =
+    clean(profile.full_name) ||
+    clean([profile.first_name, profile.last_name].filter(Boolean).join(" ")) ||
+    clean(inv.invitee_name) ||
+    user.email;
+  const { data: inserted, error } = await supabase
+    .from("employees")
+    .insert({
+      org_id: inv.org_id,
+      profile_id: user.id,
+      full_name: fullName,
+      email: user.email,
+      phone: clean(profile.phone),
+      employment_type: "1099",
+      role: role === "manager" ? "manager" : role === "admin" ? "admin" : "employee",
+    })
+    .select("id").single();
+  if (!error && inserted) return { id: inserted.id, error: null };
+  if (error?.code === "23505") {
+    const retry = await supabase
+      .from("employees").select("id").eq("profile_id", user.id)
+      .limit(1).maybeSingle();
+    if (!retry.error && retry.data) return { id: retry.data.id, error: null };
+  }
+  return { id: null, error: error ?? new Error("employee insert failed") };
 }
 
 /**
@@ -501,6 +576,17 @@ export async function applyInvitation({
   }
 
   let contractorId: string | null = null;
+  if (["member", "manager", "admin"].includes(role)) {
+    const ensuredEmp = await ensureEmployeeRecord(supabase, inv, profile, user, role);
+    if (ensuredEmp.error || !ensuredEmp.id) {
+      console.error(
+        "[invitations/apply] employee record failed:",
+        ensuredEmp.error?.message ?? "unknown error"
+      );
+      await rollback();
+      return fail(500, "Server error", "server");
+    }
+  }
   if (role === "vendor") {
     const ensured = await ensureContractorRecord(supabase, inv, profile, user);
     if (ensured.error || !ensured.id) {

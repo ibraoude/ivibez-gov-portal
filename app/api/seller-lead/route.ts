@@ -73,7 +73,8 @@ export async function POST(req: Request) {
     }
 
     const supabase = createServiceClient();
-    const { error } = await supabase.from("seller_leads").insert([lead as any]);
+    const { data: savedLead, error } = await supabase
+      .from("seller_leads").insert([lead as any]).select("id").single();
     if (error) {
       console.error("[seller-lead] insert failed:", error.message);
       return Response.json({ success: false, error: "insert_failed" }, { status: 500 });
@@ -104,6 +105,8 @@ export async function POST(req: Request) {
       sourcePage: "/seller-lead-sheet",
       crmSource: "seller-lead-sheet",
       serviceInterest: propertyLine ? `Sell property: ${propertyLine}` : "Sell property",
+      // Link inbox/CRM back onto the seller_leads row itself (0031).
+      relatedType: "seller_lead", relatedId: savedLead?.id ?? null,
     });
 
     return Response.json({ success: true });

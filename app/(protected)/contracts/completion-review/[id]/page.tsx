@@ -213,9 +213,9 @@ function VendorContractsPage() {
   }
 
   return (
-    <div className="max-w-4xl p-6 space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">Completion Review</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Completion Review</h1>
         <p className="text-sm text-gray-600">Review submitted contract closeout package.</p>
       </div>
 
@@ -308,7 +308,7 @@ function VendorContractsPage() {
                             setPreviewName(doc.file_name);
                           }}
                           aria-label={`Preview ${doc.file_name}`}
-                          className="min-h-6 text-blue-700 hover:underline"
+                          className="min-h-6 text-emerald-700 hover:underline"
                         >
                           Preview
                         </button>

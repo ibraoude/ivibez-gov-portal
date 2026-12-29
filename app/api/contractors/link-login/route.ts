@@ -45,12 +45,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1) Profile row with that email. 2) Auth user with verified email.
+    // Verified auth user only. The old profile-email shortcut linked
+    // whoever had that email typed into profiles (unverified, and
+    // ilike-unescaped so %/_ in an address acted as wildcards).
     let userId: string | null = null;
-    const { data: profile } = await svc
-      .from("profiles").select("id").ilike("email", email).limit(1).maybeSingle();
-    if (profile?.id) userId = profile.id;
-    if (!userId && svc.auth?.admin?.listUsers) {
+    if (svc.auth?.admin?.listUsers) {
       for (let page = 1; page <= 10 && !userId; page++) {
         const { data, error } = await svc.auth.admin.listUsers({ page, perPage: 200 });
         if (error || !data?.users?.length) break;

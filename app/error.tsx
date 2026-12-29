@@ -36,7 +36,7 @@ export default function ErrorPage({
           <Image src="/logo.png" alt="" width={56} height={56} className="h-14 w-14 object-contain" priority />
           <span className="flex items-baseline">
             <span className="text-4xl font-black tracking-tight text-green-700">iVibeZ</span>
-            <span className="ml-2 text-xl font-bold tracking-tight text-blue-700">Solutions</span>
+            <span className="ml-2 text-xl font-bold tracking-tight text-emerald-700">Solutions</span>
           </span>
         </Link>
         <h1

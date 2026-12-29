@@ -14,6 +14,7 @@ import { isEmail, escapeFilterValue } from "@/lib/security/validate";
 import { adminLeadAlertEmail, contactConfirmationEmail, serviceRequestConfirmationEmail, sellerLeadConfirmationEmail, contractorApplicationConfirmationEmail } from "@/lib/email/templates";
 import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
 import { issueAccessLink } from "@/lib/access-links/token";
+import { notifyOrgAdmins } from "@/lib/notifications/create";
 
 
 type EmailStatus = "queued" | "sent" | "failed" | "not_configured";
@@ -36,11 +37,26 @@ export type WebsiteLeadInput = {
   serviceRequestId?: string | null;
   /** Human tracking reference (REQ-…) shown in the confirmation. */
   tracking?: string | null;
+  /** Primary record this lead belongs to, for inbox/email links.
+   *  Known types (seller_lead, contact_submission, gov_submission,
+   *  realestate_submission, contractor_application, service_request)
+   *  are also back-linked on the primary row itself: crm_contact_id +
+   *  inbox_message_id (+ org_id / profile_id) — migration 0031. */
+  relatedType?: string | null;
+  relatedId?: string | null;
+  /** Authenticated submitter (client portal): links inbox/CRM/primary
+   *  to this login immediately instead of waiting for claim-on-login.
+   *  Only pass an id proven by auth, never one from the request body. */
+  profileId?: string | null;
+  /** Org to file under (client portal: the client's org). Defaults to
+   *  the single operating org, as public forms have no org context. */
+  orgId?: string | null;
 };
 
 export type WebsiteLeadResult = {
   inboxId: string | null;
   crmContactId: string | null;
+  orgId: string | null;
   adminEmailStatus: EmailStatus;
   clientEmailStatus: EmailStatus;
   skipped: string | null;
@@ -53,6 +69,7 @@ export async function recordWebsiteLead(
   const result: WebsiteLeadResult = {
     inboxId: null,
     crmContactId: null,
+    orgId: input.orgId ?? null,
     adminEmailStatus: "not_configured",
     clientEmailStatus: "not_configured",
     skipped: null,
@@ -67,39 +84,71 @@ export async function recordWebsiteLead(
   const name = input.name.trim() || "Website visitor";
 
   try {
-    // Attach to the (single) operating org when one exists so CRM/inbox
-    // rows are org-scoped like everything else.
-    const { data: org } = await supabase
-      .from("organizations")
-      .select("id")
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    const orgId = org?.id ?? null;
+    // Attach to the caller's org, else the (single) operating org when
+    // one exists so CRM/inbox rows are org-scoped like everything else.
+    let orgId = input.orgId ?? null;
+    if (!orgId) {
+      const { data: org } = await supabase
+        .from("organizations")
+        .select("id")
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      orgId = org?.id ?? null;
+    }
+    result.orgId = orgId;
+
+    // Login this submission belongs to: the authenticated submitter, or
+    // the login that previously claimed the CRM contact for this email
+    // (claim requires a verified email, so that link is already proven;
+    // a bare profiles.email match is NOT — unverified signups exist).
+    let profileId: string | null = input.profileId ?? null;
 
     // CRM lead (dedupe by email within org: reuse existing lead/client).
     if (orgId) {
-      const { data: existing } = await supabase
+      let { data: existing } = await supabase
         .from("crm_contacts")
-        .select("id")
+        .select("id, profile_id")
         .eq("org_id", orgId)
         .ilike("email", escapeFilterValue(email))
         .limit(1)
         .maybeSingle();
+      if (!existing) {
+        // Pre-0029 (no profile_id column): retry without it.
+        ({ data: existing } = await supabase
+          .from("crm_contacts")
+          .select("id")
+          .eq("org_id", orgId)
+          .ilike("email", escapeFilterValue(email))
+          .limit(1)
+          .maybeSingle());
+      }
       if (existing) {
         result.crmContactId = existing.id;
+        profileId = profileId ?? existing.profile_id ?? null;
+        if (profileId && !existing.profile_id) {
+          try {
+            await supabase.from("crm_contacts")
+              .update({ profile_id: profileId })
+              .eq("id", existing.id).is("profile_id", null);
+          } catch { /* pre-0029 */ }
+        }
       } else {
-        const { data: lead, error: leadError } = await supabase
-          .from("crm_contacts")
-          .insert({
-            org_id: orgId, kind: "lead", name,
-            company: input.company ?? null, email,
-            phone: input.phone ?? null, source: input.crmSource,
-            service_interest: input.serviceInterest ?? input.service ?? null,
-            status: "new",
-          })
-          .select("id")
-          .single();
+        const leadRow: Record<string, unknown> = {
+          org_id: orgId, kind: "lead", name,
+          company: input.company ?? null, email,
+          phone: input.phone ?? null, source: input.crmSource,
+          service_interest: input.serviceInterest ?? input.service ?? null,
+          status: "new",
+          ...(profileId ? { profile_id: profileId } : {}),
+        };
+        let { data: lead, error: leadError } = await supabase
+          .from("crm_contacts").insert(leadRow).select("id").single();
+        if (leadError && profileId) {
+          delete leadRow.profile_id; // pre-0029
+          ({ data: lead, error: leadError } = await supabase
+            .from("crm_contacts").insert(leadRow).select("id").single());
+        }
         if (leadError) console.error("[website-lead] CRM insert failed:", leadError.message);
         result.crmContactId = lead?.id ?? null;
       }
@@ -112,19 +161,118 @@ export async function recordWebsiteLead(
       }
     }
 
-    const { data: saved, error: insertError } = await supabase
-      .from("inbox_messages")
-      .insert({
-        org_id: orgId, name, company: input.company ?? null, email,
-        phone: input.phone ?? null, service: input.service ?? null,
-        subject: input.subject, message: input.message,
-        source_page: input.sourcePage, status: "unread",
-        email_notification_status: "queued",
-        client_confirmation_status: "queued",
-        crm_contact_id: result.crmContactId,
-      })
-      .select("id")
-      .single();
+    const relatedType = input.relatedType ??
+      (input.serviceRequestId ? "service_request" : null);
+    const relatedId = input.relatedId ?? input.serviceRequestId ?? null;
+    const inboxRow: Record<string, unknown> = {
+      org_id: orgId, name, company: input.company ?? null, email,
+      phone: input.phone ?? null, service: input.service ?? null,
+      subject: input.subject, message: input.message,
+      source_page: input.sourcePage, status: "unread",
+      email_notification_status: "queued",
+      client_confirmation_status: "queued",
+      crm_contact_id: result.crmContactId,
+      ...(profileId ? { profile_id: profileId } : {}),
+    };
+    // 0029/0031 record links on the message itself.
+    const fkByType: Record<string, string> = {
+      service_request: "service_request_id", contract: "contract_id",
+      proposal: "proposal_id", invoice: "invoice_id",
+      client_document: "client_document_id",
+      seller_lead: "seller_lead_id",
+      contact_submission: "contact_submission_id",
+      gov_submission: "gov_submission_id",
+      realestate_submission: "realestate_submission_id",
+      contractor_application: "contractor_application_id",
+    };
+    if (relatedType && relatedId && fkByType[relatedType]) {
+      inboxRow[fkByType[relatedType]] = relatedId;
+    }
+    let { data: saved, error: insertError } = await supabase
+      .from("inbox_messages").insert(inboxRow).select("id").single();
+    if (insertError && (relatedId || profileId)) {
+      // Pre-0029/0031: retry without the link columns.
+      for (const k of [...Object.values(fkByType), "profile_id"]) delete inboxRow[k];
+      ({ data: saved, error: insertError } = await supabase
+        .from("inbox_messages").insert(inboxRow).select("id").single());
+    }
+    // Back-link the primary record to CRM + inbox (+ org/login) so the
+    // seller-lead/form row itself points at where the team works it,
+    // instead of only the inbox/CRM rows existing alongside it (0031).
+    // First link wins: only rows not yet linked to an inbox message.
+    const primaryTableByType: Record<string, string> = {
+      seller_lead: "seller_leads",
+      contact_submission: "contact_submissions",
+      gov_submission: "gov_submissions",
+      realestate_submission: "realestate_submissions",
+      contractor_application: "contractor_applications",
+    };
+    const primaryTable = relatedType ? primaryTableByType[relatedType] : undefined;
+    if (primaryTable && relatedId && (result.crmContactId || saved?.id)) {
+      const patch: Record<string, unknown> = {
+        ...(result.crmContactId ? { crm_contact_id: result.crmContactId } : {}),
+        ...(saved?.id ? { inbox_message_id: saved.id } : {}),
+        ...(orgId ? { org_id: orgId } : {}),
+        ...(profileId ? { profile_id: profileId } : {}),
+      };
+      const linkPrimary = async (p: Record<string, unknown>) => {
+        let q = supabase.from(primaryTable).update(p)
+          .eq("id", relatedId).is("inbox_message_id", null);
+        if (profileId) {
+          // Never move a row already claimed by another login.
+          q = q.or(`profile_id.is.null,profile_id.eq.${profileId}`);
+        }
+        const { error } = await q;
+        return error;
+      };
+      let linkError = await linkPrimary(patch).catch((e: Error) => e);
+      if (linkError) {
+        // Pre-0031 columns: retry with CRM link only, then give up
+        // quietly — the inbox/CRM rows above are already saved.
+        const { crm_contact_id } = patch;
+        if (crm_contact_id) {
+          linkError = await supabase.from(primaryTable)
+            .update({ crm_contact_id }).eq("id", relatedId)
+            .then((r: { error: unknown }) => r.error, (e: Error) => e);
+        }
+        if (linkError) {
+          console.warn("[website-lead] primary back-link skipped:",
+            (linkError as Error).message ?? linkError);
+        }
+      }
+    }
+    if (result.crmContactId) {
+      try {
+        await supabase.from("crm_contacts")
+          .update({ last_contact_at: new Date().toISOString() })
+          .eq("id", result.crmContactId);
+      } catch { /* best-effort */ }
+    }
+    if (input.serviceRequestId && (result.crmContactId || profileId)) {
+      try {
+        const patch: Record<string, unknown> = {
+          ...(result.crmContactId ? { crm_contact_id: result.crmContactId } : {}),
+          // Known login (authenticated submitter or prior verified
+          // claim): the request is theirs now, not at next login.
+          ...(profileId ? { client_id: profileId, user_id: profileId } : {}),
+        };
+        let q = supabase.from("service_requests").update(patch)
+          .eq("id", input.serviceRequestId);
+        if (profileId) {
+          q = q.is("client_id", null)
+            .or(`user_id.is.null,user_id.eq.${profileId}`);
+        } else {
+          q = q.is("crm_contact_id", null);
+        }
+        const { error } = await q;
+        if (error && result.crmContactId) {
+          // Pre-0029 crm column / partial patch: CRM link only.
+          await supabase.from("service_requests")
+            .update({ crm_contact_id: result.crmContactId })
+            .eq("id", input.serviceRequestId).is("crm_contact_id", null);
+        }
+      } catch { /* pre-0029 */ }
+    }
     if (insertError || !saved) {
       console.error("[website-lead] inbox insert failed:", insertError?.message);
       result.skipped = "inbox_insert_failed";
@@ -141,6 +289,18 @@ export async function recordWebsiteLead(
     result.adminEmailStatus = await sendRenderedEmail({
       to: ADMIN_EMAIL, replyTo: email, email: adminLeadAlertEmail(lead),
       template: "admin_lead_alert", organizationId: orgId,
+      relatedType: relatedType ?? "inbox_message",
+      relatedId: relatedId ?? saved.id,
+      crmContactId: result.crmContactId,
+    });
+    await notifyOrgAdmins(supabase, {
+      orgId,
+      title: `${input.subject} — ${name}`,
+      body: input.message.slice(0, 500),
+      link: "/inbox",
+      type: "website_lead",
+      relatedType: relatedType ?? "inbox_message",
+      relatedId: relatedId ?? saved.id,
     });
     const confirmationTemplate =
       input.crmSource === "seller-lead-sheet"
@@ -186,6 +346,10 @@ export async function recordWebsiteLead(
       to: email, email: confirmation,
       template: confirmationTemplate, organizationId: orgId,
       redactValues,
+      relatedType: relatedType ?? "inbox_message",
+      relatedId: relatedId ?? saved.id,
+      crmContactId: result.crmContactId,
+      recipientProfileId: profileId,
     });
 
     await supabase

@@ -82,7 +82,7 @@ export function PublicInvoice({
   }, [token, invoiceId]);
 
   return (
-    <main className="mx-auto max-w-3xl p-4 sm:p-6">
+    <main className="w-full p-4 sm:p-6">
       <p className="mb-4 text-sm font-semibold text-[#0a1f44]">
         iVIbeZ Solutions LLC
         <span className="ml-2 font-normal text-slate-500">Secure invoice</span>

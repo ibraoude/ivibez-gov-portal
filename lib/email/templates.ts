@@ -947,3 +947,73 @@ export function scopeChangeDecisionEmail(p: {
     text,
   };
 }
+
+/* ---------------- Auth / record updates (0029 links audit) ---------------- */
+
+/** Password reset via Resend (logged, scrubbed) instead of Supabase Auth mail. */
+export function passwordResetEmail(p: { resetUrl: string; name?: string | null }): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: "Reset your password",
+    paragraphs: [
+      greeting(p.name),
+      `We received a request to reset the password for your ${EMAIL_BRAND.name} account. Use the secure link below to choose a new password.`,
+      "If you did not request this, you can ignore this email — your password will not change.",
+    ],
+    cta: { label: "Reset my password", path: p.resetUrl },
+  });
+  return { subject: `Reset your ${EMAIL_BRAND.name} password`, html, text };
+}
+
+/** Service-request status change -> requester, with signed tracking link. */
+export function serviceRequestUpdateEmail(p: {
+  name?: string | null; title: string; status: string;
+  tracking?: string | null; accessUrl?: string | null;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: `Service request ${p.status}`,
+    paragraphs: [
+      greeting(p.name),
+      `Your service request "${p.title}" is now: ${p.status}.`,
+      p.accessUrl
+        ? "Use the secure link below to view or update your request — no account needed. If you sign in with this email address, it is also in your client portal."
+        : "Sign in with this email address to view it in your client portal.",
+    ],
+    details: detailRows([["Request", p.title], ["Tracking reference", p.tracking], ["Status", p.status]]),
+    cta: p.accessUrl
+      ? { label: "View your request", path: p.accessUrl }
+      : { label: "Client portal login", path: "/login?returnTo=/client" },
+  });
+  return { subject: `Service request ${p.status}: ${p.title}`, html, text };
+}
+
+/** Client acted via signed link (message/approve/decline/cancel) -> staff. */
+export function clientActionAdminEmail(p: {
+  actionLabel: string; recordLabel: string; clientEmail: string;
+  message?: string | null; dashboardPath: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: p.actionLabel,
+    paragraphs: [
+      `${p.clientEmail} ${p.actionLabel.toLowerCase()} for "${p.recordLabel}" via their secure client link.`,
+      ...(p.message ? [`Their message: ${p.message}`] : []),
+      "It is saved on the record and in the dashboard Inbox.",
+    ],
+    details: detailRows([["Record", p.recordLabel], ["Client", p.clientEmail]]),
+    cta: { label: "Open in dashboard", path: p.dashboardPath },
+  });
+  return { subject: `${p.actionLabel}: ${p.recordLabel}`, html, text };
+}
+
+/** Staff reply to an inbox message, sent + logged from the dashboard. */
+export function inboxReplyEmail(p: {
+  name?: string | null; subject?: string | null; body: string;
+}): RenderedEmail {
+  const { html, text } = renderEmailLayout({
+    heading: p.subject ? `Re: ${p.subject}` : "Reply from iVIbeZ Solutions",
+    paragraphs: [greeting(p.name), p.body, `Questions? Reply to this email or call ${EMAIL_BRAND.phone}.`],
+  });
+  return {
+    subject: p.subject ? `Re: ${p.subject} — ${EMAIL_BRAND.name}` : `Reply from ${EMAIL_BRAND.name}`,
+    html, text,
+  };
+}

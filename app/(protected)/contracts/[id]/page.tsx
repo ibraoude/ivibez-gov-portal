@@ -13,7 +13,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   CalendarRange, DollarSign, FileSignature, Link2, Lock, Upload, Users,
 } from "lucide-react";
@@ -32,6 +32,8 @@ import {
 import ContractTimeline from "@/components/contracts/ContractTimeline";
 import DeliverablesSection from "@/components/contracts/DeliverablesSection";
 import ContractProgress from "@/app/components/contracts/ContractProgress";
+import AwardKickoffPanel from "@/app/components/contracts/AwardKickoffPanel";
+import QuoteProfitPanel from "@/app/components/quotes/QuoteProfitPanel";
 import VendorSubmissions from "@/components/contracts/VendorSubmissions";
 import ContractActivityTimeline from "@/components/contracts/ContractActivityTimeline";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
@@ -50,7 +52,12 @@ type ContractorRow = {
 type PickerState<T> = { rows: T[]; loading: boolean; error: string; loaded: boolean };
 const emptyPicker = <T,>(): PickerState<T> => ({ rows: [], loading: false, error: "", loaded: false });
 
-type Attachment = { name: string; path: string; size: number | null; updatedAt: string | null };
+type Attachment = {
+  name: string; path: string; size: number | null; updatedAt: string | null;
+  // client_documents row for this file (0031); null until registered
+  // (pre-migration) — visibility then cannot be toggled yet.
+  docId: string | null; clientVisible: boolean | null;
+};
 
 type FormState = {
   source_type: SourceType;
@@ -81,9 +88,10 @@ const emptyForm: FormState = {
 export default function EditContractPage() {
   const params = useParams() as { id: string };
   const id = params.id;
+  const router = useRouter();
   const { profile, loading: profileLoading } = useProfile();
-  const isAdmin = Boolean(profile?.isAdmin);
-  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const isAdmin = Boolean(profile?.isAdmin) && !profile?.employeeView; // admin controls hidden in employee view
+  const canSeeValues = Boolean(profile?.canSeeValues); // owner/admin/manager, masked in employee view
   const canAssignContractor = canSeeValues;
 
   const [loading, setLoading] = useState(true);
@@ -100,6 +108,8 @@ export default function EditContractPage() {
   const [vendorName, setVendorName] = useState<string | null>(null);
   const [ownerName, setOwnerName] = useState<string | null>(null);
   const [submissionStatus, setSubmissionStatus] = useState<string | null>(null);
+  const [submissionId, setSubmissionId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [originalStatus, setOriginalStatus] = useState<string | null>(null);
   const [prefillNote, setPrefillNote] = useState("");
   const [sourceSearch, setSourceSearch] = useState("");
@@ -109,8 +119,13 @@ export default function EditContractPage() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachmentsError, setAttachmentsError] = useState("");
   const [attachmentBusy, setAttachmentBusy] = useState<string | null>(null);
+  const [attachmentsClientVisible, setAttachmentsClientVisible] = useState(false);
+  const [shareDoc, setShareDoc] = useState({ title: "", fileUrl: "", email: "" });
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareNotice, setShareNotice] = useState("");
 
   const [sourceRows, setSourceRows] = useState<Partial<Record<Exclude<SourceType, "manual">, PickerState<SourceRow>>>>({});
+  const sourceRequested = useRef<Set<string>>(new Set());
   const [clients, setClients] = useState<PickerState<DirectoryPerson>>(emptyPicker());
   const [managers, setManagers] = useState<PickerState<DirectoryPerson>>(emptyPicker());
   const [contractors, setContractors] = useState<PickerState<ContractorRow>>(emptyPicker());
@@ -145,7 +160,7 @@ export default function EditContractPage() {
 
         const { data: submission } = await supabase
           .from("contract_completion_submissions")
-          .select("completion_status")
+          .select("id,completion_status")
           .eq("contract_id", id)
           .maybeSingle();
 
@@ -206,6 +221,7 @@ export default function EditContractPage() {
         setOrgId(c.org_id ?? null);
         setOriginalStatus(c.status ?? null);
         setSubmissionStatus(submission?.completion_status ?? null);
+        setSubmissionId(submission?.id ?? null);
         setOwnerName(c.owner_id ? names[c.owner_id] ?? "Team member" : null);
         setVendorName(c.vendor_id ? names[c.vendor_id] ?? "Assigned vendor" : null);
       } catch (err: any) {
@@ -232,16 +248,44 @@ export default function EditContractPage() {
         setAttachmentsError(`Could not list existing attachments: ${listErr.message}`);
         return;
       }
-      setAttachments(
-        (data ?? [])
-          .filter((f) => f.name && f.id) // folders have no id
-          .map((f) => ({
-            name: f.name.replace(/^\d+_/, ""),
-            path: `${prefix}/${f.name}`,
-            size: (f.metadata as any)?.size ?? null,
-            updatedAt: f.updated_at ?? f.created_at ?? null,
-          }))
-      );
+      const listed = (data ?? [])
+        .filter((f) => f.name && f.id) // folders have no id
+        .map((f) => ({
+          name: f.name.replace(/^\d+_/, ""),
+          path: `${prefix}/${f.name}`,
+          size: (f.metadata as any)?.size ?? null,
+          updatedAt: f.updated_at ?? f.created_at ?? null,
+          docId: null as string | null,
+          clientVisible: null as boolean | null,
+        }));
+      setAttachments(listed);
+      // Merge client_documents rows (0031): this also registers any
+      // attachment still missing a row, hidden from the client.
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const res = await fetch(`/api/client-documents?contractId=${id}`, {
+          headers: session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {},
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok && Array.isArray(json.documents)) {
+          type DocRow = { id: string; storage_path: string | null; client_visible?: boolean | null };
+          const byPath = new Map<string, DocRow>(
+            (json.documents as DocRow[])
+              .filter((d) => d.storage_path)
+              .map((d) => [d.storage_path as string, d])
+          );
+          setAttachments((prev) =>
+            prev.map((att) => {
+              const doc = byPath.get(att.path);
+              return doc
+                ? { ...att, docId: doc.id, clientVisible: doc.client_visible === true }
+                : att;
+            })
+          );
+        }
+      } catch { /* visibility unknown until next load; files still listed */ }
     })();
     return () => { cancelled = true; };
   }, [orgId, id, savedNote]);
@@ -265,11 +309,58 @@ export default function EditContractPage() {
     if (!window.confirm(`Remove attachment “${att.name}”? This cannot be undone.`)) return;
     setAttachmentBusy(att.path);
     try {
+      // Drop the client_documents row first so the client loses
+      // access immediately, even if the storage delete then fails.
+      if (att.docId) {
+        const { data: { session } } = await supabase.auth.getSession();
+        const res = await fetch(`/api/client-documents/${att.docId}`, {
+          method: "DELETE",
+          headers: session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {},
+        });
+        if (!res.ok) {
+          const json = await res.json().catch(() => ({}));
+          throw new Error(json.error || "Could not remove the document record");
+        }
+      }
       const { error: rmErr } = await supabase.storage.from("contracts").remove([att.path]);
       if (rmErr) throw new Error(rmErr.message);
       setAttachments((prev) => prev.filter((a) => a.path !== att.path));
     } catch (err: any) {
       showError(`Could not remove ${att.name}: ${err?.message || "unknown error"}`);
+    } finally {
+      setAttachmentBusy(null);
+    }
+  }
+
+  // Admin-only: show/hide an attachment to the contract's client
+  // (portal + signed links + download all follow this flag, 0031).
+  async function toggleAttachmentVisibility(att: Attachment) {
+    if (!att.docId || att.clientVisible === null) return;
+    const next = !att.clientVisible;
+    setAttachmentBusy(att.path);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch(`/api/client-documents/${att.docId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({ clientVisible: next }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not update visibility");
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.path === att.path ? { ...a, clientVisible: json.clientVisible === true } : a
+        )
+      );
+    } catch (err: any) {
+      showError(`Could not update visibility for ${att.name}: ${err?.message || "unknown error"}`);
     } finally {
       setAttachmentBusy(null);
     }
@@ -326,14 +417,20 @@ export default function EditContractPage() {
   useEffect(() => {
     const source = form.source_type;
     if (source === "manual" || !canSeeValues) return;
-    if (sourceRows[source]?.loaded || sourceRows[source]?.loading) return;
-    let cancelled = false;
+    // Ref guard, NOT sourceRows state: depending on sourceRows made the
+    // loading setState re-run this effect, whose cleanup cancelled the
+    // in-flight fetch -- picker stuck on "Loading…" forever, so a service
+    // request could never be selected/linked in Edit Contract.
+    if (sourceRequested.current.has(source)) return;
+    sourceRequested.current.add(source);
+    // No cancellation: result only fills the per-source cache, so a
+    // source switch mid-fetch must not strand that picker on loading.
     setSourceRows((s) => ({ ...s, [source]: { ...emptyPicker<SourceRow>(), loading: true } }));
     (async () => {
       const query =
         source === "service_request"
           ? supabase.from("service_requests_visible")
-              .select("id,title,tracking_id,requester_email,gov_entity_type,gov_entity_name,description,client_id")
+              .select("id,title,tracking_id,requester_email,gov_entity_type,gov_entity_name,description,client_id,budget_amount,form_data")
               .order("created_at", { ascending: false })
           : source === "crm"
             ? supabase.from("crm_contacts_visible")
@@ -343,7 +440,7 @@ export default function EditContractPage() {
                 .select("id,title,agency,estimated_value,awarded_value,solicitation_number")
                 .order("created_at", { ascending: false });
       const { data, error: err } = await query;
-      if (cancelled) return;
+      if (err) sourceRequested.current.delete(source); // allow retry
       setSourceRows((s) => ({
         ...s,
         [source]: {
@@ -352,8 +449,7 @@ export default function EditContractPage() {
         },
       }));
     })();
-    return () => { cancelled = true; };
-  }, [form.source_type, canSeeValues, sourceRows]);
+  }, [form.source_type, canSeeValues]);
 
   const activeSource = form.source_type === "manual" ? null : sourceRows[form.source_type];
   const filteredSourceRows = useMemo(() => {
@@ -409,7 +505,13 @@ export default function EditContractPage() {
       if (amount != null) patch.final_amount = String(amount);
     }
     set(patch);
-    setPrefillNote("Prefilled from the linked record — review and edit anything before saving.");
+    const budgetNote = form.source_type === "service_request"
+      ? (() => { const r = row as ServiceRequestRow;
+          return r.budget_amount != null
+            ? ` Client budget $${Number(r.budget_amount).toLocaleString()} (contract amount left unchanged).`
+            : r.form_data?.budget ? ` Client budget range: ${r.form_data.budget}.` : ""; })()
+      : "";
+    setPrefillNote("Prefilled from the linked record — review and edit anything before saving." + budgetNote);
   }
 
   function showError(message: string) {
@@ -472,6 +574,9 @@ export default function EditContractPage() {
           body.set("admin_status", form.admin_status);
         }
         files.forEach((f) => body.append("files", f));
+        if (isAdmin && attachmentsClientVisible) {
+          body.set("attachments_client_visible", "true");
+        }
         const res = await fetch(`/api/contracts/${id}`, {
           method: "PUT",
           headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
@@ -517,9 +622,50 @@ export default function EditContractPage() {
     }
   }
 
+
+  async function handleDeleteContract() {
+    if (!window.confirm("Delete this contract? This cannot be undone.")) return;
+    setDeleting(true);
+    // Base table; admin-only here and in RLS (0016).
+    const { error: delErr } = await supabase.from("contracts").delete().eq("id", id);
+    if (delErr) {
+      setDeleting(false);
+      setError(delErr.message);
+      return;
+    }
+    router.push("/contracts");
+  }
+
+  async function shareDocumentWithClient() {
+    if (shareBusy) return;
+    setShareBusy(true); setShareNotice("");
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch("/api/client-documents", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+        body: JSON.stringify({
+          contractId: id, title: shareDoc.title.trim(),
+          fileUrl: shareDoc.fileUrl.trim(), email: shareDoc.email.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not share document");
+      setShareNotice(data.emailStatus === "sent"
+        ? `Document shared — secure link emailed to ${shareDoc.email.trim()}.`
+        : `Document saved; email status: ${data.emailStatus} (see Email Log).`);
+      setShareDoc({ title: "", fileUrl: "", email: "" });
+    } catch (e) {
+      showError(e instanceof Error ? e.message : "Could not share document");
+    } finally { setShareBusy(false); }
+  }
+
   if (loading || profileLoading) {
     return (
-      <div className="mx-auto max-w-3xl p-4 sm:p-6" aria-busy="true">
+      <div className="w-full min-w-0" aria-busy="true">
         <PageHeader title="Edit Contract" sub="Loading contract…" />
         <div className={`${card} space-y-3`}>
           {Array.from({ length: 8 }).map((_, i) => (
@@ -532,7 +678,7 @@ export default function EditContractPage() {
 
   if (error && !contractNumber && !form.title) {
     return (
-      <div className="mx-auto max-w-3xl p-4 sm:p-6">
+      <div className="w-full min-w-0">
         <PageHeader title="Edit Contract" />
         <div ref={errorRef} tabIndex={-1} className="outline-none">
           <ErrorNote error={error} />
@@ -564,11 +710,45 @@ export default function EditContractPage() {
   );
 
   return (
-    <div className="mx-auto max-w-3xl p-4 sm:p-6">
+    <div className="w-full min-w-0">
       <PageHeader
         title="Edit Contract"
         sub={trackingId ? `Tracking ID: ${trackingId}` : undefined}
       />
+
+      {/* Actions moved here from the contracts list (rows are clickable). */}
+      <nav aria-label="Contract actions" className="mb-4 flex flex-wrap gap-2">
+        <Link href="/contracts" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+          ← All contracts
+        </Link>
+        <Link href="#award-kickoff" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+          Award &amp; Kickoff
+        </Link>
+        {canSeeValues && (submissionId ? (
+          <Link href={`/contracts/completion-review/${submissionId}`} className={`${btnGhost} inline-flex min-h-11 items-center`}>
+            Reviews
+          </Link>
+        ) : (
+          <span className={`${btnGhost} inline-flex min-h-11 items-center cursor-not-allowed opacity-60`} aria-disabled="true" title="No completion submitted yet">
+            Reviews
+          </span>
+        ))}
+        {canSeeValues && (
+          <Link href={`/contracts/payment-approval/${id}`} className={`${btnGhost} inline-flex min-h-11 items-center`}>
+            Payment
+          </Link>
+        )}
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={handleDeleteContract}
+            disabled={deleting}
+            className="inline-flex min-h-11 items-center rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+          >
+            {deleting ? "Deleting…" : "Delete contract"}
+          </button>
+        )}
+      </nav>
 
       <div ref={errorRef} tabIndex={-1} className="outline-none">
         <ErrorNote error={error} />
@@ -607,8 +787,35 @@ export default function EditContractPage() {
             </p>
           )}
         </section>
+        {/* Post-win operations: award, delivery model + crew/contractor,
+            labor, kickoff, invoice schedule, compliance, profit summary.
+            Degrades gracefully before migration 0033. */}
+        <AwardKickoffPanel
+          contractId={id}
+          orgId={orgId}
+          proposalId={form.source_type === "proposal" ? form.source_id || null : null}
+          contractorId={form.contractor_id || null}
+          vendorName={vendorName}
+          canSeeValues={canSeeValues}
+          isAdmin={isAdmin}
+        />
         <DeliverablesSection contractId={id} />
-        <ContractProgress contractId={id} mode="admin" />
+        <div id="contract-progress" className="scroll-mt-24">
+          <ContractProgress contractId={id} mode={canSeeValues ? "admin" : "employee"} />
+        </div>
+        {canSeeValues && (
+          <div id="contract-profit" className="scroll-mt-24">
+            <QuoteProfitPanel
+              mode="contract"
+              contractId={id}
+              requestId={form.source_type === "service_request" ? form.source_id || null : null}
+              crmContactId={form.source_type === "crm" ? form.source_id || null : null}
+              title={form.title}
+              canManage={canSeeValues}
+              isAdmin={isAdmin}
+            />
+          </div>
+        )}
         <VendorSubmissions contractId={id} />
         <section className={card} aria-label="Contract activity">
           <h2 className="mb-2 border-b border-slate-200 pb-3 text-lg font-semibold text-[#0a1f44]">
@@ -989,6 +1196,23 @@ export default function EditContractPage() {
                   {att.size != null && (
                     <span className="text-xs text-slate-500">({Math.round(att.size / 1024)} KB)</span>
                   )}
+                  {att.clientVisible !== null && (
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${att.clientVisible ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                      {att.clientVisible ? "Client visible" : "Hidden from client"}
+                    </span>
+                  )}
+                  {isAdmin && att.docId && att.clientVisible !== null && (
+                    <button
+                      type="button"
+                      aria-pressed={att.clientVisible}
+                      aria-label={`${att.clientVisible ? "Hide" : "Show"} ${att.name} ${att.clientVisible ? "from" : "to"} the client`}
+                      disabled={attachmentBusy === att.path}
+                      onClick={() => toggleAttachmentVisibility(att)}
+                      className="inline-flex min-h-11 items-center px-2 font-semibold text-emerald-700 underline disabled:opacity-60"
+                    >
+                      {att.clientVisible ? "Hide from client" : "Show to client"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={attachmentBusy === att.path}
@@ -1016,6 +1240,11 @@ export default function EditContractPage() {
             )
           )}
 
+          <p className="text-sm text-slate-500">
+            Attachments are hidden from the client by default. An admin can
+            show one to the client with “Show to client” above — it then
+            appears in their portal and on signed contract links.
+          </p>
           <div className="rounded-lg border border-dashed border-slate-400 p-4">
             <label htmlFor="contract-files" className="sr-only">Add contract attachments</label>
             <input
@@ -1029,7 +1258,7 @@ export default function EditContractPage() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className={`${btnGhost} min-h-11`}
+              className={`${btnGhost} inline-flex min-h-11 items-center`}
             >
               Select files
             </button>
@@ -1055,7 +1284,47 @@ export default function EditContractPage() {
                 Add signed contract, award notice, scope, or purchase order (optional).
               </p>
             )}
+            {isAdmin && files.length > 0 && (
+              <label className="mt-3 flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={attachmentsClientVisible}
+                  onChange={(e) => setAttachmentsClientVisible(e.target.checked)}
+                  className="h-5 w-5"
+                />
+                Make these attachments visible to the client
+              </label>
+            )}
           </div>
+        </Section>
+
+        <Section title="Share document with client" icon={<Upload className="h-5 w-5" aria-hidden="true" />}>
+          <p className="text-sm text-slate-500">
+            Creates a client document on this contract and emails a secure
+            link — no account needed, and it appears in their portal after signup.
+          </p>
+          {shareNotice && <p role="status" className="rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{shareNotice}</p>}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="block text-sm font-semibold">Title
+              <input className={`${input} mt-1 w-full`} value={shareDoc.title}
+                onChange={(e) => setShareDoc({ ...shareDoc, title: e.target.value })}
+                placeholder="e.g. Signed scope of work" />
+            </label>
+            <label className="block text-sm font-semibold">Document link (https)
+              <input className={`${input} mt-1 w-full`} value={shareDoc.fileUrl} inputMode="url"
+                onChange={(e) => setShareDoc({ ...shareDoc, fileUrl: e.target.value })}
+                placeholder="https://…" />
+            </label>
+            <label className="block text-sm font-semibold">Client email
+              <input className={`${input} mt-1 w-full`} value={shareDoc.email} type="email" autoComplete="email"
+                onChange={(e) => setShareDoc({ ...shareDoc, email: e.target.value })}
+                placeholder="client@example.com" />
+            </label>
+          </div>
+          <button type="button" disabled={shareBusy || !shareDoc.title.trim() || !shareDoc.fileUrl.trim() || !shareDoc.email.trim()}
+            onClick={shareDocumentWithClient} className={`${btnPrimary} min-h-11 w-full sm:w-auto`}>
+            {shareBusy ? "Sharing…" : "Share document"}
+          </button>
         </Section>
 
         <button

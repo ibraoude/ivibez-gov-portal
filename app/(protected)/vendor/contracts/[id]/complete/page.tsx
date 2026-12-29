@@ -10,7 +10,7 @@ type ContractRow = {
   id: string;
   contract_number: string | null;
   title: string | null;
-  final_amount: number | null;
+  agreed_payout_amount: number | null;
   completion_status: string | null;
 };
 
@@ -58,8 +58,8 @@ function SubmitCompletionPage() {
     setError(null);
 
     const { data, error } = await supabase
-      .from("contracts")
-      .select("id, contract_number, title, final_amount, completion_status")
+      .from("contracts_visible")
+      .select("id, contract_number, title, agreed_payout_amount, completion_status")
       .eq("id", contractId)
       .single();
 
@@ -215,7 +215,7 @@ function SubmitCompletionPage() {
       const now = new Date().toISOString();
 
       const { error: contractUpdateError } = await supabase
-        .from("contracts")
+        .from("contracts_visible")
         .update({
           completion_status: "submitted",
           submitted_at: now,
@@ -273,9 +273,9 @@ function SubmitCompletionPage() {
   }
 
   return (
-    <div className="max-w-3xl p-6 space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">Submit Completion</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Submit Completion</h1>
         <p className="text-sm text-gray-600">
           Contract {contract?.contract_number || "—"} — {contract?.title || "Untitled"}
         </p>
@@ -393,7 +393,7 @@ function SubmitCompletionPage() {
           <button
             onClick={handleSubmit}
             disabled={formDisabled}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+            className="rounded-lg bg-[#0a1f44] px-4 py-2 text-white hover:bg-[#12306b] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving || uploading
               ? "Submitting..."

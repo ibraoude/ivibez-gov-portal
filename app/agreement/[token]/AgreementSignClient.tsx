@@ -106,7 +106,7 @@ export function AgreementSignClient({ token }: { token: string }) {
     "mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-base focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-200";
 
   return (
-    <main className="mx-auto min-h-screen max-w-3xl bg-slate-50 p-4 sm:p-6">
+    <main className="min-h-screen w-full bg-slate-50 p-4 sm:p-6">
       <p className="mb-4">
         <Link href="/" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
           iVIbeZ Solutions

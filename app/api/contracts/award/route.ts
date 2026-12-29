@@ -98,25 +98,39 @@ export async function POST(req: NextRequest) {
         const generatedNumber =
           `${(request.gov_type ?? "CON").toUpperCase()}-${year}-${random}`;
 
-        const { data: newContract, error: insertErr } = await supabase
-          .from("contracts")
-          .insert({
-            org_id: orgId,
-            contract_number: generatedNumber,
-            tracking_id: request.tracking_id ?? "",
-            source_request_id: request.id,
-            source_type: "request",
-            owner_id: request.submitted_by ?? user.id,
-            gov_type: request.gov_type ?? "CON",
-            title: request.title ?? "",
-            description: request.description ?? "",
-            status: "active",
-            progress_percentage: 0,
-            awarded_by: user.id,
-            awarded_at: new Date().toISOString(),
-          })
-          .select("id, contract_number")
-          .single();
+        // Inherit the client identity from the request so the client
+        // is emailed/notified and can claim the contract — owner is
+        // staff (the awarder), never the requester.
+        const contractRow: Record<string, unknown> = {
+          org_id: orgId,
+          contract_number: generatedNumber,
+          tracking_id: request.tracking_id ?? "",
+          source_request_id: request.id,
+          service_request_id: request.id,
+          source_type: "service_request",
+          owner_id: user.id,
+          client_id: request.client_id ?? request.user_id ?? null,
+          client_email: request.requester_email ?? null,
+          crm_contact_id: (request as any).crm_contact_id ?? null,
+          source_crm_contact_id: (request as any).crm_contact_id ?? null,
+          gov_type: request.gov_type ?? "CON",
+          title: request.title ?? "",
+          description: request.description ?? "",
+          status: "active",
+          progress_percentage: 0,
+          awarded_by: user.id,
+          awarded_at: new Date().toISOString(),
+        };
+        let { data: newContract, error: insertErr } = await (supabase as any)
+          .from("contracts").insert(contractRow)
+          .select("id, contract_number").single();
+        if (insertErr) {
+          // Pre-0029 columns: retry without them.
+          delete contractRow.crm_contact_id;
+          ({ data: newContract, error: insertErr } = await (supabase as any)
+            .from("contracts").insert(contractRow)
+            .select("id, contract_number").single());
+        }
 
         if (insertErr) {
           return NextResponse.json(

@@ -9,8 +9,9 @@
 // RLS owner/admin ONLY. Linked profile names/photos come from
 // profiles_directory (no email/phone).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
@@ -41,7 +42,10 @@ type Payment = {
 };
 
 export default function EmployeesPage() {
+  const router = useRouter();
   const { profile, loading } = useProfile();
+  const [openTsId, setOpenTsId] = useState<string | null>(null);
+  const [openPayId, setOpenPayId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   // profile_id -> profiles.avatar_url (storage path or legacy http link)
   const [photos, setPhotos] = useState<Record<string, string | null>>({});
@@ -154,8 +158,28 @@ export default function EmployeesPage() {
   async function addEmployee(ev: React.FormEvent) {
     ev.preventDefault();
     if (!profile?.org_id) { setError("Your account has no organization yet."); return; }
+    // Identity link: an invited member already has a login; adding the
+    // roster row without profile_id left two unlinked halves (My Work
+    // found nothing). Link by exact same-org profile email, and refuse
+    // a duplicate roster row for the same email/profile.
+    const email = form.email.trim().toLowerCase();
+    let profileId: string | null = null;
+    if (email) {
+      const esc = email.replace(/[%_\\]/g, "\\$&");
+      const { data: dup } = await supabase.from("employees").select("id, full_name")
+        .eq("org_id", profile.org_id).ilike("email", esc).limit(1).maybeSingle();
+      if (dup) { setError(`An employee record already exists for ${email} (${dup.full_name}). Link or edit that record instead.`); return; }
+      const { data: match } = await supabase.from("profiles").select("id")
+        .eq("org_id", profile.org_id).ilike("email", esc).limit(1).maybeSingle();
+      if (match?.id) {
+        const { data: linked } = await supabase.from("employees").select("id")
+          .eq("profile_id", match.id).limit(1).maybeSingle();
+        if (linked) { setError("That login already has an employee record."); return; }
+        profileId = match.id;
+      }
+    }
     const { data, error: err } = await supabase.from("employees").insert({
-      org_id: profile.org_id, full_name: form.full_name.trim(), email: form.email || null,
+      org_id: profile.org_id, profile_id: profileId, full_name: form.full_name.trim(), email: form.email || null,
       phone: form.phone || null, job_title: form.job_title || null, role: form.role,
       employment_type: form.employment_type, start_date: form.start_date || null,
       created_by: profile.id,
@@ -172,23 +196,6 @@ export default function EmployeesPage() {
     load();
   }
 
-  async function toggleType(e: Employee) {
-    const next = e.employment_type === "1099" ? "W2" : "1099";
-    const { error: err } = await supabase.from("employees").update({ employment_type: next }).eq("id", e.id);
-    if (err) setError(err.message); else load();
-  }
-
-  async function setPayRate(e: Employee) {
-    const current = pay[e.id]?.pay_rate ?? "";
-    const value = window.prompt(`Pay rate for ${empName(e)} (admin-only, $/hour unless changed in DB pay_type)`, String(current));
-    if (value === null || !profile) return;
-    const { error: err } = await supabase.from("employee_pay").upsert({
-      employee_id: e.id, org_id: profile.org_id,
-      pay_rate: value ? Number(value) : null, pay_type: pay[e.id]?.pay_type ?? "hourly",
-      updated_by: profile.id,
-    });
-    if (err) setError(err.message); else load();
-  }
 
   async function addTimesheet(ev: React.FormEvent) {
     ev.preventDefault();
@@ -259,7 +266,7 @@ export default function EmployeesPage() {
 
   if (!profile?.isAdmin) {
     return (
-      <div className="mx-auto min-w-0 max-w-7xl">
+      <div className="w-full min-w-0">
         <PageHeader title="Employees" />
         <div className={card}>
           <p className="text-sm text-slate-600">
@@ -324,7 +331,7 @@ export default function EmployeesPage() {
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Owner/admin only." />
       <p className="mb-6 flex flex-wrap gap-2">
         <Link href="/my-work" className={btnGhost}>My Work (my timesheet)</Link>
@@ -348,11 +355,12 @@ export default function EmployeesPage() {
                   <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Role</th>
                   <th scope="col" className="px-4 py-3">Type</th>
                   {profile?.isAdmin && <th scope="col" className="px-4 py-3">Pay rate (admin only)</th>}
-                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                  <th scope="col" className="px-4 py-3">Status</th>
                 </tr></thead>
                 <tbody>
                   {employees.map((e) => (
-                    <tr key={e.id} className="border-b">
+                    <tr key={e.id} onClick={() => router.push(`/employees/${e.id}`)}
+                      className="cursor-pointer border-b hover:bg-emerald-50/50">
                       <td className="px-4 py-3">
                         <Link
                           href={`/employees/${e.id}`}
@@ -377,26 +385,6 @@ export default function EmployeesPage() {
                         </td>
                       )}
                       <td className="px-4 py-3"><Badge text={e.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        <span className="flex flex-wrap justify-end gap-2">
-                          <Link
-                            href={`/employees/${e.id}`}
-                            className={`${btnGhost} inline-flex min-h-11 items-center`}
-                            aria-label={`View profile for ${empName(e)}`}
-                          >
-                            View profile
-                          </Link>
-                          {profile?.isAdmin && (
-                            <>
-                            
-                            <button className={btnGhost} aria-label={`Switch ${empName(e)} to ${e.employment_type === "1099" ? "W2" : "1099"}`} onClick={() => toggleType(e)}>
-                              Switch to {e.employment_type === "1099" ? "W2" : "1099"}
-                            </button>
-                            <button className={btnGhost} aria-label={`Set pay rate for ${empName(e)}`} onClick={() => setPayRate(e)}>Pay rate</button>
-                            </>
-                          )}
-                        </span>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -445,12 +433,19 @@ export default function EmployeesPage() {
                   <th scope="col" className="px-4 py-3">Date</th><th scope="col" className="px-4 py-3">Employee</th>
                   <th scope="col" className="px-4 py-3">Type</th>
                   <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Notes</th>
-                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                  <th scope="col" className="px-4 py-3">Status</th>
                 </tr></thead>
                 <tbody>
                   {shownTimesheets.map((t) => (
-                    <tr key={t.id} className="border-b">
-                      <td className="px-4 py-3">{fmtDate(t.work_date)}{t.work_date > today && (
+                    <Fragment key={t.id}>
+                    <tr onClick={() => setOpenTsId(openTsId === t.id ? null : t.id)}
+                      className={`cursor-pointer border-b hover:bg-emerald-50/50 ${openTsId === t.id ? "bg-emerald-50" : ""}`}>
+                      <td className="px-4 py-3">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenTsId(openTsId === t.id ? null : t.id); }}
+                          aria-expanded={openTsId === t.id}
+                          aria-label={`Open timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`}
+                          className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">{fmtDate(t.work_date)}</button>
+                        {t.work_date > today && (
                         <span className="block text-xs font-semibold text-cyan-800">Ahead (PTO/Holiday)</span>
                       )}</td>
                       <td className="px-4 py-3">{nameOf(t.employee_id)}</td>
@@ -462,19 +457,28 @@ export default function EmployeesPage() {
                       <td className="px-4 py-3">{t.hours}</td>
                       <td className="px-4 py-3 text-slate-500">{t.description ?? "—"}</td>
                       <td className="px-4 py-3"><Badge text={t.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        {profile?.isManager && t.status === "submitted" && (
-                          isOwnTs(t) ? (
-                            <span className="text-xs text-slate-500">Yours — another admin must approve</span>
-                          ) : (
-                            <span className="flex justify-end gap-2">
-                              <button className={`${btnGhost} min-h-11`} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
-                              <button className={`${btnGhost} min-h-11`} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
-                            </span>
-                          )
-                        )}
-                      </td>
                     </tr>
+                    {openTsId === t.id && (
+                      <tr key={`${t.id}-detail`} className="border-b bg-slate-50">
+                        <td colSpan={6} className="px-4 py-3">
+                          <p className="text-sm text-slate-600">
+                            {nameOf(t.employee_id)} · {fmtDate(t.work_date)} · {t.hours} hrs · {ENTRY_TYPE_META[entryTypeOf(t)].label}
+                            {t.description ? ` · ${t.description}` : ""}
+                          </p>
+                          {profile?.isManager && t.status === "submitted" && (
+                            isOwnTs(t) ? (
+                              <p className="mt-2 text-xs text-slate-500">Yours — another admin must approve</p>
+                            ) : (
+                              <p className="mt-2 flex flex-wrap gap-2">
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
+                              </p>
+                            )
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -489,20 +493,39 @@ export default function EmployeesPage() {
                   <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Period</th>
                     <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Gross</th>
-                    <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                    <th scope="col" className="px-4 py-3">Status</th>
                   </tr></thead>
                   <tbody>
                     {payments.map((p) => (
-                      <tr key={p.id} className="border-b">
-                        <td className="px-4 py-3">{nameOf(p.employee_id)}</td>
+                      <Fragment key={p.id}>
+                      <tr onClick={() => setOpenPayId(openPayId === p.id ? null : p.id)}
+                        className={`cursor-pointer border-b hover:bg-emerald-50/50 ${openPayId === p.id ? "bg-emerald-50" : ""}`}>
+                        <td className="px-4 py-3">
+                          <button type="button" onClick={(e) => { e.stopPropagation(); setOpenPayId(openPayId === p.id ? null : p.id); }}
+                            aria-expanded={openPayId === p.id}
+                            aria-label={`Open pay run for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`}
+                            className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">{nameOf(p.employee_id)}</button>
+                        </td>
                         <td className="px-4 py-3">{fmtDate(p.period_start)} – {fmtDate(p.period_end)}</td>
                         <td className="px-4 py-3">{p.hours ?? "—"}</td>
                         <td className="px-4 py-3">{money(p.gross_amount)}</td>
                         <td className="px-4 py-3"><Badge text={p.status} /></td>
-                        <td className="px-4 py-3 text-right">
-                          {p.status === "pending" && <button className={btnGhost} aria-label={`Mark pay run paid for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`} onClick={() => markPaid(p)}>Mark paid</button>}
-                        </td>
                       </tr>
+                      {openPayId === p.id && (
+                        <tr key={`${p.id}-detail`} className="border-b bg-slate-50">
+                          <td colSpan={5} className="px-4 py-3">
+                            <p className="text-sm text-slate-600">
+                              {nameOf(p.employee_id)} · {fmtDate(p.period_start)} – {fmtDate(p.period_end)} · {money(p.gross_amount)} gross
+                            </p>
+                            {p.status === "pending" && (
+                              <p className="mt-2">
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Mark pay run paid for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`} onClick={() => markPaid(p)}>Mark paid</button>
+                              </p>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>

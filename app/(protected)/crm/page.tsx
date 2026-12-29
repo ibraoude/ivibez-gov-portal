@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
 // CRM: leads / clients / contacts pipeline, notes, tasks, convert lead->client.
@@ -30,6 +31,7 @@ type DirectoryPerson = {
   last_name: string | null; role: string | null;
 };
 type Note = { id: string; body: string; created_at: string };
+type Linked = { id: string; label: string; detail: string; href?: string };
 type Task = { id: string; title: string; due_date: string | null; priority: string; status: string; contact_id: string | null };
 
 const STATUSES = ["new", "contacted", "qualified", "proposal", "negotiation", "won", "lost", "active", "inactive"];
@@ -40,6 +42,9 @@ export default function CrmPage() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [linked, setLinked] = useState<Record<string, Linked[]>>({});
+  // 0032 client quotes for the selected contact ([] pre-0032).
+  const [contactQuotes, setContactQuotes] = useState<any[]>([]);
   const [selected, setSelected] = useState<Contact | null>(null);
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
@@ -51,7 +56,7 @@ export default function CrmPage() {
   // Employee = role 'member': no dollar values. Manager sees values only on
   // assigned rows (the view/RLS scopes the rows); admin sees everything.
   const isEmployee = profile?.role === "member";
-  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const canSeeValues = Boolean(profile?.canSeeValues); // owner/admin/manager, masked in employee view
   const ownerName = (id: string | null | undefined) => {
     if (!id) return "Unassigned";
     if (profile && id === profile.id) return `${profile.displayName} (you)`;
@@ -81,10 +86,110 @@ export default function CrmPage() {
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
   useEffect(() => {
-    if (!selected) { setNotes([]); return; }
+    if (!selected) { setNotes([]); setLinked({}); setContactQuotes([]); return; }
     supabase.from("crm_notes").select("*").eq("contact_id", selected.id)
       .order("created_at", { ascending: false })
       .then(({ data }) => setNotes(data ?? []));
+    // 0032 linked client quotes (amount/status). Best-effort: the
+    // table is absent pre-0032 and RLS scopes manager to assigned —
+    // either way the block below simply does not render.
+    setContactQuotes([]);
+    (supabase as any).from("client_quotes")
+      .select("id,quote_number,title,status,amount,valid_until,sent_at,decided_at,created_at")
+      .eq("crm_contact_id", selected.id)
+      .order("created_at", { ascending: false })
+      .then(({ data, error }: any) => setContactQuotes(error ? [] : (data ?? [])),
+        () => setContactQuotes([]));
+    // Linked records (0029 FKs, email fallback for older rows):
+    // requests, contracts, invoices, proposals, messages, emails,
+    // documents for this contact. Each source best-effort — a table
+    // or column the viewer's role cannot read is simply omitted.
+    void (async () => {
+      const email = selected.email?.trim().toLowerCase() || null;
+      const esc = (v: string) => v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+      const out: Record<string, Linked[]> = {};
+      const collect = async (
+        key: string,
+        queries: PromiseLike<{ data: any[] | null; error: unknown }>[],
+        map: (r: any) => Linked
+      ) => {
+        const seen = new Set<string>(); const rows: Linked[] = [];
+        for (const q of queries) {
+          try {
+            const { data, error } = await q;
+            if (error) continue;
+            for (const r of data ?? []) {
+              if (seen.has(r.id)) continue;
+              seen.add(r.id); rows.push(map(r));
+            }
+          } catch { /* omitted */ }
+        }
+        if (rows.length) out[key] = rows.slice(0, 20);
+      };
+      const sb: any = supabase;
+      await Promise.all([
+        collect("Service requests", [
+          sb.from("service_requests_visible").select("id,title,tracking_id,status,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("service_requests_visible").select("id,title,tracking_id,status,created_at").ilike("requester_email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.title || r.tracking_id || "Service request",
+          detail: [r.tracking_id, r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: `/requests/${r.id}` })),
+        collect("Contracts", [
+          sb.from("contracts_visible").select("id,title,contract_number,status,created_at").eq("source_crm_contact_id", selected.id),
+          sb.from("contracts_visible").select("id,title,contract_number,status,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("contracts_visible").select("id,title,contract_number,status,created_at").ilike("client_email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.title || r.contract_number || "Contract",
+          detail: [r.contract_number, r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: `/contracts/${r.id}` })),
+        collect("Invoices", [
+          sb.from("invoices").select("id,invoice_number,status,total_cents,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("invoices").select("id,invoice_number,status,total_cents,created_at").ilike("billing_email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.invoice_number || "Invoice",
+          detail: [r.status, r.total_cents != null && canSeeValues ? money(r.total_cents / 100) : null, fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: "/invoices" })),
+        collect("Proposals", [
+          sb.from("proposals_visible").select("id,title,status,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("proposals_visible").select("id,title,status,created_at").ilike("client_email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.title || "Proposal",
+          detail: [r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "), href: "/proposals" })),
+        collect("Messages", [
+          sb.from("inbox_messages").select("id,subject,service,status,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("inbox_messages").select("id,subject,service,status,created_at").ilike("email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.subject || r.service || "Message",
+          detail: [r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "), href: "/inbox" })),
+        collect("Emails sent", [
+          sb.from("email_logs").select("id,subject,template,status,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("email_logs").select("id,subject,template,status,created_at").ilike("recipient", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.subject || r.template || "Email",
+          detail: [r.template, r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: `/email-log/${r.id}` })),
+        collect("Documents", [
+          sb.from("client_documents").select("id,title,doc_type,created_at").eq("crm_contact_id", selected.id),
+          ...(email ? [sb.from("client_documents").select("id,title,doc_type,created_at").ilike("client_email", esc(email))] : []),
+        ], (r) => ({ id: r.id, label: r.title || "Document",
+          detail: [r.doc_type, fmtDate(r.created_at)].filter(Boolean).join(" · ") })),
+        // 0031 primary-row links (pre-0031 these queries error and are
+        // skipped by collect; seller view is admin/manager-assigned).
+        collect("Seller leads", [
+          sb.from("seller_leads_visible")
+            .select("id,first_name,last_name,property_address,city,state,created_at")
+            .eq("crm_contact_id", selected.id),
+        ], (r) => ({ id: r.id,
+          label: [r.first_name, r.last_name].filter(Boolean).join(" ") || "Seller lead",
+          detail: [[r.property_address, r.city, r.state].filter(Boolean).join(", "),
+            fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: "/dashboard#seller-leads" })),
+        collect("Contractor applications", [
+          sb.from("contractor_applications")
+            .select("id,company_name,trade,status,created_at")
+            .eq("crm_contact_id", selected.id),
+        ], (r) => ({ id: r.id, label: r.company_name || "Contractor application",
+          detail: [r.trade, r.status, fmtDate(r.created_at)].filter(Boolean).join(" · "),
+          href: "/contractor-applications" })),
+      ]);
+      setLinked(out);
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
   const filtered = useMemo(() => contacts.filter((c) => {
@@ -169,7 +274,7 @@ export default function CrmPage() {
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
 
   return (
-    <div className="mx-auto max-w-7xl p-6">
+    <div className="w-full min-w-0">
       <PageHeader title="CRM" sub="Leads, clients, contacts, pipeline, notes and follow-up tasks." />
       <ErrorNote error={error} />
 
@@ -282,6 +387,42 @@ export default function CrmPage() {
                   Estimated value: <span className="font-semibold text-[#0a1f44]">{money(selected.estimated_value)}</span>
                 </p>
               )}
+              {canSeeValues && contactQuotes.length > 0 && (() => {
+                const approvedQuote = contactQuotes.find(
+                  (q) => q.status === "approved" || q.status === "converted");
+                return (
+                  <div className="mt-3">
+                    {approvedQuote && (
+                      <p className="text-sm font-semibold text-emerald-700">
+                        Approved quote {money(approvedQuote.amount)}
+                        {approvedQuote.quote_number ? ` (${approvedQuote.quote_number})` : ""}
+                      </p>
+                    )}
+                    <h3 className="mt-2 text-sm font-bold text-[#0a1f44]">
+                      Client quotes ({contactQuotes.length})
+                    </h3>
+                    <ul className="mt-1 space-y-1 text-sm">
+                      {contactQuotes.map((q) => (
+                        <li key={q.id} className="min-w-0 break-words">
+                          <span className="font-semibold text-[#0a1f44]">
+                            {q.quote_number || q.title || "Quote"}
+                          </span>
+                          <span className="block text-xs text-slate-500">
+                            {[q.title && q.quote_number ? q.title : null, q.status,
+                              money(q.amount),
+                              q.valid_until ? `valid until ${fmtDate(q.valid_until)}` : null,
+                            ].filter(Boolean).join(" · ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Estimated value stays the pipeline value; an approved quote is the
+                      agreed client price and does not overwrite it.
+                    </p>
+                  </div>
+                );
+              })()}
               {profile?.isAdmin ? (
                 <Field label="Owner (assignee)">
                   <select className={input} value={selected.owner_id ?? ""}
@@ -310,6 +451,23 @@ export default function CrmPage() {
                   Convert lead to client
                 </button>
               )}
+              {Object.entries(linked).map(([group, rows]) => (
+                <div key={group} className="mt-4">
+                  <h3 className="text-sm font-bold text-[#0a1f44]">{group} ({rows.length})</h3>
+                  <ul className="mt-1 space-y-1 text-sm">
+                    {rows.map((r) => (
+                      <li key={r.id} className="min-w-0 break-words">
+                        {r.href ? (
+                          <a className="font-semibold text-emerald-700 underline" href={r.href}>{r.label}</a>
+                        ) : (
+                          <span className="font-semibold text-[#0a1f44]">{r.label}</span>
+                        )}
+                        {r.detail && <span className="block text-xs text-slate-500">{r.detail}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
               <Field label="Add note">
                 <textarea className={input} rows={3} value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
               </Field>

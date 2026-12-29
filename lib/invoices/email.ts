@@ -17,6 +17,7 @@ import {
 } from "@/lib/email/send";
 import { issueInvoiceLink } from "./token";
 import { createServiceClient } from "@/lib/supabase/service";
+import { createNotifications, notifyOrgAdmins } from "@/lib/notifications/create";
 
 function dollars(cents: number): number {
   return Math.round(cents) / 100;
@@ -70,7 +71,19 @@ export async function emailInvoiceLink(params: {
     sentBy: params.sentBy ?? null,
     sentByEmail: params.sentByEmail ?? null,
     redactValues: [link.rawToken, link.payUrl],
+    relatedType: "invoice", relatedId: invoice.id,
+    crmContactId: invoice.crm_contact_id ?? null,
+    recipientProfileId: invoice.client_profile_id ?? null,
   });
+  if (invoice.client_profile_id) {
+    await createNotifications(params.svc, {
+      orgId: invoice.org_id, userIds: [invoice.client_profile_id],
+      title: email.subject, link: "/client/invoices",
+      type: params.kind === "sent" ? "invoice_sent" : "invoice_reminder",
+      relatedType: "invoice", relatedId: invoice.id,
+      actorId: params.sentBy ?? null, excludeUserId: params.sentBy ?? null,
+    });
+  }
   return { emailStatus, payUrl: link.payUrl, expiresAt: link.expiresAt };
 }
 
@@ -122,6 +135,9 @@ export async function emailPaymentReceived(params: {
     template: "payment_received",
     organizationId: invoice.org_id,
     redactValues,
+    relatedType: "invoice", relatedId: invoice.id,
+    crmContactId: invoice.crm_contact_id ?? null,
+    recipientProfileId: invoice.client_profile_id ?? null,
   });
 }
 
@@ -154,14 +170,22 @@ export async function emailPaymentReceivedAdmin(params: {
       invoice.assigned_to
         ? params.svc
             .from("profiles")
-            .select("id,email")
+            .select("id,email,org_id,role")
             .eq("id", invoice.assigned_to)
             .maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
+    // 0034: assigned recipient gets payment amounts only if they are
+    // an owner/admin/manager of this org (legacy rows may not be).
+    const assignedOk =
+      assigned?.data &&
+      assigned.data.org_id === invoice.org_id &&
+      ["owner", "admin", "manager"].includes(assigned.data.role ?? "")
+        ? assigned.data
+        : null;
     const emails = [
       ...new Set(
-        [...(leaders ?? []), assigned?.data]
+        [...(leaders ?? []), assignedOk]
           .map((p: InvoiceRow) => String(p?.email ?? "").trim().toLowerCase())
           .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
       ),
@@ -186,9 +210,25 @@ export async function emailPaymentReceivedAdmin(params: {
           email,
           template: "payment_received_admin",
           organizationId: invoice.org_id,
+          relatedType: "invoice", relatedId: invoice.id,
+          crmContactId: invoice.crm_contact_id ?? null,
         })
       )
     );
+    await notifyOrgAdmins(params.svc, {
+      orgId: invoice.org_id,
+      extraUserIds: [assignedOk?.id ?? null],
+      title: email.subject, link: "/invoices", type: "payment_received_admin",
+      relatedType: "invoice", relatedId: invoice.id,
+    });
+    if (invoice.client_profile_id) {
+      await createNotifications(params.svc, {
+        orgId: invoice.org_id, userIds: [invoice.client_profile_id],
+        title: `Payment received — invoice ${invoice.invoice_number ?? ""}`.trim(),
+        link: "/client/invoices", type: "payment_received",
+        relatedType: "invoice", relatedId: invoice.id,
+      });
+    }
     return { recipients: emails, statuses };
   } catch (e) {
     console.error("[invoices] admin payment email:", (e as Error).message);

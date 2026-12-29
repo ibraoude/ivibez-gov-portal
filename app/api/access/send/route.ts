@@ -39,6 +39,7 @@ import {
 import { sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
+import { createNotifications, profileIdForEmail } from "@/lib/notifications/create";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,12 +63,12 @@ async function loadResource(
           : "client_documents";
   const columns =
     resourceType === "service_request"
-      ? "id,org_id,title,status,tracking_id,requester_email,form_data"
+      ? "id,org_id,title,status,tracking_id,requester_email,form_data,assigned_to,client_id"
       : resourceType === "contract"
-        ? "id,org_id,title,contract_number,status"
+        ? "id,org_id,title,contract_number,status,owner_id,vendor_id,client_id,client_email"
         : resourceType === "proposal"
-          ? "id,org_id,title,status,solicitation_number"
-          : "id,org_id,title";
+          ? "id,org_id,title,status,solicitation_number,owner_id,client_email"
+          : "id,org_id,title,contract_id,created_by,client_email";
   const { data, error } = await svc
     .from(table)
     .select(columns)
@@ -123,6 +124,7 @@ export async function POST(req: NextRequest) {
       typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     const name = capString(body?.name, 200);
     if (
+      resourceType === "quote" ||
       !ACCESS_RESOURCE_TYPES.includes(resourceType) ||
       !isUuid(resourceId) ||
       !isEmail(email)
@@ -152,6 +154,49 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Resource not found" }, { status: 404 });
     }
 
+    // 0034 amount visibility: a manager may send a client link only
+    // for a record ASSIGNED to them (contract/proposal owner, request
+    // assignee, document on their contract or created by them), and
+    // never to themselves or to the contract vendor/owner — the link
+    // is a client view with invoice/scope dollars.
+    const callerEmail = (a.profile?.email ?? a.user.email ?? "").trim().toLowerCase();
+    if (email === callerEmail) {
+      return NextResponse.json(
+        { error: "Access links go to the client, not to your own email" },
+        { status: 403 }
+      );
+    }
+    if (a.isManager && !a.isPlatformAdmin && !a.isOrgAdmin) {
+      let assigned = false;
+      if (resourceType === "contract" || resourceType === "proposal") {
+        assigned = resource.owner_id === a.user.id;
+      } else if (resourceType === "service_request") {
+        assigned = resource.assigned_to === a.user.id;
+      } else if (resource.contract_id) {
+        const { data: c } = await a.svc.from("contracts")
+          .select("owner_id").eq("id", resource.contract_id).maybeSingle();
+        assigned = c?.owner_id === a.user.id;
+      } else {
+        assigned = resource.created_by === a.user.id;
+      }
+      if (!assigned) {
+        return NextResponse.json({ error: "Resource not found" }, { status: 404 });
+      }
+    }
+    if (resourceType === "contract") {
+      for (const pid of [resource.vendor_id, resource.owner_id]) {
+        if (!pid) continue;
+        const { data: prof } = await a.svc.from("profiles")
+          .select("email").eq("id", pid).maybeSingle();
+        if (prof?.email && prof.email.trim().toLowerCase() === email) {
+          return NextResponse.json(
+            { error: "That email belongs to the contract vendor/owner, not the client" },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     // Stamp the client email first so claim/status mail can match it
     // even if the send below is retried.
     if (resourceType === "contract") {
@@ -159,6 +204,29 @@ export async function POST(req: NextRequest) {
     } else if (resourceType === "proposal") {
       await stampClientEmail(a.svc, "proposals", resource.id, email, name);
     } else if (resourceType === "client_document") {
+      // 0031: a hidden document's signed link would 404. Sending the
+      // link is a deliberate share, so an admin sender marks it
+      // client-visible; a manager must ask an admin to show it first
+      // (visibility is an admin decision).
+      try {
+        const { data: doc } = await a.svc
+          .from("client_documents")
+          .select("client_visible")
+          .eq("id", resource.id)
+          .maybeSingle();
+        if (doc && doc.client_visible === false) {
+          if (!a.isPlatformAdmin && !a.isOrgAdmin) {
+            return NextResponse.json(
+              { error: "This document is hidden from the client. An owner or admin must show it to the client before a link can be sent." },
+              { status: 403 }
+            );
+          }
+          await a.svc
+            .from("client_documents")
+            .update({ client_visible: true })
+            .eq("id", resource.id);
+        }
+      } catch { /* pre-0031: no visibility flag */ }
       await stampClientEmail(a.svc, "client_documents", resource.id, email, name);
     } else if (!resource.requester_email) {
       // service_requests has requester_email, not client_email: fill
@@ -261,7 +329,17 @@ export async function POST(req: NextRequest) {
       sentBy: a.user.id,
       sentByEmail: a.user.email ?? a.profile?.email ?? null,
       redactValues: [link.rawToken, link.url],
+      relatedType: resourceType, relatedId: resource.id,
     });
+    const recipientProfileId = await profileIdForEmail(a.svc, email);
+    if (recipientProfileId) {
+      await createNotifications(a.svc, {
+        orgId: resource.org_id ?? null, userIds: [recipientProfileId],
+        title: emailContent.subject, link: "/client",
+        type: template, relatedType: resourceType, relatedId: resource.id,
+        actorId: a.user.id, excludeUserId: a.user.id,
+      });
+    }
 
     return NextResponse.json({
       ok: true,

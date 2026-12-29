@@ -103,7 +103,8 @@ type Action =
   | "contract_approve"
   | "contract_decline"
   | "proposal_approve"
-  | "proposal_decline";
+  | "proposal_decline"
+  | "message";
 
 const RESOURCE_TYPES: ResourceType[] = [
   "service_request",
@@ -133,6 +134,7 @@ const SUCCESS_MESSAGE: Record<Action, string> = {
   contract_decline: "You declined this contract. We'll be in touch.",
   proposal_approve: "Thank you — you approved this proposal.",
   proposal_decline: "You declined this proposal. We'll be in touch.",
+  message: "Thank you — your message was sent to our team.",
 };
 
 /* ------------------------------------------------------------------ */
@@ -228,7 +230,7 @@ const focusRing =
 const primaryBtn = `inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#15803d] px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-[#166534] disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`;
 const secondaryBtn = `inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white px-5 py-3 text-base font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`;
 const dangerBtn = `inline-flex min-h-[44px] items-center justify-center rounded-xl border border-red-300 bg-white px-5 py-3 text-base font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`;
-const textLink = `inline-flex min-h-[44px] items-center font-semibold text-blue-700 underline underline-offset-2 ${focusRing} rounded`;
+const textLink = `inline-flex min-h-[44px] items-center font-semibold text-emerald-700 underline underline-offset-2 ${focusRing} rounded`;
 const textareaClass =
   "w-full rounded-xl border border-slate-400 bg-white px-4 py-3 text-base text-slate-900 placeholder:text-slate-500 focus:border-[#15803d] focus:ring-2 focus:ring-[#15803d]/30";
 const cardClass =
@@ -237,7 +239,7 @@ const cardClass =
 function Header() {
   return (
     <header className="bg-[#0a1f44]">
-      <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-4 sm:px-6">
+      <div className="flex w-full items-center gap-3 px-4 py-4 sm:px-6">
         <span className="flex h-12 w-12 flex-none items-center justify-center rounded-xl bg-white p-1">
           <Image
             src="/logo.png"
@@ -299,6 +301,7 @@ export function AccessClient({ token }: { token: string }) {
     text: string;
   } | null>(null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
 
   const feedbackRef = useRef<HTMLDivElement>(null);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
@@ -422,7 +425,7 @@ export function AccessClient({ token }: { token: string }) {
           },
         };
       });
-      if (action === "request_update") setMessage("");
+      if (action === "request_update" || action === "message") setMessage("");
       if (action.endsWith("_approve") || action.endsWith("_decline")) {
         setNote("");
       }
@@ -448,12 +451,33 @@ export function AccessClient({ token }: { token: string }) {
     }
   }
 
+  async function payInvoice(invoiceId: string) {
+    if (payingInvoiceId) return;
+    setPayingInvoiceId(invoiceId);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/checkout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken: token }),
+      });
+      const data = (await res.json().catch(() => null)) as { url?: unknown; error?: unknown } | null;
+      if (!res.ok || typeof data?.url !== "string") {
+        throw new Error(str(data?.error) ?? "Could not start payment. Please use the link in your invoice email.");
+      }
+      window.location.href = data.url;
+    } catch (error) {
+      setFeedback({ kind: "error", text: error instanceof Error ? error.message : "Could not start payment." });
+      setPayingInvoiceId(null);
+    }
+  }
+
   /* ------------------------------ Shell ------------------------------ */
 
   return (
     <div className="min-h-screen">
       <Header />
-      <main className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
+      <main className="w-full px-4 py-6 sm:px-6 sm:py-10">
         {/* Live regions stay mounted so announcements are reliable. */}
         <div
           ref={feedbackRef}
@@ -542,6 +566,8 @@ export function AccessClient({ token }: { token: string }) {
             setConfirmingCancel={setConfirmingCancel}
             confirmCancelRef={confirmCancelRef}
             cancelButtonRef={cancelButtonRef}
+            payingInvoiceId={payingInvoiceId}
+            onPayInvoice={payInvoice}
           />
         )}
       </main>
@@ -824,8 +850,12 @@ function AccessDetails({
   setConfirmingCancel,
   confirmCancelRef,
   cancelButtonRef,
+  onPayInvoice,
+  payingInvoiceId,
 }: {
   payload: AccessPayload;
+  onPayInvoice: (invoiceId: string) => Promise<void>;
+  payingInvoiceId: string | null;
   message: string;
   setMessage: (value: string) => void;
   note: string;
@@ -1351,12 +1381,20 @@ function AccessDetails({
                     )}
                     {due && <> · Due {due}</>}
                   </p>
+                  {invoice.id && balance !== null && balance > 0 &&
+                    !/paid|void/.test(normalizeStatus(str(invoice.status))) && (
+                    <button type="button" className={`${primaryBtn} mt-3 w-full sm:w-auto`}
+                      disabled={payingInvoiceId !== null}
+                      onClick={() => void onPayInvoice(invoice.id as string)}>
+                      {payingInvoiceId === invoice.id ? "Opening secure payment…" : `Pay ${formatMoney(balance)}`}
+                    </button>
+                  )}
                 </li>
               );
             })}
           </ul>
           <p className="mt-3 text-base text-slate-600">
-            To pay an invoice, use the secure payment link in your invoice
+            Pay securely from this page, use the payment link in your invoice
             email, or{" "}
             <Link href="/login" className={textLink}>
               log in to your account
@@ -1364,6 +1402,33 @@ function AccessDetails({
             . Questions about a balance? Contact us and reference the invoice
             number.
           </p>
+        </section>
+      )}
+
+      {/* Message staff about any record (parity with service requests) */}
+      {resourceType !== "service_request" && (
+        <section className={`${cardClass} mt-4`} aria-labelledby="access-message-title">
+          <h2 id="access-message-title" className="text-xl font-bold text-[#0a1f44]">
+            Message our team
+          </h2>
+          <form className="mt-4" onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = message.trim();
+            if (trimmed) void postAction("message", { message: trimmed });
+          }}>
+            <label htmlFor="access-generic-message" className="block text-base font-semibold text-slate-800">
+              Message
+            </label>
+            <textarea id="access-generic-message" className={`${textareaClass} mt-2`}
+              rows={4} maxLength={2000} value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              placeholder="Ask a question or send an update about this record…"
+              disabled={busy} />
+            <button type="submit" className={`${primaryBtn} mt-3 w-full sm:w-auto`}
+              disabled={busy || !message.trim()}>
+              {busyAction === "message" ? "Sending…" : "Send message"}
+            </button>
+          </form>
         </section>
       )}
 

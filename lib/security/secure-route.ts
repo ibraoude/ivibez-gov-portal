@@ -247,14 +247,17 @@ export async function secureRoute(
       return NextResponse.json({ error: "Profile not found" }, { status: 403 });
     }
 
-    // 8) Platform admin
-    const { data: platformAdmin } = await supabase
-      .from("admin_users")
-      .select("user_id")
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    const isPlatformAdmin = !!platformAdmin;
+    // 8) Platform admin: any of the three admin tables, matching DB
+    // is_platform_admin() (was admin_users only, so a platform admin
+    // registered in platform_admins/app_admins failed org-create,
+    // audit-list and every requiredRoles bypass here while RLS let
+    // them through). admin_users has no PK: limit(1) first.
+    const adminChecks = await Promise.all([
+      supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
+      supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+      supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+    ]);
+    const isPlatformAdmin = adminChecks.some((r) => r.data);
 
     // 9) Org / role checks
     if (requireOrg && !isPlatformAdmin && !profile.org_id) {

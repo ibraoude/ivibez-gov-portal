@@ -101,6 +101,18 @@ export default function LoginForm({
       catch { /* ignore */ }
     }
     if (tokenNow) {
+      // Claim pre-account records before the invite redirect — this
+      // path used to skip claim until a second, token-less login.
+      try {
+        const accessToken = signInData?.session?.access_token;
+        if (accessToken) {
+          await fetch("/api/access/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({}),
+          });
+        }
+      } catch { /* best-effort */ }
       router.replace(`/invite/accept?token=${encodeURIComponent(tokenNow)}`);
       return;
     }
@@ -182,6 +194,20 @@ export default function LoginForm({
     setResending(true);
     setError(null);
     setNotice(null);
+    // Logged path first (Email Log); Supabase-direct only as fallback.
+    try {
+      const res = await fetch("/api/auth/email", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "resend_verification", email: normalized }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && !data.fallback) {
+        setResending(false);
+        setNeedsConfirmation(false);
+        setNotice("Verification email sent. Check your inbox (and spam folder), then log in.");
+        return;
+      }
+    } catch { /* fall through to Supabase-direct */ }
     const { error } = await supabase.auth.resend({
       type: "signup",
       email: normalized,
@@ -213,6 +239,18 @@ export default function LoginForm({
 
     setResetting(true);
 
+    try {
+      const res = await fetch("/api/auth/email", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "reset", email: normalized }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && !data.fallback) {
+        setNotice("Check your email for the password reset link.");
+        setResetting(false);
+        return;
+      }
+    } catch { /* fall through to Supabase-direct */ }
     const { error } = await supabase.auth.resetPasswordForEmail(normalized, {
       redirectTo: `${window.location.origin}/auth/reset`,
     });
@@ -236,7 +274,7 @@ export default function LoginForm({
               duplicated this text at unreadable size, so it is removed. */}
           <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
             <span className="text-4xl font-black sm:text-5xl text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
-            <span className="ml-3 text-2xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
+            <span className="ml-3 text-2xl font-bold text-emerald-700 tracking-tight dark:text-emerald-300">Solutions</span>
           </Link>
         </div>
 
@@ -312,14 +350,14 @@ export default function LoginForm({
           Don't have an account?{" "}
           <Link
             href={signupHref}
-            className="text-blue-600 font-semibold hover:underline"
+            className="text-emerald-700 font-semibold hover:underline"
           >
             Sign up
           </Link>
         </p>
         <p className="text-center text-sm text-gray-600 mt-3">
-          Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
-          or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+          Need help? Call <a href="tel:+13024687119" className="font-semibold text-emerald-700 underline">302-468-7119</a>{" "}
+          or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-emerald-700 underline">Contact@ivibezsolutions.com</a>
         </p>
 
       </div>

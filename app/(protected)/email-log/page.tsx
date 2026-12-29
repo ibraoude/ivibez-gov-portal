@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   supabase, input, btnPrimary, btnGhost, card, PageHeader, Badge, Empty,
 } from "@/app/components/backoffice/shared";
+import { relatedHref as emailRelatedHref } from "@/lib/email/related-href";
 
 type Row = {
   id: string;
@@ -23,7 +24,11 @@ type Row = {
   error: string | null;
   sent_by_email: string | null;
   created_at: string;
+  related_type?: string | null;
+  related_id?: string | null;
 };
+
+const relatedHref = (row: Row) => emailRelatedHref(row.related_type, row.related_id);
 
 const PAGE_SIZE = 25;
 const fieldClass = `${input} min-h-11`;
@@ -112,7 +117,7 @@ export default function EmailLogPage() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl">
+    <div className="w-full min-w-0">
       <PageHeader
         title="Email Log"
         sub="Every notification email the platform tried to send — sent, failed, or not configured. Open one to preview exactly what was sent."
@@ -128,11 +133,10 @@ export default function EmailLogPage() {
       )}
 
       <p className="mb-4 rounded border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-        Sign-up confirmation emails are sent by this app (template
-        verify_email, link scrubbed) and appear here. Password-reset and
-        resend-verification emails are sent directly by Supabase Auth and
-        do not appear here — check Supabase Dashboard → Authentication →
-        Logs for those.
+        Sign-up confirmation, password-reset and resend-verification
+        emails are sent by this app (links scrubbed) and appear here.
+        Only if email is not configured does the browser fall back to
+        Supabase Auth mail, which does not appear here.
       </p>
 
       <form onSubmit={applyFilters} className={`${card} mb-6`} aria-label="Filter emails">
@@ -202,6 +206,11 @@ export default function EmailLogPage() {
                 <p className="mt-2 break-words font-semibold text-[#0a1f44] dark:text-slate-100">{row.subject || "(no subject)"}</p>
                 <p className="break-all text-sm text-slate-600 dark:text-slate-300">{row.recipient}</p>
                 <p className="text-sm text-slate-500 dark:text-slate-400">{row.template}</p>
+                {relatedHref(row) && (
+                  <Link href={relatedHref(row)!} className="text-sm font-semibold text-emerald-800 underline dark:text-emerald-300">
+                    Open {row.related_type?.replaceAll("_", " ")}
+                  </Link>
+                )}
                 {row.error && <p className="mt-1 break-words text-sm text-red-700 dark:text-red-300">{row.error}</p>}
                 <Link
                   href={`/email-log/${row.id}`}
@@ -239,6 +248,11 @@ export default function EmailLogPage() {
                     <td className="p-3 text-slate-600 dark:text-slate-300">{row.template}</td>
                     <td className="p-3">
                       {row.subject || "(no subject)"}
+                      {relatedHref(row) && (
+                        <Link href={relatedHref(row)!} className="block text-xs font-semibold text-emerald-800 underline dark:text-emerald-300">
+                          Open {row.related_type?.replaceAll("_", " ")}
+                        </Link>
+                      )}
                       {row.error && (
                         <span className="block break-words text-xs text-red-700 dark:text-red-300">{row.error}</span>
                       )}

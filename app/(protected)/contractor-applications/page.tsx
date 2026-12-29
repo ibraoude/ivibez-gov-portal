@@ -6,13 +6,18 @@
 // NOT sent by this direct insert (the /api/invitations/create route needs
 // reCAPTCHA) — resend it from the Invitations page; the success notice
 // says so. Steps are idempotent so a failed final update can be retried.
+// On approve, service_area/website are also copied into the 0028
+// contractor columns when present (fallback: notes only, as before).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  supabase, useProfile, input, btnGreen, btnGhost, card, Field,
-  PageHeader, Stat, Badge, Empty, fmtDate,
+  supabase, useProfile, input, Field, Badge, Empty,
 } from "@/app/components/backoffice/shared";
+import {
+  Hero, Kpi, Notice, btnGreenLg, btnOutline, chip,
+  fmtDate, pageWrap, panel, panelTitle,
+} from "@/app/components/backoffice/contractor-system";
 import {
   generateInvitationTokenClient,
   hashInvitationTokenClient,
@@ -31,6 +36,7 @@ type Application = {
 
 const escLike = (v: string) => v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 const FILTERS = ["pending", "approved", "rejected", "all"] as const;
+const isColumnError = (m: string) => /column|schema cache|does not exist/i.test(m);
 
 export default function ContractorApplicationsPage() {
   const { profile, loading } = useProfile();
@@ -56,7 +62,7 @@ export default function ContractorApplicationsPage() {
     setApps(data ?? []);
   }, []);
 
-  useEffect(() => { if (profile?.isManager) load(); }, [profile, load]);
+  useEffect(() => { if (profile?.isAdmin) load(); }, [profile, load]); // unassigned queue: admin only
 
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -89,6 +95,10 @@ export default function ContractorApplicationsPage() {
         .select("id").eq("org_id", orgId).ilike("email", escLike(app.email))
         .limit(1).maybeSingle();
       let contractorId: string | null = existing?.id ?? null;
+      // 0028 columns (optional): copy service area / website when present.
+      const extra: Record<string, unknown> = {};
+      if (app.service_area) extra.service_area = app.service_area;
+      if (app.website) extra.website = app.website;
       if (!contractorId) {
         const noteLines = [
           app.service_area ? `Service area: ${app.service_area}` : null,
@@ -97,14 +107,48 @@ export default function ContractorApplicationsPage() {
           app.experience ? `Experience: ${app.experience}` : null,
           app.website ? `Website: ${app.website}` : null,
         ].filter(Boolean).join("\n");
-        const { data: created, error: cErr } = await supabase.from("contractors").insert({
+        // Application detail lines go to contractor_notes (unshared),
+        // not contractors.notes: the contractor login can select its
+        // own contractors row, so row notes are contractor-readable
+        // (0031 migrates legacy row notes and nulls the columns).
+        const baseRow = {
           org_id: orgId, profile_id: app.profile_id,
           company_name: app.company_name, contact_name: app.contact_name,
           email: app.email, phone: app.phone, trade: app.trade,
-          status: "onboarding", notes: noteLines || null, created_by: profile.id,
-        }).select("id").single();
+          status: "onboarding", created_by: profile.id,
+        };
+        let { data: created, error: cErr } = await supabase.from("contractors")
+          .insert({ ...baseRow, ...extra }).select("id").single();
+        if (cErr && Object.keys(extra).length && isColumnError(cErr.message)) {
+          // 0028 not run yet — retry without the 0028 columns; the
+          // detail lines still land via the note fallback below.
+          ({ data: created, error: cErr } = await supabase.from("contractors")
+            .insert(baseRow).select("id").single());
+        }
         if (cErr || !created) throw new Error(cErr?.message ?? "Could not create contractor record.");
         contractorId = created.id;
+        if (noteLines) {
+          const { error: noteErr } = await supabase.from("contractor_notes").insert({
+            org_id: orgId, contractor_id: contractorId,
+            author_id: profile.id, body: noteLines,
+            visible_to_contractor: false,
+          });
+          if (noteErr) {
+            // Pre-0028: legacy row notes (source data also stays on
+            // the contractor_applications row either way).
+            const { error: legacyErr } = await supabase.from("contractors")
+              .update({ notes: noteLines }).eq("id", contractorId);
+            if (legacyErr)
+              console.error("[contractor-applications] application note save failed", legacyErr.message);
+          }
+        }
+      } else if (Object.keys(extra).length) {
+        // Reused record: best-effort copy into 0028 columns; a missing
+        // column (0028 not run) must not block approval.
+        const { error: xErr } = await supabase.from("contractors")
+          .update(extra).eq("id", contractorId);
+        if (xErr && !isColumnError(xErr.message))
+          console.error("[contractor-applications] 0028 copy failed", xErr.message);
       }
 
       // 2) Vendor invitation: reuse a live pending one for this email/org.
@@ -180,92 +224,127 @@ export default function ContractorApplicationsPage() {
     load();
   }
 
-  if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  if (!profile) return <div className="mx-auto max-w-3xl p-6"><Empty text="Sign in to review contractor applications." /></div>;
-  if (!profile.isManager) {
+  if (loading)
+    return <div className={pageWrap}><section className={panel}>
+      <p className="text-sm text-slate-500" role="status">Loading applications…</p>
+    </section></div>;
+  if (!profile)
+    return <div className={pageWrap}><section className={panel}>
+      <Empty text="Sign in to review contractor applications." />
+    </section></div>;
+  if (!profile.isAdmin) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <PageHeader title="Contractor applications" />
-        <Empty text="Only owners, admins and managers can review contractor applications." />
+      <div className={pageWrap}>
+        <Hero eyebrow="Contractors" title="Contractor applications" />
+        <section className={panel}>
+          <Empty text="Only owners and admins can review contractor applications (unassigned queue)." />
+        </section>
       </div>
     );
   }
 
+  const counts = {
+    pending: apps.filter((a) => a.status === "pending").length,
+    approved: apps.filter((a) => a.status === "approved").length,
+    rejected: apps.filter((a) => a.status === "rejected").length,
+  };
+
   return (
-    <div className="mx-auto max-w-7xl p-4 sm:p-6">
-      <PageHeader title="Contractor applications"
-        sub="Review public applications from /contractor-apply. Approving creates the contractor record and a vendor invitation." />
-      {error && <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
+    <div className={pageWrap}>
+      <Hero eyebrow="Contractors" title="Contractor applications"
+        sub="Review public applications from /contractor-apply. Approving creates the contractor record (onboarding) and a vendor invitation — send the invitation email from the Invitations page."
+        actions={<>
+          <Link href="/contractors" className={btnOutline}>Contractors</Link>
+          <Link href="/invitations" className={btnOutline}>Invitations</Link>
+          <button type="button" onClick={load} className={btnOutline}>Refresh</button>
+        </>} />
+
+      {error && <Notice kind="error">{error}</Notice>}
       {notice && (
-        <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {notice} <Link href="/invitations" className="font-semibold underline">Open Invitations</Link>
-          {" · "}<Link href="/contractors" className="font-semibold underline">Open Contractors</Link>
-        </p>
+        <Notice kind="success">
+          {notice}{" "}
+          <Link href="/invitations" className="font-semibold underline">Open Invitations</Link>
+          {" · "}
+          <Link href="/contractors" className="font-semibold underline">Open Contractors</Link>
+        </Notice>
       )}
 
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Pending" value={apps.filter((a) => a.status === "pending").length} accent />
-        <Stat label="Approved" value={apps.filter((a) => a.status === "approved").length} />
-        <Stat label="Rejected" value={apps.filter((a) => a.status === "rejected").length} />
-        <Stat label="Total" value={apps.length} />
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4" aria-label="Application summary">
+        <Kpi label="Pending" value={counts.pending} tone={counts.pending ? "amber" : "green"}
+          hint={counts.pending ? "Waiting for review" : "Queue is clear"} />
+        <Kpi label="Approved" value={counts.approved} tone="green" />
+        <Kpi label="Rejected" value={counts.rejected} tone={counts.rejected ? "red" : "navy"} />
+        <Kpi label="Total" value={apps.length} />
       </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="apps-search" className="sr-only">Search applications</label>
-        <input id="apps-search" type="search" className={`${input} min-w-0 flex-1 sm:max-w-xs`}
+        <input id="apps-search" type="search" className={`${input} min-h-11 min-w-0 flex-1 sm:max-w-sm`}
           placeholder="Search company, contact, email, trade…"
           value={search} onChange={(e) => setSearch(e.target.value)} />
-        <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by status">
           {FILTERS.map((f) => (
             <button key={f} type="button" aria-pressed={filter === f}
               onClick={() => setFilter(f)}
-              className={`rounded px-3 py-1.5 text-sm font-medium capitalize ${
-                filter === f ? "bg-[#0a1f44] text-white" : "border border-slate-500 bg-white text-slate-700 hover:bg-slate-50"}`}>
-              {f}
+              className={`${chip} capitalize ${filter === f
+                ? "border-[#0a1f44] bg-[#0a1f44] text-white"
+                : "border-slate-400 bg-white text-slate-700 hover:border-[#0a1f44]"}`}>
+              {f}{f !== "all" ? ` (${counts[f]})` : ` (${apps.length})`}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[1fr_380px]">
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,480px)]">
         <div className="min-w-0 space-y-3">
           {shown.length === 0
-            ? <div className={card}><Empty text={
+            ? <section className={panel}><Empty text={
                 apps.length ? "No applications match this filter/search."
-                  : "No contractor applications yet. Share the public form at /contractor-apply."} /></div>
+                  : "No contractor applications yet. Share the public form at /contractor-apply."} /></section>
             : shown.map((a) => (
-                <article key={a.id} className={`${card} ${selected?.id === a.id ? "ring-2 ring-emerald-600" : ""}`}>
+                <article key={a.id}
+                  className={`${panel} !p-4 sm:!p-5 ${selected?.id === a.id ? "ring-2 ring-[#15803d]" : ""}`}>
                   <div className="flex flex-wrap items-center gap-2">
                     <button type="button"
-                      className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline"
+                      className="inline-flex min-h-11 min-w-0 flex-1 items-center rounded text-left font-bold text-[#0a1f44] hover:underline focus-visible:outline-2 focus-visible:outline-emerald-700"
                       aria-label={`Open application from ${a.company_name}`}
                       aria-current={selected?.id === a.id ? "true" : undefined}
                       onClick={() => { setSelected(a); setNotes(a.notes ?? ""); }}>
-                      {a.company_name}
+                      <span className="break-words">{a.company_name}</span>
                     </button>
                     <Badge text={a.status} />
-                    <span className="ml-auto text-xs text-slate-500">{fmtDate(a.created_at)}</span>
+                    <span className="text-xs text-slate-500">{fmtDate(a.created_at)}</span>
                   </div>
-                  <p className="mt-1 text-sm text-slate-600">
+                  <p className="break-words text-sm text-slate-600">
                     {[a.contact_name, a.email, a.phone, a.trade, a.service_area]
                       .filter(Boolean).join(" · ")}
                   </p>
+                  {(a.license_info || a.insurance_info || a.experience) && (
+                    <p className="mt-1 line-clamp-2 break-words text-xs text-slate-500">
+                      {[a.experience, a.license_info, a.insurance_info].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
                 </article>
               ))}
         </div>
 
-        <div className={card}>
+        <section className={`${panel} xl:sticky xl:top-6`} aria-labelledby="application-detail">
           {!selected ? (
-            <Empty text="Select an application to review it, add notes, and approve or reject." />
+            <>
+              <h2 id="application-detail" className={panelTitle}>Application detail</h2>
+              <Empty text="Select an application to review it, add notes, and approve or reject." />
+            </>
           ) : (
             <>
-              <h2 className="text-lg font-bold text-[#0a1f44]">{selected.company_name}</h2>
+              <h2 id="application-detail" className="break-words text-lg font-bold text-[#0a1f44]">
+                {selected.company_name}
+              </h2>
               <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500">
                 <Badge text={selected.status} />
                 <span>Applied {fmtDate(selected.created_at)}</span>
                 {selected.reviewed_at && <span>· Reviewed {fmtDate(selected.reviewed_at)}</span>}
               </p>
-              <dl className="mt-4 space-y-3 text-sm">
+              <dl className="mt-4 grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
                 {([
                   ["Contact", selected.contact_name], ["Email", selected.email],
                   ["Phone", selected.phone], ["Trade / services", selected.trade],
@@ -273,19 +352,25 @@ export default function ContractorApplicationsPage() {
                   ["License / certifications", selected.license_info],
                   ["Insurance", selected.insurance_info],
                   ["Experience", selected.experience],
-                ] as [string, string | null][]).map(([k, v]) => v && (
-                  <div key={k}>
+                ] as [string, string | null][]).map(([k, v]) => (
+                  <div key={k} className="min-w-0">
                     <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{k}</dt>
-                    <dd className="whitespace-pre-wrap break-words text-slate-700">{v}</dd>
+                    <dd className="whitespace-pre-wrap break-words text-slate-700">{v || "—"}</dd>
                   </div>
                 ))}
-                {selected.website && /^https?:\/\//i.test(selected.website) && (
-                  <div>
-                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Website</dt>
-                    <dd><a className="break-all text-emerald-700 underline" href={selected.website}
-                      target="_blank" rel="noopener noreferrer">{selected.website}</a></dd>
-                  </div>
-                )}
+                <div className="min-w-0">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Website</dt>
+                  <dd className="break-all text-slate-700">
+                    {selected.website && /^https?:\/\//i.test(selected.website)
+                      ? <a className="text-[#15803d] underline" href={selected.website}
+                          target="_blank" rel="noopener noreferrer">{selected.website}</a>
+                      : (selected.website || "—")}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Portal account</dt>
+                  <dd className="text-slate-700">{selected.profile_id ? "Applied while signed in" : "No account yet — invitation creates access"}</dd>
+                </div>
               </dl>
               <Field label="Review notes" hint="Internal only — stored on the application.">
                 <textarea className={input} rows={3} value={notes}
@@ -293,18 +378,26 @@ export default function ContractorApplicationsPage() {
               </Field>
               {selected.status === "pending" ? (
                 <div className="mt-5 flex flex-wrap gap-2">
-                  <button className={btnGreen} disabled={busyId === selected.id}
+                  <button type="button" className={btnGreenLg}
+                    disabled={busyId === selected.id || !profile.isAdmin}
+                    aria-describedby={!profile.isAdmin ? "approve-admin-only" : undefined}
                     onClick={() => approve(selected)}>
                     {busyId === selected.id ? "Working…" : "Approve + invite"}
                   </button>
-                  <button className="rounded border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                  <button type="button"
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 transition hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:opacity-50"
                     disabled={busyId === selected.id} onClick={() => reject(selected)}>
                     Reject
                   </button>
-                  <button className={btnGhost} onClick={() => setSelected(null)}>Close</button>
+                  <button type="button" className={btnOutline} onClick={() => setSelected(null)}>Close</button>
                 </div>
               ) : (
-                <button className={`${btnGhost} mt-5`} onClick={() => setSelected(null)}>Close</button>
+                <button type="button" className={`${btnOutline} mt-5`} onClick={() => setSelected(null)}>Close</button>
+              )}
+              {!profile.isAdmin && selected.status === "pending" && (
+                <p id="approve-admin-only" className="mt-3 text-xs text-slate-500">
+                  Approve is owner/admin only. A manager can still reject or leave notes.
+                </p>
               )}
               <p className="mt-3 text-xs text-slate-500">
                 Approve creates the contractor record (onboarding) and a vendor
@@ -312,7 +405,7 @@ export default function ContractorApplicationsPage() {
               </p>
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

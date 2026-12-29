@@ -7,6 +7,7 @@ import { logAudit } from "@/lib/audit/log-audit";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
 import { CONTRACT_ACTIVITY_TYPES } from "@/lib/contracts/activity-types";
 import { notifyBestEffort, notifyContractStatus } from "@/lib/email/notify";
+import { registerContractAttachments } from "@/lib/contracts/contract-documents";
 
 /** Generate a unique tracking id like CON-2026-4821-ABCD */
 function generateTrackingId(prefix = "CON") {
@@ -215,35 +216,52 @@ export async function POST(req: NextRequest) {
       let service_request_id: string | null = null;
       let source_crm_contact_id: string | null = null;
       let source_proposal_id: string | null = null;
+      // Inherited client identity (0029): without it the client is
+      // never emailed/notified and cannot claim the contract.
+      let inheritedClientId: string | null = null;
+      let inheritedClientEmail: string | null = null;
+      let inheritedCrmId: string | null = null;
       if (source_id) {
         if (source_type === "service_request") {
+          // Public requests may have org_id=null; view scopes visibility.
           const { data: src } = await supabase
             .from("service_requests_visible")
-            .select("id")
+            .select("*")
             .eq("id", source_id)
-            .eq("org_id", org_id)
+            .or(`org_id.eq.${org_id},org_id.is.null`)
             .maybeSingle();
           if (!src) return NextResponse.json({ error: "Source request not found" }, { status: 404 });
           source_request_id = source_id;
           service_request_id = source_id;
+          inheritedClientId = (src as any).client_id ?? (src as any).user_id ?? null;
+          inheritedClientEmail = (src as any).requester_email ?? null;
+          inheritedCrmId = (src as any).crm_contact_id ?? null;
+          if (inheritedCrmId) source_crm_contact_id = inheritedCrmId;
         } else if (source_type === "crm") {
           const { data: src } = await untyped
             .from("crm_contacts_visible")
-            .select("id")
+            .select("*")
             .eq("id", source_id)
             .eq("org_id", org_id)
             .maybeSingle();
           if (!src) return NextResponse.json({ error: "Source CRM contact not found" }, { status: 404 });
           source_crm_contact_id = source_id;
+          inheritedCrmId = source_id;
+          inheritedClientEmail = src.email ?? null;
+          inheritedClientId = src.profile_id ?? null;
         } else if (source_type === "proposal") {
           const { data: src } = await untyped
             .from("proposals_visible")
-            .select("id")
+            .select("*")
             .eq("id", source_id)
             .eq("org_id", org_id)
             .maybeSingle();
           if (!src) return NextResponse.json({ error: "Source proposal not found" }, { status: 404 });
           source_proposal_id = source_id;
+          inheritedClientId = src.client_profile_id ?? null;
+          inheritedClientEmail = src.client_email ?? null;
+          inheritedCrmId = src.crm_contact_id ?? null;
+          if (inheritedCrmId) source_crm_contact_id = inheritedCrmId;
         }
       }
 
@@ -284,7 +302,7 @@ export async function POST(req: NextRequest) {
           period_start,            // string | null
           period_end,              // string | null
           owner_id,                // string | null
-          client_id,               // string | null
+          client_id: client_id ?? inheritedClientId,
           contractor_id,           // string | null
           vendor_id,               // contractor's profile_id, may be null
           source_request_id,       // string | null
@@ -306,6 +324,20 @@ export async function POST(req: NextRequest) {
       }
 
       const contractId = inserted.id;
+      if (inheritedClientEmail || inheritedCrmId) {
+        try {
+          await untyped.from("contracts").update({
+            ...(inheritedClientEmail ? { client_email: inheritedClientEmail } : {}),
+            ...(inheritedCrmId ? { crm_contact_id: inheritedCrmId } : {}),
+          }).eq("id", contractId);
+        } catch { /* pre-0029 crm column; notify still uses client_id */ }
+        if (inheritedClientEmail) {
+          try {
+            await untyped.from("contracts")
+              .update({ client_email: inheritedClientEmail }).eq("id", contractId);
+          } catch { /* best-effort */ }
+        }
+      }
 
       try {
         await logContractActivity({
@@ -334,7 +366,7 @@ export async function POST(req: NextRequest) {
       }
 
       // 4) Handle file uploads if present
-      const uploads: string[] = [];
+      const uploads: { path: string; name: string }[] = [];
       const files = (formData?.getAll("files") as File[]) || [];
       if (files.length) {
         for (const file of files.slice(0, MAX_UPLOAD_FILES)) {
@@ -348,11 +380,24 @@ export async function POST(req: NextRequest) {
                 contentType: file.type || "application/octet-stream",
                 upsert: false,
               });
-            if (!upErr) uploads.push(path);
+            if (!upErr) uploads.push({ path, name: file.name });
           } catch {
             // non-fatal: skip file
           }
         }
+      }
+      // Auto-create a client_documents row per attachment (0031),
+      // hidden from the client unless an admin marked these uploads
+      // client-visible on the form. Best-effort; never fails create.
+      if (uploads.length) {
+        await registerContractAttachments({
+          contractId,
+          uploads,
+          clientVisible:
+            callerIsAdmin &&
+            String(body.attachments_client_visible ?? "") === "true",
+          createdBy: user.id,
+        });
       }
 
       await logAudit({ supabase, org_id, user_id: user.id, action: "contract_created", entity_type: "contract", entity_id: contractId, metadata: { contract_number: inserted.contract_number, source_type, entity_type, contractor_id } });

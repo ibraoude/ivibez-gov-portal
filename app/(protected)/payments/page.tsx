@@ -61,7 +61,7 @@ function PaymentsPage() {
       setError(null);
 
       // contract_payments RLS: admin org-wide, manager assigned-contract
-      // only, vendor own, member none (page also gates viewPayments).
+      // only, member/vendor none (page gates viewPayouts; vendors use /vendor/payments).
       const { data, error } = await supabase
         .from("contract_payments")
         .select(`
@@ -228,9 +228,9 @@ function PaymentsPage() {
   });
 
   return (
-    <div className="p-6 space-y-10">
+    <div className="w-full min-w-0 space-y-10">
 
-      <h1 className="text-2xl font-semibold">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">
         Contractor Payouts
       </h1>
       <p className="text-sm text-slate-600">Money OUT — what iVIbeZ pays contractors/vendors for completed contracts. Client money IN is under Billing — Client Invoices. Approve pending payouts under Approve Contractor Payouts.</p>
@@ -444,7 +444,7 @@ function PaymentsPage() {
 
 export default function Page() {
   return (
-    <ProtectedPage permission="viewPayments">
+    <ProtectedPage permission="viewPayouts">
       <PaymentsPage />
     </ProtectedPage>
   );

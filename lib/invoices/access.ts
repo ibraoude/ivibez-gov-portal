@@ -95,7 +95,11 @@ export function canManageInvoiceRow(a: InvoiceAccess, invoice: any): boolean {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function canViewInvoiceRow(a: InvoiceAccess, invoice: any): boolean {
   if (canManageInvoiceRow(a, invoice)) return true;
-  return a.isClient && invoice.client_profile_id === a.user.id;
+  // 0034: own-client access only for client-like roles — an
+  // employee/contractor/manager recorded as client must not gain
+  // invoice dollars through the dual-identity clause.
+  return invoice.client_profile_id === a.user.id
+    && !["member", "vendor", "manager", "auditor"].includes(a.role ?? "client");
 }
 
 export const INVOICE_COLUMNS =

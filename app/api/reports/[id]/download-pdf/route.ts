@@ -49,9 +49,11 @@ export async function POST(
     {
       requireCaptcha: false,
       requireOrg: true,
-      // Admin: any org report. Manager/auditor: own-generated only
-      // (checked below + reports RLS). Member/viewer: none.
-      requiredRoles: ["owner", "admin", "manager", "auditor"],
+      // Admin: any org report. Manager: own-generated only
+      // (checked below + reports RLS; snapshot is assigned-only).
+      // Member/auditor/viewer/contractor/client: none — the snapshot
+      // carries contract amounts (0034).
+      requiredRoles: ["owner", "admin", "manager"],
       logCaptcha: false,
     },
     async ({ supabase, profile, user, isPlatformAdmin }) => {

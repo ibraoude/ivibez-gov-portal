@@ -16,8 +16,8 @@ export default function BillingRedirectPage() {
     router.replace("/invoices");
   }, [router]);
   return (
-    <div className="mx-auto max-w-3xl p-6">
-      <h1 className="text-2xl font-semibold">Billing — Client Invoices</h1>
+    <div className="w-full min-w-0">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Billing — Client Invoices</h1>
       <p className="mt-2 text-sm text-slate-600">
         Billing moved to{" "}
         <Link href="/invoices" className="font-semibold underline">

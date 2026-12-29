@@ -114,10 +114,10 @@ export default function ClientInvoicesPage() {
     .reduce((s, i) => s + i.balance_due, 0);
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  if (!profile) return <div className="mx-auto max-w-3xl p-6"><Empty text="Sign in to see your invoices." /></div>;
+  if (!profile) return <div className="w-full min-w-0"><Empty text="Sign in to see your invoices." /></div>;
 
   return (
-    <div className="mx-auto max-w-7xl p-4 sm:p-6">
+    <div className="w-full min-w-0">
       <PageHeader title="My invoices"
         sub="View, download, and pay your iVIbeZ invoices online." />
       <p className="mb-4 text-sm">

@@ -125,7 +125,7 @@ export default function AssignVendor({
       <button
         onClick={assignVendor}
         disabled={saving || !selected}
-        className="bg-blue-600 text-white px-4 py-2 rounded disabled:opacity-50"
+        className="bg-[#0a1f44] text-white px-4 py-2 rounded disabled:opacity-50"
       >
         {saving
           ? "Saving..."

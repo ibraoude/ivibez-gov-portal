@@ -9,7 +9,7 @@ import {
 } from "recharts";
 import ChartDataTable from "./ChartDataTable";
 
-const COLORS = ["#2563eb","#22c55e","#f59e0b","#ef4444"];
+const COLORS = ["#047857","#22c55e","#f59e0b","#ef4444"];
 
 export default function ContractStatusChart({ data }:{ data:any[] }) {
 

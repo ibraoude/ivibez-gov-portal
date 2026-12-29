@@ -60,11 +60,12 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
 
       if (error || !inv) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-      const [{ data: platformAdmin }, { data: adminUser }] = await Promise.all([
+      const adminChecks = await Promise.all([
         supabase.from('platform_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
-        supabase.from('admin_users').select('user_id').eq('user_id', user.id).maybeSingle(),
+        supabase.from('app_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
+        supabase.from('admin_users').select('user_id').eq('user_id', user.id).limit(1).maybeSingle(),
       ]);
-      const isPlatformAdmin = !!platformAdmin || !!adminUser;
+      const isPlatformAdmin = adminChecks.some((r) => r.data);
       if (!isPlatformAdmin && profile.org_id !== inv.org_id) {
         return NextResponse.json({ error: 'You can only resend invitations for your own organization' }, { status: 403 });
       }
@@ -120,6 +121,8 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
           template: 'team_invite_resend',
           organizationId: inv.org_id,
           sentBy: user.id,
+          relatedType: 'invitation',
+          relatedId: inv.id,
           // Invite token must never land in email_logs (0011).
           redactValues: [token, inviteUrl, inv.token].filter(Boolean) as string[],
         });

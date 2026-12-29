@@ -13,6 +13,8 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { notifyBestEffort, notifyWelcomeOnce } from "@/lib/email/notify";
 import { safeRelativePath } from "@/lib/security/safe-redirect";
+import { claimRecordsForUser } from "@/lib/access-links/claim";
+import { createServiceClient } from "@/lib/supabase/service";
 
 function safeNext(value: string | null): string | null {
   return safeRelativePath(value);
@@ -72,6 +74,9 @@ export async function GET(request: Request) {
     const { data: userData } = await supabase.auth.getUser();
     const user = userData?.user;
     if (user?.email && (user.email_confirmed_at || user.confirmed_at)) {
+      // Claim pre-account records now, not only on a later password login.
+      try { await claimRecordsForUser(createServiceClient(), user.id, user.email); }
+      catch { /* best-effort */ }
       await notifyBestEffort("welcome", (svc) =>
         notifyWelcomeOnce(svc, {
           userId: user.id,

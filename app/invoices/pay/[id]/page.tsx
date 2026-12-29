@@ -13,7 +13,7 @@ function PayInvoice({ id }: { id: string }) {
   const token = useSearchParams().get("token") ?? "";
   if (!token) {
     return (
-      <main className="mx-auto max-w-3xl p-4 sm:p-6">
+      <main className="w-full p-4 sm:p-6">
         <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <Empty text="This invoice link is missing its access token. Use the full link from your email, or contact iVIbeZ Solutions for a new one." />
         </div>

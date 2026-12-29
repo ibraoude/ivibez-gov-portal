@@ -74,7 +74,7 @@ function ReviewListPage() {
           .select("id, full_name, first_name, last_name")
           .in("id", vendorIds);
         (people ?? []).forEach((person) =>
-          vendorNames.set(person.id, displayName(person, "Vendor")));
+          vendorNames.set(person.id, displayName(person, "Contractor")));
         if (isAdmin) {
           const { data: emails } = await supabase
             .from("profiles")
@@ -93,7 +93,7 @@ function ReviewListPage() {
           contract_number: contract?.contract_number ?? null,
           title: contract?.title ?? null,
           vendor_name: contract?.vendor_id
-            ? vendorNames.get(contract.vendor_id) ?? "Vendor"
+            ? vendorNames.get(contract.vendor_id) ?? "Contractor"
             : null,
           vendor_email: contract?.vendor_id
             ? vendorEmails.get(contract.vendor_id) ?? null
@@ -109,9 +109,9 @@ function ReviewListPage() {
   }
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="w-full min-w-0 space-y-6">
 
-      <h1 className="text-2xl font-semibold">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">
         Completion Reviews
       </h1>
 
@@ -142,7 +142,7 @@ function ReviewListPage() {
 
               <tr>
                 <th scope="col" className="px-4 py-3">Contract</th>
-                <th scope="col" className="px-4 py-3">Vendor</th>
+                <th scope="col" className="px-4 py-3">Contractor</th>
                 <th scope="col" className="px-4 py-3">Submitted</th>
                 <th scope="col" className="px-4 py-3">Status</th>
                 <th scope="col" className="px-4 py-3 text-right">Action</th>
@@ -207,7 +207,7 @@ function ReviewListPage() {
 
                       <Link
                         href={`/contracts/completion-review/${s.id}`}
-                        className="text-blue-600 hover:underline"
+                        className="text-emerald-700 hover:underline"
                       >
                         Review
                       </Link>

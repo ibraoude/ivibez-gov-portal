@@ -87,7 +87,7 @@ export default function ReportsPage() {
 
       const [{ data: profile }, ...adminChecks] = await Promise.all([
         supabase.from("profiles").select("role").eq("id", auth.user.id).single(),
-        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).limit(1).maybeSingle(),
         supabase.from("platform_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
         supabase.from("app_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
       ]);
@@ -599,7 +599,7 @@ export default function ReportsPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-7xl px-6 py-10">
+      <div className="w-full min-w-0 py-6">
         <div className="h-10 w-64 animate-pulse rounded bg-gray-200" />
       </div>
     );
@@ -607,8 +607,8 @@ export default function ReportsPage() {
 
   if (!role || !["owner", "admin", "manager"].includes(role)) {
     return (
-      <div className="mx-auto max-w-3xl px-6 py-10">
-        <h1 className="text-lg font-semibold">Reports</h1>
+      <div className="w-full min-w-0 py-6">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Reports</h1>
         <div className="mt-4 rounded-xl border bg-white p-5">
           <p className="text-sm text-gray-600">
             Reports are available to owner, admin, and manager accounts only.
@@ -629,17 +629,17 @@ export default function ReportsPage() {
   /* ===================== UI ===================== */
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="w-full min-w-0">
 
       {/* HEADER */}
 
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+      <header className="border-b-2 border-[#0a1f44]">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 pb-4">
 
           <div className="flex items-center gap-3">
-            <FileText className="h-6 w-6 text-blue-600" />
+            <FileText className="h-6 w-6 text-emerald-700" />
             <div>
-              <h1 className="text-lg font-semibold">Reports</h1>
+              <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Reports</h1>
               <p className="text-xs text-gray-500">
                 {tab === "business"
                   ? "Labor, revenue, cost, profit, pipeline and exports"
@@ -670,7 +670,7 @@ export default function ReportsPage() {
             <button
               onClick={handleGenerate}
               disabled={generating}
-              className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white"
+              className="flex items-center gap-2 rounded-lg bg-[#0a1f44] px-3 py-2 text-sm text-white"
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -716,11 +716,11 @@ export default function ReportsPage() {
         </div>
       </header>
 
-      <div className="mx-auto max-w-7xl px-6 pt-6">
+      <div className="w-full min-w-0 pt-6">
         <div role="tablist" aria-label="Report type" className="flex flex-wrap gap-2">
           {([["business", "Business Reports"], ["compliance", "Compliance"]] as const).map(([k, label]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-              className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold ${tab === k ? "bg-blue-700 text-white" : "border border-gray-400"}`}>
+              className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold ${tab === k ? "bg-[#0a1f44] text-white" : "border border-gray-400"}`}>
               {label}
             </button>
           ))}
@@ -733,7 +733,7 @@ export default function ReportsPage() {
       {/* REPORT LIST */}
 
       {tab === "compliance" && (
-      <div className="mx-auto max-w-7xl space-y-6 px-6 py-8">
+      <div className="w-full min-w-0 space-y-6 py-6">
       
       <div className="grid grid-cols-4 gap-4">
 

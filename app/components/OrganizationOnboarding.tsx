@@ -105,7 +105,7 @@ function OrganizationOnboardingContent({
   }
 
   return (
-    <div className="max-w-2xl mx-auto mt-12 bg-white dark:bg-white/5 rounded-xl border border-gray-200 dark:border-white/10 shadow-sm p-8">
+    <div className="w-full mt-6 bg-white dark:bg-white/5 rounded-xl border border-gray-200 dark:border-white/10 shadow-sm p-8">
       <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
         Join an Organization
       </h2>
@@ -150,7 +150,7 @@ function OrganizationOnboardingContent({
         <button
           onClick={requestJoin}
           disabled={submitting || loadingOrgs}
-          className="mt-3 w-full rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:opacity-60"
+          className="mt-3 w-full rounded-lg bg-[#0a1f44] px-4 py-2 text-white hover:bg-[#12306b] disabled:opacity-60"
         >
           {submitting ? "Sending Request..." : "Request to Join"}
         </button>
@@ -162,7 +162,7 @@ function OrganizationOnboardingContent({
             Contractors / vendors:
           </span>{" "}
           you don&apos;t need an organization of your own —{" "}
-          <Link href="/contractor-apply" className="text-blue-600 hover:underline">
+          <Link href="/contractor-apply" className="text-emerald-700 hover:underline">
             apply to work with us as a contractor
           </Link>{" "}
           and we&apos;ll review your application.

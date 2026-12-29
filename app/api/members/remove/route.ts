@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
       // Internal admin tool → no captcha
       requireCaptcha: false,
       requireOrg: true,
-      requiredRoles: ["owner", "admin", "manager"],
+      requiredRoles: ["owner", "admin"], // manager: no Members nav, profiles RLS is admin-only
       logCaptcha: false,
     },
     async ({ supabase, user, profile, body }) => {
@@ -32,12 +32,12 @@ export async function POST(req: NextRequest) {
 
       /* ===================== PLATFORM-ADMIN & TARGET LOOKUP ===================== */
       // platform admin check (already present)
-      const { data: platformAdmin } = await supabase
-        .from("admin_users")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      const isPlatformAdmin = !!platformAdmin;
+      const adminChecks = await Promise.all([
+        supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
+        supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+      ]);
+      const isPlatformAdmin = adminChecks.some((r) => r.data);
 
       // Load target member (works everywhere thanks to profiles_select_same_org)
       const { data: member, error: fetchErr } = await supabase
@@ -65,10 +65,6 @@ export async function POST(req: NextRequest) {
         // Org admin hierarchy: admin cannot remove owner/admin
         if (profile.role === "admin" && (member.role === "owner" || member.role === "admin")) {
           return NextResponse.json({ error: "Admins cannot remove owners/admins" }, { status: 403 });
-        }
-        // Managers previously could remove owners/admins (only admins were blocked).
-        if (profile.role === "manager" && ["owner", "admin", "manager"].includes(member.role ?? "")) {
-          return NextResponse.json({ error: "Managers cannot remove owners/admins/managers" }, { status: 403 });
         }
       }
 
@@ -104,6 +100,18 @@ export async function POST(req: NextRequest) {
       if (updateErr) {
         return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
+
+      // Identity cleanup: the linked employee roster row must not stay
+      // "active" for a removed login (timesheet/assignment pickers read
+      // it). Contractor records are deliberately left linked: removal
+      // from staff must not erase a subcontractor's portal/history —
+      // admin unlinks those explicitly in Contractors if intended.
+      try {
+        await (supabase as any).from("employees")
+          .update({ status: "inactive" })
+          .eq("profile_id", memberId)
+          .eq("org_id", member.org_id);
+      } catch { /* best effort; profile removal already done */ }
 
       /* ===================== AUDIT (best effort) ===================== */
       try {

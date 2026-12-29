@@ -15,7 +15,8 @@ export type NotifyKind =
   | "contract_payment"
   | "vendor_payment"
   | "timesheet"
-  | "expense";
+  | "expense"
+  | "service_request";
 
 export function notifyStatusEmail(kind: NotifyKind, id?: string | null): void {
   void (async () => {

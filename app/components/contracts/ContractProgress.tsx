@@ -10,7 +10,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createClient } from "@/lib/supabase/client";
 import { displayName } from "@/lib/display-name";
 
-export type ContractProgressMode = "contractor" | "admin" | "client";
+export type ContractProgressMode = "contractor" | "admin" | "client" | "employee";
 
 type Update = {
   id: string; contract_id: string; author_id: string | null;
@@ -39,6 +39,10 @@ type ScopeChange = {
   price_impact: number | null; time_impact_days: number | null;
   status: string | null; decided_at: string | null;
   decision_note: string | null; created_at: string | null;
+  // 0026: set when approval added price_impact to the contract total.
+  amount_applied_at?: string | null;
+  contract_amount_before?: number | null;
+  contract_amount_after?: number | null;
 };
 
 const MILESTONE_STATUSES: { value: MilestoneStatus; label: string }[] = [
@@ -68,6 +72,8 @@ const money = (v: number | null | undefined) =>
   v == null
     ? "—"
     : `${Number(v) > 0 ? "+" : ""}${new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(v))}`;
+const moneyPlain = (v: number | null | undefined) =>
+  v == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(v));
 const clampPct = (v: number) => Math.min(100, Math.max(0, Number.isFinite(v) ? v : 0));
 const isMissingTable = (e: { code?: string; message?: string } | null | undefined) =>
   !!e &&
@@ -83,7 +89,7 @@ function StatusBadge({ status }: { status: string | null | undefined }) {
       : s === "blocked" || s === "rejected"
         ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300"
         : s === "in_progress"
-          ? "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
+          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
           : s === "withdrawn"
             ? "bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300"
             : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300";
@@ -103,7 +109,7 @@ export default function ContractProgress({
 }) {
   const supabase = useMemo(() => createClient(), []);
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const canWrite = mode === "contractor" || mode === "admin";
+  const canWrite = mode === "contractor" || mode === "admin" || mode === "employee";
 
   const [updates, setUpdates] = useState<Update[]>([]);
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -121,6 +127,11 @@ export default function ContractProgress({
   const [showMilestoneForm, setShowMilestoneForm] = useState(false);
   const [showScopeForm, setShowScopeForm] = useState(false);
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  // 0026 admin-only budget/profit panel data.
+  const [finance, setFinance] = useState<{
+    budget: number | null; budgetRange: string | null; linkedRequest: string | null;
+    total: number; payout: number; expenses: number;
+  } | null>(null);
 
   const [updateForm, setUpdateForm] = useState({
     update_date: today(), summary: "", percent_complete: 0,
@@ -152,7 +163,7 @@ export default function ContractProgress({
         .eq("contract_id", contractId)
         .order("sort_order", { ascending: true })
         .order("due_date", { ascending: true }),
-      supabase.from("contract_scope_changes").select("*")
+      supabase.from("contract_scope_changes_visible").select("*")
         .eq("contract_id", contractId)
         .order("created_at", { ascending: false }),
     ]);
@@ -205,6 +216,53 @@ export default function ContractProgress({
     })();
     return () => { cancelled = true; };
   }, [supabase]);
+
+  // Admin budget/profit: linked request budget vs contract total
+  // (incl. approved scope) vs contractor payout paid vs linked
+  // approved expenses. RLS scopes every query; client/contractor
+  // modes never fetch it.
+  useEffect(() => {
+    if (mode !== "admin") return;
+    let cancelled = false;
+    (async () => {
+      const { data: contract } = await supabase.from("contracts_visible")
+        .select("final_amount,service_request_id,source_request_id")
+        .eq("id", contractId).maybeSingle();
+      if (!contract || cancelled) return;
+      const reqId = contract.source_request_id ?? contract.service_request_id;
+      const [req, payments, expenses, assignments] = await Promise.all([
+        reqId
+          ? supabase.from("service_requests_visible")
+              .select("tracking_id,title,budget_amount,form_data").eq("id", reqId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabase.from("contract_payments").select("amount,payment_status").eq("contract_id", contractId),
+        supabase.from("expenses").select("amount,status").eq("contract_id", contractId),
+        supabase.from("contractor_assignments").select("payout_amount,amount,payout_status,status").eq("contract_id", contractId),
+      ]);
+      if (cancelled) return;
+      const paid = (payments.data ?? []).filter((x: any) => x.payment_status === "paid");
+      const payout = paid.length
+        ? paid.reduce((sum: number, x: any) => sum + Number(x.amount ?? 0), 0)
+        : (assignments.data ?? [])
+            .filter((x: any) => x.payout_status === "paid" && x.status !== "cancelled")
+            .reduce((sum: number, x: any) => sum + Number(x.payout_amount ?? x.amount ?? 0), 0);
+      setFinance({
+        budget: req.data?.budget_amount != null ? Number(req.data.budget_amount) : null,
+        budgetRange: req.data?.form_data?.budget ?? null,
+        linkedRequest: req.data
+          ? [req.data.tracking_id, req.data.title].filter(Boolean).join(" — ")
+          : reqId
+            ? "Linked (request details not visible to your role)"
+            : null,
+        total: Number(contract.final_amount ?? 0),
+        payout,
+        expenses: (expenses.data ?? [])
+          .filter((x: any) => ["approved", "reimbursed"].includes(x.status))
+          .reduce((sum: number, x: any) => sum + Number(x.amount ?? 0), 0),
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [mode, contractId, supabase, scopeChanges]);
 
   const visibleUpdates = mode === "client"
     ? updates.filter((u) => u.client_visible !== false)
@@ -357,7 +415,7 @@ export default function ContractProgress({
         title: scopeForm.title.trim(),
         description: scopeForm.description.trim() || null,
         reason: scopeForm.reason.trim() || null,
-        price_impact: scopeForm.price_impact === "" ? null : Number(scopeForm.price_impact),
+        price_impact: mode === "employee" || scopeForm.price_impact === "" ? null : Number(scopeForm.price_impact),
         time_impact_days: scopeForm.time_impact_days === "" ? null : Number(scopeForm.time_impact_days),
         status: "pending",
       })
@@ -380,20 +438,34 @@ export default function ContractProgress({
     if (busy) return;
     setBusy(`scope-${sc.id}`); setError(""); setNotice("");
     const note = (decisionNotes[sc.id] ?? "").trim();
-    const { error: updateError } = await supabase
+    // .eq("status","pending") + the 0026 guard trigger make approval
+    // apply price_impact to the contract total exactly once: a second
+    // click / concurrent approve matches no pending row.
+    const { data: decided, error: updateError } = await supabase
       .from("contract_scope_changes")
       .update({
         status,
         decided_at: new Date().toISOString(),
         decision_note: note || null,
       })
-      .eq("id", sc.id);
+      .eq("id", sc.id)
+      .eq("status", "pending")
+      .select("id,status,price_impact,amount_applied_at,contract_amount_before,contract_amount_after");
     setBusy(null);
     if (updateError) { setError(updateError.message); return; }
+    if (!decided?.length) {
+      setError("This scope change was already decided — the contract total was not changed again.");
+      await load();
+      return;
+    }
     if (status !== "withdrawn") notify("scope_decided", sc.id);
+    const row = decided[0] as ScopeChange;
     setNotice(
-      status === "approved" ? "Scope change approved."
-        : status === "rejected" ? "Scope change rejected."
+      status === "approved"
+        ? row.amount_applied_at
+          ? `Scope change approved — ${money(row.price_impact)} added to the contract total (${moneyPlain(row.contract_amount_before)} → ${moneyPlain(row.contract_amount_after)}).`
+          : "Scope change approved."
+        : status === "rejected" ? "Scope change rejected — contract total unchanged."
           : "Scope-change request withdrawn."
     );
     await load();
@@ -436,6 +508,54 @@ export default function ContractProgress({
           One-day job? A single update + Submit Completion is enough.
         </p>
       )}
+
+      {mode === "admin" && finance && (() => {
+        const appliedScope = scopeChanges
+          .filter((x) => x.status === "approved" && x.amount_applied_at)
+          .reduce((sum, x) => sum + Number(x.price_impact ?? 0), 0);
+        // Approved before 0026: amount not yet in the total until the
+        // 0027 backfill runs. Show it instead of a misleading $0.00.
+        const unappliedScope = scopeChanges
+          .filter((x) => x.status === "approved" && !x.amount_applied_at)
+          .reduce((sum, x) => sum + Number(x.price_impact ?? 0), 0);
+        const approvedScope = appliedScope + unappliedScope;
+        const profit = finance.total - finance.payout - finance.expenses;
+        const rows: [string, string][] = [
+          ["Linked service request", finance.linkedRequest ?? "Not linked — link it in Edit Contract (Source: Service Request)"],
+          ["Client budget", finance.budget != null ? moneyPlain(finance.budget)
+            : finance.budgetRange ? `Range: ${finance.budgetRange} (set exact budget on Requests)` : "—"],
+          ["Base contract amount", moneyPlain(finance.total - appliedScope)],
+          ["Approved scope changes", money(approvedScope)],
+          ...(unappliedScope !== 0
+            ? [["Approved, not yet in total — run migration 0027", money(unappliedScope)] as [string, string]]
+            : []),
+          ["Contract total", moneyPlain(finance.total)],
+          ...(finance.budget != null
+            ? [["Budget variance (total − budget)", money(finance.total - finance.budget)] as [string, string]]
+            : []),
+          ["Contractor payout paid", moneyPlain(finance.payout)],
+          ["Expenses (approved, linked)", moneyPlain(finance.expenses)],
+          ["Profit so far (contract total − payout paid − expenses)", moneyPlain(profit)],
+        ];
+        return (
+          <div className="mt-4 rounded-lg border border-slate-200 p-4 dark:border-white/10">
+            <h3 className="text-sm font-semibold text-[#0a1f44] dark:text-white">Budget &amp; profit (admin)</h3>
+            <dl className="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+              {rows.map(([k, v]) => (
+                <div key={k} className="flex items-baseline justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">{k}</dt>
+                  <dd className="text-right font-medium text-slate-800 dark:text-slate-100">{v}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              Quote (what the client pays) vs planned contractor cost (what we pay
+              the contractor) and expected/actual profit are tracked in the
+              Quote &amp; profit panel on this contract.
+            </p>
+          </div>
+        );
+      })()}
 
       {missingTables && (
         <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
@@ -859,8 +979,9 @@ export default function ContractProgress({
                   />
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
+                  {mode !== "employee" && (
                   <div>
-                    <label htmlFor={`cp-sc-price-${uid}`} className={labelCls}>Price impact ($)</label>
+                    <label htmlFor={`cp-sc-price-${uid}`} className={labelCls}>{mode === "contractor" ? "Requested additional amount ($)" : "Price impact ($)"}</label>
                     <input
                       id={`cp-sc-price-${uid}`} type="number" step="0.01" inputMode="decimal"
                       className={inputCls} placeholder="0.00"
@@ -871,6 +992,7 @@ export default function ContractProgress({
                       Positive adds cost; negative is a credit.
                     </p>
                   </div>
+                  )}
                   <div>
                     <label htmlFor={`cp-sc-days-${uid}`} className={labelCls}>Time impact (days)</label>
                     <input
@@ -916,7 +1038,8 @@ export default function ContractProgress({
                         </p>
                       )}
                       <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                        Price impact: <span className="font-semibold">{money(sc.price_impact)}</span>
+                        {(mode === "admin" || mode === "client") && (<>
+                        Price impact: <span className="font-semibold">{money(sc.price_impact)}</span></>)}
                         {" · "}Time impact:{" "}
                         <span className="font-semibold">
                           {sc.time_impact_days == null
@@ -924,6 +1047,18 @@ export default function ContractProgress({
                             : `${sc.time_impact_days > 0 ? "+" : ""}${sc.time_impact_days} day${Math.abs(sc.time_impact_days) === 1 ? "" : "s"}`}
                         </span>
                       </p>
+                      {status === "approved" && sc.amount_applied_at && mode === "admin" && (
+                        <p className="mt-2 text-sm font-medium text-green-700 dark:text-green-400">
+                          Added to contract total: {moneyPlain(sc.contract_amount_before)} → {moneyPlain(sc.contract_amount_after)}
+                          {" "}({fmtDate(sc.amount_applied_at)})
+                        </p>
+                      )}
+                      {status === "approved" && !sc.amount_applied_at && mode === "admin" && (
+                        <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-400">
+                          Approved before amount tracking — not in the contract total yet.
+                          Run migration 0027 to add {money(sc.price_impact)} once.
+                        </p>
+                      )}
                       {!isPending && (sc.decision_note || sc.decided_at) && (
                         <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
                           {sc.decided_at && <>Decided {fmtDate(sc.decided_at)}. </>}
@@ -950,7 +1085,7 @@ export default function ContractProgress({
                               disabled={busy === `scope-${sc.id}`}
                               onClick={() => decideScopeChange(sc, "approved")}
                             >
-                              Approve
+                              Approve{sc.price_impact ? ` (${money(sc.price_impact)} to contract total)` : ""}
                             </button>
                             <button
                               type="button" className={btnDanger}
@@ -962,7 +1097,7 @@ export default function ContractProgress({
                           </div>
                         </div>
                       )}
-                      {isPending && mode === "contractor" && me && sc.requested_by === me.id && (
+                      {isPending && (mode === "contractor" || mode === "employee") && me && sc.requested_by === me.id && (
                         <button
                           type="button" className={`${btnGhost} mt-3`}
                           disabled={busy === `scope-${sc.id}`}

@@ -208,6 +208,8 @@ export async function POST(req: NextRequest) {
         }),
         template: "contractor_document_uploaded_admin",
         organizationId: contractor.org_id,
+        relatedType: "contractor", relatedId: contractor.id,
+        recipientProfileId: contractor.profile_id ?? null,
         sentBy: a.user.id,
         sentByEmail: a.user.email ?? null,
       });
@@ -234,6 +236,8 @@ export async function POST(req: NextRequest) {
             ? "contractor_document_decision"
             : "contractor_document_received",
         organizationId: contractor.org_id,
+        relatedType: "contractor", relatedId: contractor.id,
+        recipientProfileId: contractor.profile_id ?? null,
         sentBy: a.user.id,
         sentByEmail: a.user.email ?? null,
       });
@@ -369,6 +373,8 @@ export async function PATCH(req: NextRequest) {
         }),
         template: "contractor_document_decision",
         organizationId: found.contractor.org_id,
+        relatedType: "contractor", relatedId: found.contractor.id,
+        recipientProfileId: found.contractor.profile_id ?? null,
         sentBy: a.user.id,
         sentByEmail: a.user.email ?? null,
       });

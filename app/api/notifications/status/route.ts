@@ -25,6 +25,7 @@ import {
   notifyContractPaymentPaid,
   notifyTimesheetDecision,
   notifyExpenseDecision,
+  notifyServiceRequestStatus,
   type NotifyActor,
 } from "@/lib/email/notify";
 
@@ -39,6 +40,7 @@ const KINDS = [
   "vendor_payment",
   "timesheet",
   "expense",
+  "service_request",
 ] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -125,6 +127,9 @@ export async function POST(req: NextRequest) {
         break;
       case "expense":
         result = await notifyExpenseDecision(svc, id!, actor);
+        break;
+      case "service_request":
+        result = await notifyServiceRequestStatus(svc, id!, actor);
         break;
     }
 

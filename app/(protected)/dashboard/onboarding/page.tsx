@@ -115,8 +115,8 @@ function OnboardingPageContent() {
   }
 
   return (
-    <div className="max-w-xl mx-auto p-10 space-y-6">
-      <h1 className="text-2xl font-bold">Join or Create Organization</h1>
+    <div className="w-full min-w-0 space-y-6">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Join or Create Organization</h1>
 
       <input aria-label="Search organization name..."
         type="text"
@@ -128,13 +128,13 @@ function OnboardingPageContent() {
 
       {searching && <p className="text-sm text-gray-500">Searching...</p>}
 
-      <div className="space-y-2">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {organizations.map((org) => (
           <div
             key={org.id}
             onClick={() => setSelectedOrg(org.id)}
             className={`border rounded-lg p-3 cursor-pointer ${
-              selectedOrg === org.id ? "border-blue-600 bg-blue-50" : ""
+              selectedOrg === org.id ? "border-emerald-700 bg-emerald-50" : ""
             }`}
           >
             {org.name}
@@ -146,7 +146,7 @@ function OnboardingPageContent() {
         type="button"
         onClick={requestJoin}
         disabled={!selectedOrg || loading}
-        className="w-full bg-blue-600 text-white py-3 rounded-lg"
+        className="min-h-11 rounded-lg bg-[#0a1f44] px-6 py-3 font-semibold text-white hover:bg-[#12306b] disabled:opacity-50"
       >
         {loading ? "Sending request..." : "Request to Join"}
       </button>
@@ -161,7 +161,7 @@ function OnboardingPageContent() {
               `/settings/organizations/new?returnTo=${encodeURIComponent("/dashboard")}`
             )
           }
-          className="w-full border py-3 rounded-lg"
+          className="min-h-11 rounded-lg border border-slate-500 bg-white px-6 py-3 font-medium text-[#0a1f44] hover:bg-slate-50"
         >
           Create Organization
         </button>

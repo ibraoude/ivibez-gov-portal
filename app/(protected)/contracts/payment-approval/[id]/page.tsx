@@ -12,7 +12,7 @@ type Contract = {
   id: string;
   contract_number: string | null;
   title: string | null;
-  final_amount: number | null;
+  agreed_payout_amount: number | null;
   vendor_id: string | null;
   payment_status: string | null;
 };
@@ -29,7 +29,8 @@ function PaymentApprovalPage() {
   const contractId = params?.id as string;
   const { profile, loading: profileLoading } = useProfile();
   // Amounts: owner/admin org-wide, manager assigned-only, member gated
-  // out before any amount query (contracts_visible masks it regardless).
+  // out before any amount query. Amount is the agreed contractor
+  // payout (0034), never the contract total / client quote.
   const canApprovePayments = Boolean(profile?.isManager);
   const isManagerOnly = Boolean(profile?.isManagerOnly);
 
@@ -49,7 +50,7 @@ function PaymentApprovalPage() {
     if (!profile) return;
     let q = supabase
       .from("contracts_visible")
-      .select("id, contract_number, title, final_amount, vendor_id, payment_status, owner_id")
+      .select("id, contract_number, title, agreed_payout_amount, vendor_id, payment_status, owner_id")
       .eq("id", contractId);
     // Manager: assigned contracts only (also excludes view rows returned
     // because the manager is the vendor/client on someone else's contract).
@@ -110,8 +111,8 @@ function PaymentApprovalPage() {
   }
   if (!canApprovePayments) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
+      <div className="w-full min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Approve Contractor Payout</h1>
         <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-slate-600">
             Payment approvals are available to owner, admin, and manager
@@ -123,8 +124,8 @@ function PaymentApprovalPage() {
   }
   if (notFound) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
+      <div className="w-full min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Approve Contractor Payout</h1>
         <p className="mt-4 text-sm text-slate-600">
           Contract not found{isManagerOnly ? " or not assigned to you" : ""}.
         </p>
@@ -133,8 +134,8 @@ function PaymentApprovalPage() {
   }
 
   return (
-    <div className="max-w-3xl p-6 space-y-6">
-      <h1 className="text-2xl font-semibold">Approve Contractor Payout</h1>
+    <div className="w-full min-w-0 space-y-6">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Approve Contractor Payout</h1>
 
       {error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -148,9 +149,9 @@ function PaymentApprovalPage() {
         </div>
 
         <div>
-          <div className="text-xs text-gray-500">Amount</div>
+          <div className="text-xs text-gray-500">Agreed contractor payout</div>
           <div className="font-medium">
-            ${contract?.final_amount?.toLocaleString()}
+            {contract?.agreed_payout_amount != null ? `$${contract.agreed_payout_amount.toLocaleString()}` : "Not set — set the contractor cost / assignment payout on the contract first"}
           </div>
         </div>
 

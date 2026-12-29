@@ -28,7 +28,7 @@ export default function ReportDetailPage() {
       }
       const [{ data: profile }, ...adminChecks] = await Promise.all([
         supabase.from("profiles").select("role").eq("id", auth.user.id).maybeSingle(),
-        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).limit(1).maybeSingle(),
         supabase.from("platform_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
         supabase.from("app_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
       ]);
@@ -61,8 +61,8 @@ export default function ReportDetailPage() {
 
   if (denied) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-xl font-semibold">Report</h1>
+      <div className="w-full min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Report</h1>
         <div className="mt-4 rounded-xl border bg-white p-5">
           <p className="text-sm text-gray-600">
             Reports are available to owner, admin, and manager accounts only.
@@ -164,7 +164,7 @@ export default function ReportDetailPage() {
 
   return (
     <div className="bg-white rounded-xl shadow-sm p-6 space-y-6">
-      <h1 className="text-xl font-semibold">Report Snapshot</h1>
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Report Snapshot</h1>
 
       <div className="flex justify-between items-center">
         <div className="text-sm text-gray-600">
@@ -173,7 +173,7 @@ export default function ReportDetailPage() {
 
         <button
           onClick={handleDownload}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm"
+          className="px-4 py-2 bg-[#0a1f44] text-white rounded-lg hover:bg-[#12306b] text-sm"
         >
           Download JSON
         </button>

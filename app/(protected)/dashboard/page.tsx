@@ -65,7 +65,7 @@ export default async function Page() {
   const contracts: GovernmentContract[] = (data ?? []) as GovernmentContract[];
 
   return (
-    <ProtectedPage permission="viewReports">
+    <ProtectedPage permission="viewDashboard">
       <DashboardClient user={user} initialContracts={contracts} />
     </ProtectedPage>
   );

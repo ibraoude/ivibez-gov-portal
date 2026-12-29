@@ -74,6 +74,11 @@ export type ServiceRequestRow = {
   requester_email: string | null; gov_entity_type: string | null;
   gov_entity_name: string | null; description: string | null;
   client_id: string | null;
+  // 0026: exact client budget (null when only a range was given, or
+  // masked for members). Prefills the contract amount; reports track
+  // budget vs contract amount vs payout/expenses/profit.
+  budget_amount?: number | null;
+  form_data?: { budget?: string } | null;
 };
 export type CrmRow = {
   id: string; name: string | null; company: string | null;
@@ -95,7 +100,10 @@ export function sourceOptionLabel(source: ContractSourceType, row: SourceRow): s
     const r = row as ServiceRequestRow;
     const head = [r.tracking_id, r.title].filter(Boolean).join(" — ") || "Service request";
     const tail = r.gov_entity_name || r.requester_email;
-    return tail ? `${head} (${tail})` : head;
+    const budget = r.budget_amount != null
+      ? ` · budget $${Number(r.budget_amount).toLocaleString()}`
+      : r.form_data?.budget ? ` · budget ${r.form_data.budget}` : "";
+    return `${tail ? `${head} (${tail})` : head}${budget}`;
   }
   if (source === "crm") {
     const r = row as CrmRow;

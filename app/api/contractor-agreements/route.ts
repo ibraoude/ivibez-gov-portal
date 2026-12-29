@@ -165,6 +165,8 @@ async function issueAndEmail(
     }),
     template: "contractor_agreement_sent",
     organizationId: contractor.org_id,
+        relatedType: "contractor", relatedId: contractor.id,
+        recipientProfileId: contractor.profile_id ?? null,
     sentBy: a.user.id,
     sentByEmail: a.user.email ?? null,
     redactValues: [rawToken],

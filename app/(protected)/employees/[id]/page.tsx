@@ -1,8 +1,9 @@
 "use client";
 
 // Employee profile detail: photo, role/contact/employment type, timesheet
-// history and expense history for one employee. Read-only — editing,
-// timesheet entry (shared calendar) and approvals stay on /employees,
+// history and expense history for one employee. Admin actions (1099/W2
+// switch, pay rate) live here inside the opened record; timesheet entry
+// (shared calendar) and approvals stay on /employees,
 // which this page does not touch.
 // Visibility (0016): owner/admin, or the employee themselves
 // (profile_id = signed-in user) ONLY. Anyone else gets an access message
@@ -166,13 +167,40 @@ export default function EmployeeProfilePage() {
     else window.open(data.signedUrl, "_blank", "noopener,noreferrer");
   }
 
+  // Admin-only record actions (moved off the roster row).
+  async function toggleType() {
+    if (!employee || !profile?.isAdmin) return;
+    const next = employee.employment_type === "1099" ? "W2" : "1099";
+    const { error: err } = await supabase.from("employees")
+      .update({ employment_type: next }).eq("id", employee.id);
+    if (err) setError(err.message); else load();
+  }
+
+  async function setPayRate() {
+    if (!employee || !profile?.isAdmin) return;
+    const value = window.prompt(
+      `Pay rate for ${employeeNameForPrompt()} (admin-only, $/hour unless changed in DB pay_type)`,
+      pay?.pay_rate != null ? String(pay.pay_rate) : "");
+    if (value === null) return;
+    const { error: err } = await supabase.from("employee_pay").upsert({
+      employee_id: employee.id, org_id: profile.org_id,
+      pay_rate: value ? Number(value) : null, pay_type: pay?.pay_type ?? "hourly",
+      updated_by: profile.id,
+    });
+    if (err) setError(err.message); else load();
+  }
+
+  function employeeNameForPrompt() {
+    return profileDisplayName ?? (employee ? displayName(employee, "Employee") : "Employee");
+  }
+
   if (loading || (profile && !loaded)) {
     return <p className="p-8 text-slate-500">Loading…</p>;
   }
 
   if (!employee) {
     return (
-      <div className="mx-auto min-w-0 max-w-7xl">
+      <div className="w-full min-w-0">
         <PageHeader title="Employee profile" />
         <ErrorNote error={error} />
         <div className={card}>
@@ -214,7 +242,7 @@ export default function EmployeeProfilePage() {
   const employeeName = profileDisplayName ?? displayName(employee, "Employee");
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <p className="mb-4">
         {profile?.isAdmin ? (
           <Link href="/employees" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
@@ -294,6 +322,20 @@ export default function EmployeeProfilePage() {
                 </div>
               )}
             </dl>
+            {profile?.isAdmin && (
+              <p className="mt-4 flex flex-wrap gap-2" aria-label="Employee actions">
+                <button type="button" className={`${btnGhost} min-h-11`}
+                  aria-label={`Switch ${employeeName} to ${employee.employment_type === "1099" ? "W2" : "1099"}`}
+                  onClick={toggleType}>
+                  Switch to {employee.employment_type === "1099" ? "W2" : "1099"}
+                </button>
+                <button type="button" className={`${btnGhost} min-h-11`}
+                  aria-label={`Set pay rate for ${employeeName}`}
+                  onClick={setPayRate}>
+                  Set pay rate
+                </button>
+              </p>
+            )}
             {isSelf && (
               <p className="mt-4 text-sm">
                 <Link href="/my-work" className="font-semibold text-emerald-700 underline">

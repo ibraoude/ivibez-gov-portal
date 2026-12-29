@@ -39,37 +39,36 @@ export async function GET(req: NextRequest) {
       Math.max(5, Number(params.get("pageSize")) || 25)
     );
 
-    let query = svc
-      .from("email_logs")
-      .select(
-        "id,recipient,subject,template,status,provider_message_id,error,reply_to,sent_by,sent_by_email,organization_id,created_at",
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false });
-
-    if (!isPlatformAdmin) query = query.eq("organization_id", organizationId);
-    if (STATUSES.includes(status)) query = query.eq("status", status);
-    if (template) query = query.eq("template", template);
-    if (from) query = query.gte("created_at", `${from}T00:00:00.000Z`);
-    if (to) {
-      // Inclusive end date: everything before the next UTC midnight.
-      const next = new Date(`${to}T00:00:00.000Z`);
-      next.setUTCDate(next.getUTCDate() + 1);
-      query = query.lt("created_at", next.toISOString());
-    }
-    if (q) {
-      // Strip PostgREST or() syntax characters, then escape LIKE
-      // wildcards, so a search can never widen into another filter.
-      const safe = escapeFilterValue(q.replace(/[,()*]/g, " ").trim());
-      if (safe) {
-        query = query.or(
-          `recipient.ilike.%${safe}%,subject.ilike.%${safe}%`
-        );
+    const buildQuery = (cols: string) => {
+      let query = svc.from("email_logs").select(cols, { count: "exact" })
+        .order("created_at", { ascending: false });
+      if (!isPlatformAdmin) query = query.eq("organization_id", organizationId);
+      if (STATUSES.includes(status)) query = query.eq("status", status);
+      if (template) query = query.eq("template", template);
+      if (from) query = query.gte("created_at", `${from}T00:00:00.000Z`);
+      if (to) {
+        const next = new Date(`${to}T00:00:00.000Z`);
+        next.setUTCDate(next.getUTCDate() + 1);
+        query = query.lt("created_at", next.toISOString());
       }
-    }
+      if (q) {
+        const safe = escapeFilterValue(q.replace(/[,()*]/g, " ").trim());
+        if (safe) query = query.or(`recipient.ilike.%${safe}%,subject.ilike.%${safe}%`);
+      }
+      return query;
+    };
+    let query = buildQuery(
+      "id,recipient,subject,template,status,provider_message_id,error,reply_to,sent_by,sent_by_email,organization_id,created_at,related_type,related_id,crm_contact_id"
+    );
 
     const start = (page - 1) * pageSize;
-    const { data, error, count } = await query.range(start, start + pageSize - 1);
+    let { data, error, count } = await query.range(start, start + pageSize - 1);
+    if (error) {
+      // Pre-0029: related_* columns absent.
+      ({ data, error, count } = await buildQuery(
+        "id,recipient,subject,template,status,provider_message_id,error,reply_to,sent_by,sent_by_email,organization_id,created_at"
+      ).range(start, start + pageSize - 1));
+    }
     if (error) {
       console.error("[email-log] list:", error.message);
       return NextResponse.json(

@@ -171,15 +171,17 @@ function InvitationManagementPageContent() {
         setRole((p?.role ?? 'viewer') as Role);
         if (p?.org_id) setOwnOrgId(p.org_id);
 
-        const [{ data: platformAdmin }, { data: adminUser }, { data: orgRows }] =
+        const [{ data: platformAdmin }, { data: appAdmin }, { data: adminUser }, { data: orgRows }] =
           await Promise.all([
             supabase.from('platform_admins').select('user_id')
               .eq('user_id', authData.user.id).maybeSingle(),
-            supabase.from('admin_users').select('user_id')
+            supabase.from('app_admins').select('user_id')
               .eq('user_id', authData.user.id).maybeSingle(),
+            supabase.from('admin_users').select('user_id')
+              .eq('user_id', authData.user.id).limit(1).maybeSingle(),
             supabase.from('organizations').select('id, name').order('name'),
           ]);
-        const isPlatformAdmin = Boolean(platformAdmin || adminUser);
+        const isPlatformAdmin = Boolean(platformAdmin || appAdmin || adminUser);
         const visibleOrgs = ((orgRows ?? []) as Organization[]).filter(
           (o) => isPlatformAdmin || o.id === p?.org_id
         );
@@ -453,12 +455,12 @@ function InvitationManagementPageContent() {
 
   /* -------------------- render -------------------- */
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="w-full min-w-0">
       {/* Header */}
-      <header className="sticky top-0 z-20 border-b bg-white/80 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+      <header className="border-b-2 border-[#0a1f44]">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 pb-4">
           <div>
-            <h1 className="text-lg font-semibold text-gray-900">Invitation Management</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Invitation Management</h1>
             <p className="text-xs text-gray-500">
               Create, resend, revoke invitations. RLS‑safe & org‑scoped.
             </p>
@@ -482,7 +484,7 @@ function InvitationManagementPageContent() {
             {canAdmin && (
               <button
                 onClick={() => setModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0a1f44] px-3 py-2 text-sm font-medium text-white hover:bg-[#12306b]"
               >
                 <Plus className="h-4 w-4" />
                 New Invitation
@@ -493,7 +495,7 @@ function InvitationManagementPageContent() {
       </header>
 
       {/* Filters */}
-      <div className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+      <div className="w-full min-w-0 space-y-6 py-6">
         <section className="rounded-xl border bg-white p-4 shadow-sm">
           <div className="mb-3 flex items-center gap-2 text-sm font-medium text-gray-700">
             <Filter className="h-4 w-4" />
@@ -764,8 +766,8 @@ function InvitationManagementPageContent() {
                       <li key={org.id} id={`invite-org-${org.id}`} role="option"
                         aria-selected={org.id === targetOrg}
                         className={`flex min-h-11 cursor-pointer items-center px-3 py-2 ${
-                          i === orgHighlight ? 'bg-blue-50' : ''} ${
-                          org.id === targetOrg ? 'font-semibold text-blue-700' : ''}`}
+                          i === orgHighlight ? 'bg-emerald-50' : ''} ${
+                          org.id === targetOrg ? 'font-semibold text-emerald-700' : ''}`}
                         onMouseEnter={() => setOrgHighlight(i)}
                         onMouseDown={(e) => { e.preventDefault(); pickOrg(org); }}>
                         {org.name}
@@ -794,7 +796,7 @@ function InvitationManagementPageContent() {
               <button
                 onClick={handleCreate}
                 disabled={creating}
-                className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-md bg-[#0a1f44] px-3 py-2 text-sm font-medium text-white hover:bg-[#12306b] disabled:opacity-60"
               >
                 {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                 Create

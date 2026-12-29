@@ -12,7 +12,7 @@ type Contract = {
   id: string;
   contract_number: string | null;
   title: string | null;
-  final_amount: number | null;
+  agreed_payout_amount: number | null;
   payment_status: string | null;
   vendor_id: string | null;
   vendor_name: string | null;
@@ -24,7 +24,8 @@ function PaymentApprovalList() {
   const { profile, loading: profileLoading } = useProfile();
   // Payment amounts: owner/admin (org-wide) and manager (assigned
   // contracts only). Members/employees are gated out BEFORE any amount
-  // query runs; contracts_visible also masks final_amount for them.
+  // query runs. Amount shown is the AGREED CONTRACTOR PAYOUT
+  // (agreed_payout_amount, 0034) — never the contract total.
   const canApprovePayments = Boolean(profile?.isManager); // owner/admin/manager
   const isAdmin = Boolean(profile?.isAdmin);
   const isManagerOnly = Boolean(profile?.isManagerOnly);
@@ -50,7 +51,7 @@ function PaymentApprovalList() {
     const base = () => {
       let q = supabase
         .from("contracts_visible")
-        .select("id, contract_number, title, final_amount, payment_status, vendor_id, owner_id, updated_at");
+        .select("id, contract_number, title, agreed_payout_amount, payment_status, vendor_id, owner_id, updated_at");
       if (isManagerOnly) q = q.eq("owner_id", profile.id);
       return q;
     };
@@ -69,7 +70,7 @@ function PaymentApprovalList() {
         .select("id, full_name, first_name, last_name")
         .in("id", vendorIds);
       (people ?? []).forEach((person) =>
-        vendorNames.set(person.id, displayName(person, "Vendor")));
+        vendorNames.set(person.id, displayName(person, "Contractor")));
       if (isAdmin) {
         const { data: emails } = await supabase
           .from("profiles")
@@ -82,7 +83,7 @@ function PaymentApprovalList() {
     }
     const decorate = (rows: typeof all): Contract[] => rows.map((c) => ({
       ...c,
-      vendor_name: c.vendor_id ? vendorNames.get(c.vendor_id) ?? "Vendor" : null,
+      vendor_name: c.vendor_id ? vendorNames.get(c.vendor_id) ?? "Contractor" : null,
       vendor_email: c.vendor_id ? vendorEmails.get(c.vendor_id) ?? null : null,
     }));
 
@@ -90,8 +91,8 @@ function PaymentApprovalList() {
     const paidRows = decorate(paid ?? []);
     setPendingContracts(pendingRows);
     setPaidContracts(paidRows);
-    setPendingTotal(pendingRows.reduce((sum, c) => sum + (c.final_amount || 0), 0));
-    setPaidTotal(paidRows.reduce((sum, c) => sum + (c.final_amount || 0), 0));
+    setPendingTotal(pendingRows.reduce((sum, c) => sum + (c.agreed_payout_amount || 0), 0));
+    setPaidTotal(paidRows.reduce((sum, c) => sum + (c.agreed_payout_amount || 0), 0));
   }
 
   const filteredPaid = paidContracts.filter((c) => {
@@ -110,8 +111,8 @@ function PaymentApprovalList() {
   }
   if (!canApprovePayments) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <h1 className="text-2xl font-semibold">Approve Contractor Payouts</h1>
+      <div className="w-full min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Approve Contractor Payouts</h1>
         <div className="mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-slate-600">
             Payment approvals are available to owner, admin, and manager
@@ -123,9 +124,9 @@ function PaymentApprovalList() {
   }
 
   return (
-    <div className="p-6 space-y-8">
+    <div className="w-full min-w-0 space-y-8">
 
-      <h1 className="text-2xl font-semibold">
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">
         Approve Contractor Payouts
       </h1>
       <p className="mt-1 text-sm text-slate-600">Money OUT — approve payment to a contractor/vendor after their completion is approved. Client invoices (money IN) are under Billing — Client Invoices.</p>
@@ -143,7 +144,7 @@ function PaymentApprovalList() {
         </div>
 
         <div className="rounded-xl border p-4 bg-white">
-          <div className="text-sm text-gray-500">Pending Amount</div>
+          <div className="text-sm text-gray-500">Pending agreed payout</div>
           <div className="text-2xl font-semibold">
             ${pendingTotal.toLocaleString()}
           </div>
@@ -171,7 +172,7 @@ function PaymentApprovalList() {
           <thead className="bg-gray-50 text-left">
             <tr>
               <th scope="col" className="px-4 py-3">Contract</th>
-              <th scope="col" className="px-4 py-3">Vendor</th>
+              <th scope="col" className="px-4 py-3">Contractor</th>
               <th scope="col" className="px-4 py-3">Amount</th>
               <th scope="col" className="px-4 py-3">Status</th>
               <th scope="col" className="px-4 py-3 text-right"><span className="sr-only">Actions</span></th>
@@ -212,7 +213,7 @@ function PaymentApprovalList() {
                   </td>
 
                   <td className="px-4 py-3">
-                    ${c.final_amount?.toLocaleString()}
+                    {c.agreed_payout_amount != null ? `$${c.agreed_payout_amount.toLocaleString()}` : "Not set"}
                   </td>
 
                   <td className="px-4 py-3">
@@ -223,7 +224,7 @@ function PaymentApprovalList() {
 
                     <Link
                       href={`/contracts/payment-approval/${c.id}`}
-                      className="text-blue-600 hover:underline"
+                      className="text-emerald-700 hover:underline"
                     >
                       Approve Payment
                     </Link>
@@ -278,7 +279,7 @@ function PaymentApprovalList() {
 
               <tr>
                 <th scope="col" className="px-4 py-3">Contract</th>
-                <th scope="col" className="px-4 py-3">Vendor</th>
+                <th scope="col" className="px-4 py-3">Contractor</th>
                 <th scope="col" className="px-4 py-3">Amount</th>
                 <th scope="col" className="px-4 py-3">Status</th>
               </tr>
@@ -319,7 +320,7 @@ function PaymentApprovalList() {
                     </td>
 
                     <td className="px-4 py-3">
-                      ${c.final_amount?.toLocaleString()}
+                      {c.agreed_payout_amount != null ? `$${c.agreed_payout_amount.toLocaleString()}` : "Not set"}
                     </td>
 
                     <td className="px-4 py-3">

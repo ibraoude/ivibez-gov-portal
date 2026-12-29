@@ -2,13 +2,14 @@
 
 // Client portal: own contracts, service requests, billing/payment status,
 // messages and documents, plus a request-service form.
-// Scoping: contracts by client_id = user OR org_id = profile org;
-// service_requests by submitted_by / user_id / client_id / requester_email.
-// RLS is the real gate. NOTE (schema as of 0005): there is no invoices
-// table — billing below is contracts.final_amount/payment_status plus
-// contract_payments rows when RLS returns them (currently vendor/manager
-// only), and inbox_messages is manager-only, so a client-role user may
-// see those two sections empty until migration 0006 widens those policies.
+// Scoping: contracts via contracts_visible by client_id = user only
+// (0034: final_amount/contractor cost/budget/profit are masked NULL
+// for clients — the client sees their quote/invoice amounts, never
+// the internal contract total or contractor payout);
+// service_requests by submitted_by / user_id / client_id / requester_email;
+// messages by claimed inbox profile_id (0031 own-row RLS). RLS is the
+// real gate. New requests go through /api/client/service-request so
+// they also create a linked inbox message + CRM lead/contact.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -21,7 +22,7 @@ import ContractProgress from "@/app/components/contracts/ContractProgress";
 type Contract = {
   id: string; contract_number: string | null; tracking_id: string | null;
   title: string | null; description: string | null; status: string | null;
-  payment_status: string | null; final_amount: number | null;
+  payment_status: string | null;
   progress_percentage: number | null; period_start: string | null;
   period_end: string | null; created_at: string | null;
 };
@@ -31,16 +32,20 @@ type ServiceRequest = {
   admin_status: string | null; created_at: string | null;
   form_data: Record<string, unknown> | null;
 };
-type Payment = {
-  id: string; contract_id: string | null; amount: number | null;
-  payment_status: string | null; payment_method: string | null;
-  paid_at: string | null; created_at: string | null;
+type Invoice = {
+  id: string; invoice_number: string | null; status: string | null;
+  total_cents: number | null; balance_due_cents: number | null;
+  due_date: string | null; created_at: string | null;
 };
 type Message = {
   id: string; subject: string | null; service: string | null;
   message: string; status: string; created_at: string | null;
 };
 type Doc = { id: string; title: string; kind: string; url: string | null; created_at: string | null };
+type Proposal = {
+  id: string; title: string | null; status: string | null;
+  client_approval_status: string | null; created_at: string | null;
+};
 
 const escLike = (v: string) => v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 const httpUrl = (v: string | null | undefined) => (v && /^https?:\/\//i.test(v) ? v : null);
@@ -60,9 +65,10 @@ export default function ClientPortalPage() {
   const { profile, loading } = useProfile();
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
-  const [payments, setPayments] = useState<Payment[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [error, setError] = useState("");
@@ -76,11 +82,11 @@ export default function ClientPortalPage() {
 
   const load = useCallback(async () => {
     if (!profile) return;
-    const contractQuery = profile.org_id
-      ? supabase.from("contracts").select("*")
-          .or(`client_id.eq.${profile.id},org_id.eq.${profile.org_id}`)
-      : supabase.from("contracts").select("*").eq("client_id", profile.id);
-    const reqBase = () => supabase.from("service_requests").select("*");
+    const contractQuery = supabase.from("contracts_visible")
+      .select("id,contract_number,tracking_id,title,description,status,payment_status,progress_percentage,period_start,period_end,created_at")
+      .eq("client_id", profile.id);
+    const reqBase = () => supabase.from("service_requests_visible")
+      .select("id,tracking_id,title,description,gov_type,status,admin_status,created_at,form_data");
     const [c, r1, r2, r3, r4, m] = await Promise.all([
       contractQuery.order("created_at", { ascending: false }),
       reqBase().eq("submitted_by", profile.id),
@@ -89,11 +95,11 @@ export default function ClientPortalPage() {
       profile.email
         ? reqBase().ilike("requester_email", escLike(profile.email))
         : Promise.resolve({ data: [], error: null }),
-      profile.email
-        ? supabase.from("inbox_messages").select("*")
-            .ilike("email", escLike(profile.email))
-            .order("created_at", { ascending: false }).limit(50)
-        : Promise.resolve({ data: [], error: null }),
+      // Own messages by claimed profile link (0031 own-row RLS);
+      // email match kept for rows RLS lets through pre-claim.
+      supabase.from("inbox_messages").select("*")
+        .eq("profile_id", profile.id)
+        .order("created_at", { ascending: false }).limit(50),
     ]);
     if (c.error) setError(c.error.message); else setError("");
     const ownContracts: Contract[] = c.data ?? [];
@@ -105,17 +111,89 @@ export default function ClientPortalPage() {
     // Messages: RLS may return none for client role today — empty state, no error banner.
     setMessages(m.error ? [] : (m.data ?? []));
 
+    // Proposals + shared documents claimed by email / linked to the
+    // account (signed-link parity: what the link showed, the portal
+    // shows). Proposals come from proposals_client_visible (0031):
+    // own rows only (profile id or email match, decided in the view),
+    // client-safe columns only — never notes/estimated/awarded value.
+    // The base proposals table has no client SELECT policy after 0031,
+    // so a direct PostgREST query cannot reach internal columns.
+    // Pre-0031 fallback: same safe columns off the base table (the old
+    // proposals_client_select policy still scopes rows there).
+    {
+      const propCols = "id,title,status,client_approval_status,created_at";
+      // 0031 document visibility columns, pre-migration fallback.
+      // RLS enforces hidden rows never return; flag rechecked below,
+      // storage-backed attachments open via the download route.
+      const docCols = "id,title,doc_type,file_url,created_at,client_visible,storage_path";
+      const docColsLegacy = "id,title,doc_type,file_url,created_at";
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const docsQuery = async (apply: (q: any) => any) => {
+        let r = await apply(supabase.from("client_documents").select(docCols));
+        if (r.error) r = await apply(supabase.from("client_documents").select(docColsLegacy));
+        return r;
+      };
+      const [propView, docsByClient, docsByEmail] = await Promise.all([
+        supabase.from("proposals_client_visible").select(propCols)
+          .order("created_at", { ascending: false }),
+        docsQuery((q) => q.eq("client_id", profile.id)),
+        profile.email
+          ? docsQuery((q) => q.ilike("client_email", escLike(profile.email as string)))
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+      const propMap = new Map<string, Proposal>();
+      if (!propView.error) {
+        for (const row of (propView.data ?? []) as Proposal[]) propMap.set(row.id, row);
+      } else if (/does not exist|schema cache|relation/i.test(propView.error.message)) {
+        const [byProfile, byEmail] = await Promise.all([
+          supabase.from("proposals").select(propCols).eq("client_profile_id", profile.id),
+          profile.email
+            ? supabase.from("proposals").select(propCols)
+                .ilike("client_email", escLike(profile.email))
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        for (const r of [byProfile, byEmail]) {
+          if (!r.error) for (const row of (r.data ?? []) as Proposal[]) propMap.set(row.id, row);
+        }
+      }
+      setProposals([...propMap.values()]);
+      const sharedDocs: Doc[] = [];
+      const seenDoc = new Set<string>();
+      for (const r of [docsByClient, docsByEmail]) {
+        if (r.error) continue;
+        for (const d of (r.data ?? []) as { id: string; title: string; doc_type: string | null; file_url: string | null; created_at: string | null; client_visible?: boolean | null; storage_path?: string | null }[]) {
+          if (seenDoc.has(d.id)) continue;
+          seenDoc.add(d.id);
+          if (d.client_visible === false) continue; // hidden by admin (0031)
+          sharedDocs.push({ id: `s-${d.id}`, title: d.title, kind: d.doc_type || "shared document",
+            url: httpUrl(d.file_url) ?? (d.storage_path ? `/api/client-documents/${d.id}/download` : null),
+            created_at: d.created_at });
+        }
+      }
+      // Merge with contract docs loaded below via functional update.
+      setDocs((prev) => {
+        const ids = new Set(prev.map((d) => d.id));
+        return [...sharedDocs.filter((d) => !ids.has(d.id)), ...prev];
+      });
+    }
+
+    // Own invoices only (client_profile_id = me; RLS same). Contractor
+    // payouts (contract_payments) are internal and never client data.
+    {
+      const { data: inv } = await supabase.from("invoices")
+        .select("id,invoice_number,status,total_cents,balance_due_cents,due_date,created_at")
+        .eq("client_profile_id", profile.id)
+        .order("created_at", { ascending: false });
+      setInvoices((inv ?? []) as Invoice[]);
+    }
     const ids = ownContracts.map((x) => x.id);
     if (ids.length) {
-      const [p, d1, d2] = await Promise.all([
-        supabase.from("contract_payments").select("*").in("contract_id", ids)
-          .order("created_at", { ascending: false }),
+      const [d1, d2] = await Promise.all([
         supabase.from("contract_completion_documents").select("*").in("contract_id", ids)
           .order("created_at", { ascending: false }),
         supabase.from("contract_deliverables").select("*").in("contract_id", ids)
           .order("created_at", { ascending: false }),
       ]);
-      setPayments(p.error ? [] : (p.data ?? []));
       const merged: Doc[] = [
         ...(d1.error ? [] : (d1.data ?? []).map((d: { id: string; file_name: string | null; document_type: string | null; file_url: string | null; file_path: string | null; created_at: string | null }): Doc => ({
           id: `c-${d.id}`, title: d.file_name || "Document",
@@ -127,8 +205,8 @@ export default function ClientPortalPage() {
           kind: "deliverable", url: httpUrl(d.file_path), created_at: d.created_at,
         }))),
       ];
-      setDocs(merged);
-    } else { setPayments([]); setDocs([]); }
+      setDocs((prev) => [...prev.filter((d) => d.id.startsWith("s-")), ...merged]);
+    }
   }, [profile]);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
@@ -149,38 +227,53 @@ export default function ClientPortalPage() {
   const shownMessages = messages.filter((m) => match(m.subject, m.service, m.message));
   const shownDocs = docs.filter((d) => match(d.title, d.kind));
   const statuses = [...new Set([...contracts, ...requests].map((x) => x.status).filter(Boolean))] as string[];
-  const outstanding = contracts
-    .filter((c) => (c.payment_status ?? "").toLowerCase() !== "paid")
-    .reduce((s, c) => s + Number(c.final_amount ?? 0), 0);
+  const outstanding = invoices
+    .filter((i) => ["sent", "viewed", "partially_paid", "overdue"].includes(i.status ?? ""))
+    .reduce((sum, i) => sum + Number(i.balance_due_cents ?? 0) / 100, 0);
 
   async function submitRequest(e: React.FormEvent) {
     e.preventDefault();
     if (!profile || busy) return;
     setBusy(true); setError(""); setNotice("");
-    const trackingId = `REQ-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const { error: err } = await supabase.from("service_requests").insert({
-      org_id: profile.org_id, gov_type: form.gov_type,
-      submitted_by: profile.id, user_id: profile.id, client_id: profile.id,
-      requester_email: profile.email, title: form.title.trim(),
-      description: form.description.trim(), status: "pending",
-      admin_status: "submitted", awarded: false, tracking_id: trackingId,
-      form_data: {
-        source: "client_portal", service: form.service,
-        location: form.location || null, preferred_start: form.preferred_start || null,
-      },
-    });
-    setBusy(false);
-    if (err) { setError(err.message); return; }
-    setNotice(`Request received. Your tracking ID is ${trackingId}.`);
-    setForm({ ...form, title: "", location: "", preferred_start: "", description: "" });
-    load();
+    // Via the API, not a direct insert: the server also files the
+    // dashboard Inbox message + CRM lead/contact linked to the
+    // request and notifies staff (a direct insert did none of that).
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      const res = await fetch("/api/client/service-request", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          title: form.title.trim(), service: form.service,
+          gov_type: form.gov_type, location: form.location || null,
+          preferred_start: form.preferred_start || null,
+          description: form.description.trim(),
+        }),
+      });
+      const result = await res.json().catch(() => null);
+      setBusy(false);
+      if (!res.ok || !result?.ok) {
+        setError(result?.error || "Could not save your request. Please try again.");
+        return;
+      }
+      setNotice(`Request received. Your tracking ID is ${result.tracking_id}.`);
+      setForm({ ...form, title: "", location: "", preferred_start: "", description: "" });
+      load();
+    } catch {
+      setBusy(false);
+      setError("Could not save your request. Please try again.");
+    }
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  if (!profile) return <div className="mx-auto max-w-3xl p-6"><Empty text="Sign in to see your client portal." /></div>;
+  if (!profile) return <div className="w-full min-w-0"><Empty text="Sign in to see your client portal." /></div>;
 
   return (
-    <div className="mx-auto max-w-7xl p-4 sm:p-6">
+    <div className="w-full min-w-0">
       <PageHeader title="Client portal"
         sub="Your contracts, service requests, billing, messages and documents." />
       <ErrorNote error={error} />
@@ -219,7 +312,6 @@ export default function ClientPortalPage() {
                         <span className="font-semibold text-[#0a1f44]">{c.title || c.contract_number || "Contract"}</span>
                         {c.status && <Badge text={c.status} />}
                         {c.payment_status && <Badge text={c.payment_status} />}
-                        <span className="ml-auto font-semibold">{money(c.final_amount)}</span>
                       </div>
                       <p className="mt-1 text-xs text-slate-500">
                         {[c.contract_number, c.tracking_id,
@@ -292,44 +384,46 @@ export default function ClientPortalPage() {
                 </ul>}
           </section>
 
+          {proposals.length > 0 && (
+            <section className={card} aria-labelledby="client-proposals">
+              <h2 id="client-proposals" className="font-bold text-[#0a1f44]">Proposals shared with you</h2>
+              <ul className="mt-4 space-y-3">
+                {proposals.map((p) => (
+                  <li key={p.id} className="flex flex-wrap items-center gap-2 rounded border border-slate-200 p-4">
+                    <span className="font-semibold text-[#0a1f44]">{p.title || "Proposal"}</span>
+                    {p.status && <Badge text={p.status} />}
+                    {p.client_approval_status && <Badge text={`client ${p.client_approval_status}`} />}
+                    <span className="ml-auto text-xs text-slate-500">{fmtDate(p.created_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className={card} aria-labelledby="client-billing">
             <div className="flex flex-wrap items-center gap-2"><h2 id="client-billing" className="font-bold text-[#0a1f44]">Invoices &amp; payments</h2><Link href="/client/invoices" className="ml-auto text-sm text-emerald-700 underline">View &amp; pay invoices</Link></div>
-            {contracts.length === 0 && payments.length === 0
-              ? <Empty text="No billing yet. Contract amounts and payment status will appear here." />
+            {invoices.length === 0
+              ? <Empty text="No invoices yet. Your invoices and balances will appear here." />
               : <>
                   <div tabIndex={0} role="region" aria-label="Scrollable billing table" className="mt-3 overflow-x-auto">
                     <table className="w-full text-left text-sm">
-                      <caption className="sr-only">Contract billing and payment status</caption>
+                      <caption className="sr-only">Your invoices and balances</caption>
                       <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                        <th scope="col" className="px-3 py-2">Contract</th>
-                        <th scope="col" className="px-3 py-2">Amount</th>
-                        <th scope="col" className="px-3 py-2">Payment status</th>
+                        <th scope="col" className="px-3 py-2">Invoice</th>
+                        <th scope="col" className="px-3 py-2">Balance due</th>
+                        <th scope="col" className="px-3 py-2">Status</th>
                       </tr></thead>
                       <tbody>
-                        {shownContracts.map((c) => (
-                          <tr key={c.id} className="border-b">
-                            <td className="px-3 py-2">{c.contract_number || c.title || c.tracking_id || "—"}</td>
-                            <td className="px-3 py-2">{money(c.final_amount)}</td>
-                            <td className="px-3 py-2">{c.payment_status ? <Badge text={c.payment_status} /> : "—"}</td>
+                        {invoices.map((i) => (
+                          <tr key={i.id} className="border-b">
+                            <td className="px-3 py-2">{i.invoice_number || "Invoice"}</td>
+                            <td className="px-3 py-2">{money(Number(i.balance_due_cents ?? 0) / 100)}</td>
+                            <td className="px-3 py-2">{i.status ? <Badge text={i.status} /> : "—"}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                  {payments.length > 0 && (
-                    <ul className="mt-4 space-y-2 text-sm">
-                      {payments.map((p) => (
-                        <li key={p.id} className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold">{money(p.amount)}</span>
-                          {p.payment_status && <Badge text={p.payment_status} />}
-                          <span className="text-xs text-slate-500">
-                            {[p.payment_method, p.paid_at ? `paid ${fmtDate(p.paid_at)}` : fmtDate(p.created_at)]
-                              .filter(Boolean).join(" · ")}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                 </>}
           </section>
 

@@ -5,6 +5,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { membershipApprovedEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
 import { isUuid } from "@/lib/security/validate";
+import { createNotifications } from "@/lib/notifications/create";
 import { captureError } from "@/lib/monitoring";
 
 // Membership requests admin API.
@@ -22,10 +23,12 @@ import { captureError } from "@/lib/monitoring";
 // Fix: authenticate the caller, verify authorization server-side, then
 // read/write with the service role, explicitly scoped:
 //   - platform admin  -> pending requests for ALL organizations
-//   - org owner/admin/manager -> pending requests for their org only
+//   - org owner/admin -> pending requests for their org only
+//     (manager removed: unassigned queue is admin-only, matching nav;
+//     RLS tightened the same way in migration 0030)
 //   - anyone else -> 403 with a clear message (never a silent empty list)
 
-const MANAGER_ROLES = ["owner", "admin", "manager"];
+const MANAGER_ROLES = ["owner", "admin"]; // name kept; manager no longer reviews the unassigned queue
 
 async function authorize(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
@@ -67,7 +70,7 @@ function forbidden(profile: any) {
     {
       error:
         `Your account (role: ${profile?.role ?? "none"}, organization: ${profile?.org_id ? "attached" : "not attached"}) ` +
-        "cannot review membership requests. You must be a platform admin, or an owner/admin/manager of the organization. " +
+        "cannot review membership requests. You must be a platform admin, or an owner/admin of the organization. " +
         "Run migration 0010 in this Supabase project to register the platform admin, then sign out and back in.",
     },
     { status: 403 }
@@ -123,7 +126,7 @@ export async function GET(req: NextRequest) {
           id: r.id,
           user_id: r.user_id,
           org_id: r.org_id,
-          org_name: orgById.get(r.org_id)?.name ?? "Unknown organization",
+          org_name: (orgById.get(r.org_id) as any)?.name ?? "Unknown organization",
           requested_at: r.requested_at,
           status: r.status ?? "pending",
           notify_status: r.notify_status ?? null,
@@ -161,6 +164,16 @@ export async function POST(req: NextRequest) {
     }
     if ((request.status ?? "pending") !== "pending") {
       return NextResponse.json({ error: `Request already ${request.status}` }, { status: 409 });
+    }
+    if (action === "approve" && request.user_id) {
+      const { data: existingProfile } = await svc
+        .from("profiles").select("org_id, role").eq("id", request.user_id).maybeSingle();
+      if (existingProfile?.org_id && existingProfile.org_id !== request.org_id) {
+        return NextResponse.json(
+          { error: "This account already belongs to another organization; approving would move and downgrade it. Remove them there first." },
+          { status: 409 }
+        );
+      }
     }
 
     const now = new Date().toISOString();
@@ -203,22 +216,59 @@ export async function POST(req: NextRequest) {
           { status: 500 }
         );
       }
+      // Member identity: link/create the employee record so My Work,
+      // timesheets and expenses work immediately (vendor invites
+      // already create the contractor record; this was missing here).
+      try {
+        const { data: linkedEmp } = await svc
+          .from("employees").select("id").eq("profile_id", request.user_id).maybeSingle();
+        if (!linkedEmp) {
+          const email = String(requester?.email ?? "").trim().toLowerCase();
+          let unlinked: any = null;
+          if (email) {
+            const { data } = await svc.from("employees").select("id")
+              .eq("org_id", request.org_id).ilike("email", email.replace(/[%_\\]/g, "\\$&"))
+              .is("profile_id", null).order("created_at", { ascending: true })
+              .limit(1).maybeSingle();
+            unlinked = data;
+          }
+          if (unlinked) {
+            await svc.from("employees").update({ profile_id: request.user_id })
+              .eq("id", unlinked.id).is("profile_id", null);
+          } else {
+            const name =
+              requester?.full_name ||
+              `${requester?.first_name ?? ""} ${requester?.last_name ?? ""}`.trim() ||
+              requester?.email || "Employee";
+            await svc.from("employees").insert({
+              org_id: request.org_id, profile_id: request.user_id,
+              full_name: name, email: requester?.email ?? null,
+              employment_type: "1099", role: "employee", created_by: user.id,
+            });
+          }
+        }
+      } catch (e: any) {
+        console.error("[membership-requests] employee record:", e?.message);
+      }
     }
 
     // In-app notification + (on approve) email to the requester. Best
     // effort: the decision itself is already saved.
     if (request.user_id) {
-      const { error: nErr } = await svc.from("notifications").insert({
-        user_id: request.user_id,
-        org_id: request.org_id,
+      await createNotifications(svc, {
+        orgId: request.org_id,
+        userIds: [request.user_id],
         title: action === "approve" ? "Membership approved" : "Membership request declined",
         body:
           action === "approve"
             ? `You are now a member of ${org?.name ?? "the organization"}.`
             : `Your request to join ${org?.name ?? "the organization"} was declined.`,
         link: action === "approve" ? "/dashboard" : "/dashboard/onboarding",
+        type: action === "approve" ? "membership_approved" : "membership_declined",
+        relatedType: "membership_request",
+        relatedId: request.id,
+        actorId: user.id,
       });
-      if (nErr) console.error("[membership-requests] notification:", nErr.message);
     }
     let emailStatus: string | null = null;
     if (action === "approve" && requester?.email) {
@@ -229,6 +279,9 @@ export async function POST(req: NextRequest) {
         organizationId: request.org_id ?? null,
         sentBy: user.id,
         sentByEmail: user.email ?? null,
+        relatedType: "membership_request",
+        relatedId: request.id,
+        recipientProfileId: request.user_id ?? null,
       }).catch((e: any) => {
         console.error("[membership-requests] approval email:", e?.message ?? e);
         return "failed";

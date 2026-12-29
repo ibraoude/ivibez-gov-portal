@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
-export type Role = "admin" | "manager" | "client" | "auditor";
+export type Role =
+  | "owner" | "admin" | "manager" | "member"
+  | "client" | "vendor" | "auditor" | "viewer";
 
 export interface AppUser {
   id: string;
@@ -41,7 +43,7 @@ export function useAuth() {
       setUser({
         id: authUser.id,
         email: authUser.email!,
-        role: (profile?.role ?? "client") as Role,
+        role: (profile?.role ?? "viewer") as Role, // unknown profile is not a client
         org_id: profile?.org_id ?? null,
       });
 

@@ -55,7 +55,7 @@ export async function approveSubmission(
 
   const { data: contract } = await supabase
     .from("contracts_visible")
-    .select("id, vendor_id, final_amount")
+    .select("id, vendor_id, agreed_payout_amount")
     .eq("id", contractId)
     .single();
 
@@ -69,13 +69,21 @@ export async function approveSubmission(
     .eq("contract_id", contractId)
     .maybeSingle();
 
+  if (!existingPayment && contract.agreed_payout_amount == null) {
+    // 0034: never fall back to the contract total — the contractor
+    // reads their own payment row. Admin must set contractor cost /
+    // assignment payout first.
+    throw new Error(
+      "Set the contractor cost / assignment payout on the contract before approving payment — the payment amount is the contractor's agreed payout, not the contract total."
+    );
+  }
   if (!existingPayment) {
     const { error: paymentError } = await supabase
       .from("contract_payments")
       .insert({
         contract_id: contract.id,
         vendor_id: contract.vendor_id,
-        amount: contract.final_amount,
+        amount: contract.agreed_payout_amount,
         payment_status: "pending"
       });
 

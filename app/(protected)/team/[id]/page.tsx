@@ -110,7 +110,7 @@ export default function TeamMemberProfilePage() {
     setLinked(links);
 
     // Activity: managers only (audit_logs RLS enforces the same).
-    if (profile.isManager) {
+    if (profile.isAdmin) { // audit metadata can carry org-wide PII/dollars
       const { data: logs } = await supabase
         .from("audit_logs")
         .select("id, action, table_name, created_at")
@@ -139,7 +139,7 @@ export default function TeamMemberProfilePage() {
 
   if (!member) {
     return (
-      <div className="mx-auto min-w-0 max-w-7xl">
+      <div className="w-full min-w-0">
         <PageHeader title="Team member profile" />
         <ErrorNote error={error} />
         <div className={card}>
@@ -160,7 +160,7 @@ export default function TeamMemberProfilePage() {
   const isSelf = profile?.id === member.id;
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <p className="mb-4">
         <Link href="/team" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
           ← Back to team
@@ -242,7 +242,7 @@ export default function TeamMemberProfilePage() {
         </div>
       </div>
 
-      {profile?.isManager && (
+      {profile?.isAdmin && (
         <section
           aria-labelledby="member-activity"
           tabIndex={0}

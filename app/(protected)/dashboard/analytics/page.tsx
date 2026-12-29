@@ -37,7 +37,7 @@ type Contract = {
 /* =========================
    Helpers
    ========================= */
-const COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#94a3b8'];
+const COLORS = ['#047857', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#94a3b8'];
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
@@ -63,7 +63,7 @@ const STATUS_OPTIONS = ['active', 'completed', 'cancelled', 'on_hold', 'pending'
    ========================= */
 export default function AnalyticsPage() {
   return (
-    <ProtectedPage permission="viewReports">
+    <ProtectedPage permission="viewAnalytics">
       <AnalyticsPageContent />
     </ProtectedPage>
   );
@@ -197,8 +197,8 @@ function AnalyticsPageContent() {
      ========================= */
   if (loading) {
     return (
-      <div className="p-6 space-y-6">
-        <h1 className="text-2xl font-bold">Dashboard / Analytics</h1>
+      <div className="w-full min-w-0 space-y-6">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Dashboard / Analytics</h1>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
           <SkeletonCard />
           <SkeletonCard />
@@ -219,8 +219,8 @@ function AnalyticsPageContent() {
 
   if (loadError) {
     return (
-      <div className="p-6 space-y-4">
-        <h1 className="text-2xl font-bold">Dashboard / Analytics</h1>
+      <div className="w-full min-w-0 space-y-4">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Dashboard / Analytics</h1>
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">
           <div className="font-semibold">Could not load analytics</div>
           <div className="text-sm">{loadError}</div>
@@ -237,8 +237,8 @@ function AnalyticsPageContent() {
 
   if (contracts.length === 0) {
     return (
-      <div className="p-6 space-y-6">
-        <h1 className="text-2xl font-bold">Dashboard / Analytics</h1>
+      <div className="w-full min-w-0 space-y-6">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Dashboard / Analytics</h1>
         <div className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="text-gray-700">No contracts found.</div>
           <div className="text-sm text-gray-500">Add contracts to see analytics.</div>
@@ -254,10 +254,10 @@ function AnalyticsPageContent() {
   }
 
   return (
-    <div className="p-6 space-y-8">
+    <div className="w-full min-w-0 space-y-8">
       <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Dashboard / Analytics</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Dashboard / Analytics</h1>
           <p className="text-sm text-gray-500">Key performance indicators and trends across your contracts.</p>
         </div>
 
@@ -305,7 +305,7 @@ function AnalyticsPageContent() {
 
       {/* ================= KPI CARDS ================= */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-4">
-        <KpiCard title="Total Contracts" value={totalContracts.toLocaleString()} color="bg-blue-50" />
+        <KpiCard title="Total Contracts" value={totalContracts.toLocaleString()} color="bg-emerald-50" />
         <KpiCard title="Active Contracts" value={activeContracts.toLocaleString()} color="bg-green-50" />
         <KpiCard title="Total Value" value={currency.format(totalValue)} color="bg-purple-50" />
         <KpiCard title="Completion Rate" value={`${completionRate}%`} color="bg-orange-50" />
@@ -320,7 +320,7 @@ function AnalyticsPageContent() {
             <XAxis dataKey="month" />
             <YAxis tickFormatter={(v) => currency.format(v)} />
             <Tooltip formatter={(val: any) => currency.format(val)} />
-            <Line type="monotone" dataKey="revenue" stroke="#3b82f6" strokeWidth={3} dot={{ r: 2 }} />
+            <Line type="monotone" dataKey="revenue" stroke="#047857" strokeWidth={3} dot={{ r: 2 }} />
           </LineChart>
         </ResponsiveContainer>
         </div>

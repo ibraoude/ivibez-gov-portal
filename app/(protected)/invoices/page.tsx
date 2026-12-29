@@ -801,10 +801,10 @@ export default function InvoicesPage() {
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  if (!profile) return <div className="mx-auto max-w-3xl p-6"><Empty text="Sign in to see invoices." /></div>;
+  if (!profile) return <div className="w-full min-w-0"><Empty text="Sign in to see invoices." /></div>;
   if (!canUse) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="w-full min-w-0">
         <PageHeader title="Invoices" />
         <Empty text="Invoices are available to owners, admins, and managers (assigned invoices only). If you need an invoice, ask an admin." />
       </div>
@@ -812,7 +812,7 @@ export default function InvoicesPage() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl p-4 sm:p-6">
+    <div className="w-full min-w-0">
       <PageHeader
         title={managerOnly ? "Assigned invoices" : "Billing — Client Invoices"}
         sub={managerOnly

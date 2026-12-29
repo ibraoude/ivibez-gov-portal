@@ -57,8 +57,8 @@ export default function AuditPage() {
   // ===== Render states (early returns AFTER hooks are safe) =====
   if (loading) {
     return (
-      <div className="p-6">
-        <h1 className="mb-4 text-xl font-semibold">Audit History</h1>
+      <div className="w-full min-w-0">
+        <h1 className="mb-4 text-2xl font-bold tracking-tight text-[#0a1f44]">Audit History</h1>
         <div className="space-y-2">
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="h-16 w-full animate-pulse rounded border bg-gray-50" />
@@ -70,8 +70,8 @@ export default function AuditPage() {
 
   if (errorMsg) {
     return (
-      <div className="p-6">
-        <h1 className="mb-4 text-xl font-semibold">Audit History</h1>
+      <div className="w-full min-w-0">
+        <h1 className="mb-4 text-2xl font-bold tracking-tight text-[#0a1f44]">Audit History</h1>
         <div className="rounded border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
           {errorMsg}
         </div>
@@ -80,8 +80,8 @@ export default function AuditPage() {
   }
 
   return (
-    <div className="p-6">
-      <h1 className="mb-4 text-xl font-semibold">Audit History</h1>
+    <div className="w-full min-w-0">
+      <h1 className="mb-4 text-2xl font-bold tracking-tight text-[#0a1f44]">Audit History</h1>
 
       {logs.length === 0 ? (
         <div className="rounded border bg-white p-4 text-sm text-gray-600">No audit entries yet.</div>

@@ -27,7 +27,7 @@ type Expense = {
   id: string; org_id: string | null; employee_id: string | null;
   profile_id: string | null; expense_date: string; category: string | null;
   vendor: string | null; amount: number; description: string | null;
-  receipt_url: string | null; status: string;
+  receipt_url: string | null; status: string; contract_id?: string | null;
   submitted_at: string | null; approved_by: string | null;
   approved_at: string | null; reimbursed_at: string | null;
 };
@@ -98,7 +98,9 @@ export default function ExpensesPage() {
   const [form, setForm] = useState({
     expense_date: new Date().toISOString().slice(0, 10),
     category: "Supplies", vendor: "", amount: "", description: "", receipt_url: "",
+    contract_id: "",
   });
+  const [contractOptions, setContractOptions] = useState<{ id: string; contract_number: string | null; title: string | null }[]>([]);
 
   const load = useCallback(async () => {
     if (!profile) return;
@@ -122,6 +124,12 @@ export default function ExpensesPage() {
       setError("");
       setMine(data ?? []);
     }
+
+    // Contract picker (0026 cost attribution). contracts_visible is
+    // RLS-scoped; no amounts selected, so employees see no dollars.
+    const { data: contractRows } = await supabase.from("contracts_visible")
+      .select("id,contract_number,title").order("created_at", { ascending: false }).limit(200);
+    setContractOptions(contractRows ?? []);
 
     if (profile.isManager && !err) {
       const { data: pending } = await supabase.from("expenses").select("*")
@@ -187,7 +195,7 @@ export default function ExpensesPage() {
 
   function resetForm() {
     setEditingId(null);
-    setForm((f) => ({ ...f, vendor: "", amount: "", description: "", receipt_url: "" }));
+    setForm((f) => ({ ...f, vendor: "", amount: "", description: "", receipt_url: "", contract_id: "" }));
     clearReceiptSelection();
     setRemovedReceiptPath(null);
     setFormError("");
@@ -281,6 +289,7 @@ export default function ExpensesPage() {
         amount,
         description: form.description || null,
         receipt_url: receiptValue,
+        contract_id: form.contract_id || null,
       };
       let err: { message: string } | null = null;
       if (editingId) {
@@ -384,7 +393,7 @@ export default function ExpensesPage() {
     receiptMissing(amountNum, receiptFile ? receiptFile.name : form.receipt_url);
 
   return (
-    <div className="mx-auto max-w-7xl p-6">
+    <div className="w-full min-w-0">
       <PageHeader
         title="Expenses"
         sub={`Your expense drafts and submissions. A receipt upload is required over $${RECEIPT_THRESHOLD}. Another manager approves — no self-approval.`}
@@ -496,6 +505,7 @@ export default function ExpensesPage() {
                                     amount: String(x.amount),
                                     description: x.description ?? "",
                                     receipt_url: x.receipt_url ?? "",
+                                    contract_id: x.contract_id ?? "",
                                   });
                                   clearReceiptSelection();
                                   setRemovedReceiptPath(null);
@@ -624,6 +634,17 @@ export default function ExpensesPage() {
             aria-invalid={showReceiptError || undefined}
             aria-describedby={showReceiptError ? "expense-receipt-error" : undefined}
             onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+          <label htmlFor="expense-contract" className={label}>Contract (optional, for profit tracking)</label>
+          <select id="expense-contract" className={input}
+            value={form.contract_id}
+            onChange={(e) => setForm({ ...form, contract_id: e.target.value })}>
+            <option value="">Not linked to a contract</option>
+            {contractOptions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {[c.contract_number, c.title].filter(Boolean).join(" — ") || "Contract"}
+              </option>
+            ))}
+          </select>
           <label htmlFor="expense-description" className={label}>Description</label>
           <input id="expense-description" className={input}
             value={form.description}

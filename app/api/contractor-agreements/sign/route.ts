@@ -194,6 +194,7 @@ export async function POST(req: NextRequest) {
         }),
         template: "contractor_agreement_declined_admin",
         organizationId: agreement.org_id,
+        relatedType: "contractor", relatedId: agreement.contractor_id ?? null,
       });
       return NextResponse.json({ ok: true, status: "declined" });
     }
@@ -277,6 +278,7 @@ export async function POST(req: NextRequest) {
         attachments,
         template: "contractor_agreement_signed",
         organizationId: agreement.org_id,
+        relatedType: "contractor", relatedId: agreement.contractor_id ?? null,
       });
     }
     const adminEmailStatus = await sendRenderedEmail({
@@ -291,6 +293,7 @@ export async function POST(req: NextRequest) {
       attachments,
       template: "contractor_agreement_signed_admin",
       organizationId: agreement.org_id,
+        relatedType: "contractor", relatedId: agreement.contractor_id ?? null,
     });
 
     return NextResponse.json({

@@ -72,12 +72,22 @@ export async function POST(req: NextRequest) {
       }
     }
     if (!orgId) return bad("No organization on your account; a platform admin must pass orgId");
-
     // Assignment: managers are force-assigned to themselves.
     let assignedTo: string | null = a.isManager ? a.user.id : null;
     if (body.assignedTo && !a.isManager) {
       if (!UUID_RE.test(String(body.assignedTo))) return bad("assignedTo must be a UUID");
       assignedTo = String(body.assignedTo);
+    }
+
+    // 0034: invoice assignee receives payment amounts — owner/admin/
+    // manager of this org only, never employee/contractor/client.
+    if (assignedTo && assignedTo !== a.user.id) {
+      const { data: assignee } = await a.svc.from("profiles")
+        .select("id,org_id,role").eq("id", assignedTo).maybeSingle();
+      if (!assignee || assignee.org_id !== orgId
+          || !["owner", "admin", "manager"].includes(assignee.role ?? "")) {
+        return bad("assignedTo must be an owner, admin or manager in this organization");
+      }
     }
 
     const refs: Record<string, string | null> = {};
@@ -126,6 +136,83 @@ export async function POST(req: NextRequest) {
     const dueDate = body.dueDate ?? null;
     if (!DATE_RE.test(String(issueDate))) return bad("issueDate must be YYYY-MM-DD");
     if (dueDate != null && !DATE_RE.test(String(dueDate))) return bad("dueDate must be YYYY-MM-DD");
+
+    // Linked records must belong to this org, and missing links are
+    // inherited from them (contract -> CRM/client/request/proposal,
+    // request/proposal -> CRM/client) so the invoice is never an
+    // orphan that CRM/client portal cannot find.
+    const inherit = async () => {
+      const check = async (table: string, id: string | null, cols: string) => {
+        if (!id) return null;
+        const { data } = await a.svc.from(table).select(cols).eq("id", id).maybeSingle();
+        if (!data || (data.org_id && data.org_id !== orgId)) {
+          throw Object.assign(new Error(`${table} record not found in this organization`), { status: 404 });
+        }
+        return data;
+      };
+      const contract = await check("contracts", refs.contractId,
+        "id,org_id,client_id,client_email,source_crm_contact_id,source_request_id,service_request_id,source_proposal_id,owner_id");
+      if (contract) {
+        if (a.isManager && !a.isPlatformAdmin && !a.isOrgAdmin
+            && contract.owner_id !== a.user.id) {
+          throw Object.assign(new Error("contracts record is not assigned to you"), { status: 404 });
+        }
+        refs.clientProfileId = refs.clientProfileId ?? contract.client_id ?? null;
+        refs.crmContactId = refs.crmContactId ?? contract.source_crm_contact_id ?? null;
+        refs.serviceRequestId = refs.serviceRequestId ?? contract.service_request_id ?? contract.source_request_id ?? null;
+        refs.proposalId = refs.proposalId ?? contract.source_proposal_id ?? null;
+        if (!body.billingEmail && contract.client_email) body.billingEmail = contract.client_email;
+        try {
+          const { data } = await a.svc.from("contracts").select("crm_contact_id").eq("id", contract.id).maybeSingle();
+          refs.crmContactId = refs.crmContactId ?? data?.crm_contact_id ?? null;
+        } catch { /* pre-0029 */ }
+      }
+      const request = await check("service_requests", refs.serviceRequestId,
+        "id,org_id,client_id,user_id,requester_email,form_data,assigned_to");
+      if (request) {
+        if (a.isManager && !a.isPlatformAdmin && !a.isOrgAdmin
+            && request.assigned_to !== a.user.id && !refs.contractId) {
+          throw Object.assign(new Error("service_requests record is not assigned to you"), { status: 404 });
+        }
+        refs.clientProfileId = refs.clientProfileId ?? request.client_id ?? request.user_id ?? null;
+        if (!body.billingEmail && request.requester_email) body.billingEmail = request.requester_email;
+        if (!body.billingName && typeof request.form_data?.name === "string") body.billingName = request.form_data.name;
+        try {
+          const { data } = await a.svc.from("service_requests").select("crm_contact_id").eq("id", request.id).maybeSingle();
+          refs.crmContactId = refs.crmContactId ?? data?.crm_contact_id ?? null;
+        } catch { /* pre-0029 */ }
+      }
+      const proposal = await check("proposals", refs.proposalId, "id,org_id");
+      if (proposal) {
+        try {
+          const { data } = await a.svc.from("proposals")
+            .select("client_profile_id,client_email,client_name,crm_contact_id,service_request_id")
+            .eq("id", proposal.id).maybeSingle();
+          if (data) {
+            refs.clientProfileId = refs.clientProfileId ?? data.client_profile_id ?? null;
+            refs.crmContactId = refs.crmContactId ?? data.crm_contact_id ?? null;
+            refs.serviceRequestId = refs.serviceRequestId ?? data.service_request_id ?? null;
+            if (!body.billingEmail && data.client_email) body.billingEmail = data.client_email;
+            if (!body.billingName && data.client_name) body.billingName = data.client_name;
+          }
+        } catch { /* pre-0020/0029 columns */ }
+      }
+      await check("crm_contacts", refs.crmContactId, "id,org_id");
+      if (refs.clientProfileId) {
+        const { data: prof } = await a.svc.from("profiles")
+          .select("id,org_id").eq("id", refs.clientProfileId).maybeSingle();
+        if (!prof || (prof.org_id && prof.org_id !== orgId && !a.isPlatformAdmin)) {
+          return NextResponse.json({ error: "clientProfileId is not in this organization" }, { status: 404 });
+        }
+      }
+      return null;
+    };
+    try {
+      const inheritError = await inherit();
+      if (inheritError) return inheritError;
+    } catch (e: any) {
+      return NextResponse.json({ error: e.message }, { status: e.status ?? 400 });
+    }
 
     // Billing snapshot: explicit values win; else resolve from the
     // linked client profile / CRM contact (same org only).

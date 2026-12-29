@@ -27,83 +27,10 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { createClient } from "@/lib/supabase/server";
 import { createUserClient } from "@/lib/supabase/user";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { escapeFilterValue } from "@/lib/security/validate";
-import { linkContractorByEmail } from "@/lib/contractors/link-login";
+import { claimRecordsForUser } from "@/lib/access-links/claim";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-interface ClaimSpec {
-  key: string;
-  table: string;
-  emailColumn: string;
-  unclaimedColumn: string;
-  patch: (userId: string) => Record<string, string>;
-}
-
-const CLAIMS: ClaimSpec[] = [
-  {
-    key: "invoices",
-    table: "invoices",
-    emailColumn: "billing_email",
-    unclaimedColumn: "client_profile_id",
-    patch: (userId) => ({ client_profile_id: userId }),
-  },
-  {
-    key: "service_requests",
-    table: "service_requests",
-    emailColumn: "requester_email",
-    unclaimedColumn: "client_id",
-    patch: (userId) => ({ client_id: userId, user_id: userId }),
-  },
-  {
-    key: "contracts",
-    table: "contracts",
-    emailColumn: "client_email",
-    unclaimedColumn: "client_id",
-    patch: (userId) => ({ client_id: userId }),
-  },
-  {
-    key: "proposals",
-    table: "proposals",
-    emailColumn: "client_email",
-    unclaimedColumn: "client_profile_id",
-    patch: (userId) => ({ client_profile_id: userId }),
-  },
-  {
-    key: "client_documents",
-    table: "client_documents",
-    emailColumn: "client_email",
-    unclaimedColumn: "client_id",
-    patch: (userId) => ({ client_id: userId }),
-  },
-];
-
-async function claimTable(
-  svc: any,
-  spec: ClaimSpec,
-  userId: string,
-  email: string
-): Promise<number> {
-  try {
-    // ilike with wildcards escaped = case-insensitive exact match.
-    const { data, error } = await svc
-      .from(spec.table)
-      .update(spec.patch(userId))
-      .ilike(spec.emailColumn, escapeFilterValue(email))
-      .is(spec.unclaimedColumn, null)
-      .select("id");
-    if (error) {
-      // Missing 0020 column/table pre-migration lands here: count 0.
-      console.warn(`[access/claim] ${spec.table} skipped:`, error.message);
-      return 0;
-    }
-    return Array.isArray(data) ? data.length : 0;
-  } catch (e) {
-    console.warn(`[access/claim] ${spec.table} skipped:`, (e as Error).message);
-    return 0;
-  }
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -146,19 +73,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const email = user.email.trim().toLowerCase();
-    const counts = await Promise.all(
-      CLAIMS.map((spec) => claimTable(svc, spec, user.id, email))
-    );
-    // Contractor record created before signup: link profile_id by
-    // verified email so admin stops showing "Not linked yet".
-    const contractorLinked = await linkContractorByEmail(svc, user.id, email);
-    const claimed: Record<string, number> = {};
-    CLAIMS.forEach((spec, i) => {
-      claimed[spec.key] = counts[i];
-    });
-
-    return NextResponse.json({ claimed: { ...claimed, contractors: contractorLinked } });
+    const claimed = await claimRecordsForUser(svc, user.id, user.email);
+    return NextResponse.json({ claimed });
   } catch (e) {
     console.error("[access/claim] error:", (e as Error).message);
     return NextResponse.json({ error: "Failed to claim records" }, { status: 500 });

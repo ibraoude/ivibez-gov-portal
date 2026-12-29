@@ -239,7 +239,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
           name: capString(first_name, 100),
         }),
         template: "verify_email",
-        sentBy: userId,
+        sentBy: userId, relatedType: "auth", recipientProfileId: userId,
         // The action link is a bearer secret: scrub it (and its token
         // params, handled generically) from the stored Email Log copy.
         redactValues: [verifyUrl],

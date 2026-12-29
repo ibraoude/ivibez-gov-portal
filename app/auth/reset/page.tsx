@@ -59,7 +59,7 @@ export default function ResetPasswordPage() {
         <div className="flex justify-center">
           <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
             <span className="text-4xl font-black sm:text-5xl tracking-tight text-green-700 dark:text-green-400">iVibeZ</span>
-            <span className="ml-3 text-2xl font-bold tracking-tight text-blue-700 dark:text-blue-400">Solutions</span>
+            <span className="ml-3 text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300">Solutions</span>
           </Link>
         </div>
 
@@ -110,13 +110,13 @@ export default function ResetPasswordPage() {
         <button
           type="submit"
           disabled={submitting}
-          className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-semibold transition disabled:opacity-50"
+          className="w-full bg-[#0a1f44] hover:bg-[#12306b] text-white py-3 rounded-xl font-semibold transition disabled:opacity-50"
         >
           {submitting ? "Updating…" : "Update password"}
         </button>
         <p className="text-center text-sm text-gray-600">
-          Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
-          or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+          Need help? Call <a href="tel:+13024687119" className="font-semibold text-emerald-700 underline">302-468-7119</a>{" "}
+          or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-emerald-700 underline">Contact@ivibezsolutions.com</a>
         </p>
       </form>
       </main>

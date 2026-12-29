@@ -165,6 +165,7 @@ export async function POST(req: Request) {
       sourcePage: "/contractor-apply",
       crmSource: "contractor-application",
       serviceInterest: trade,
+      relatedType: "contractor_application", relatedId: saved.id,
     });
 
     return NextResponse.json({ ok: true, id: saved.id });

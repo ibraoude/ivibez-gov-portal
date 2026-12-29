@@ -197,7 +197,10 @@ export default function MyWorkPage() {
         : "Employee";
     const { error: err } = await supabase.from("employees").insert({
       org_id: profile.org_id, profile_id: profile.id, full_name: name,
-      email: profile.email, employment_type: "1099", role: "admin",
+      email: profile.email, employment_type: "1099",
+      // Mirror the profile role (was always "admin", even for a member).
+      role: profile.role === "manager" ? "manager"
+        : ["owner", "admin"].includes(profile.role ?? "") ? "admin" : "employee",
       created_by: profile.id,
     });
     setEnabling(false);
@@ -349,7 +352,7 @@ export default function MyWorkPage() {
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <PageHeader
         title="My Work"
         sub="Your employee profile, weekly timesheet and payments. Entries save as drafts; submit the week on Saturday (ET)."

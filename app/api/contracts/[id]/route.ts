@@ -9,6 +9,7 @@ import { isUuid, safeFileName, isAllowedUpload, MAX_UPLOAD_FILES } from "@/lib/s
 import { logAudit } from "@/lib/audit/log-audit";
 import { CONTRACT_STATUS_FLOW } from "@/lib/contracts/status-flow";
 import { notifyBestEffort, notifyContractStatus } from "@/lib/email/notify";
+import { registerContractAttachments } from "@/lib/contracts/contract-documents";
 import {
   ENTITY_TYPES, normalizeEntityType, normalizeSourceType,
 } from "@/lib/contracts/contract-form";
@@ -210,12 +211,15 @@ export async function PUT(req: NextRequest, context: IdRouteContext
         const table = effectiveSource === "service_request" ? "service_requests_visible"
           : effectiveSource === "crm" ? "crm_contacts_visible"
           : "proposals_visible";
-        const { data: src } = await untyped
-          .from(table)
-          .select("id")
-          .eq("id", source_id)
-          .eq("org_id", existing.org_id as string)
-          .maybeSingle();
+        // Public service requests may carry org_id=null (no account/org
+        // at submission); the visibility view already scopes what this
+        // caller may see, so accept same-org OR unclaimed-null-org.
+        // CRM/proposal rows always have an org and stay strict via view.
+        let srcQuery = untyped.from(table).select("id").eq("id", source_id);
+        srcQuery = effectiveSource === "service_request"
+          ? srcQuery.or(`org_id.eq.${existing.org_id},org_id.is.null`)
+          : srcQuery.eq("org_id", existing.org_id as string);
+        const { data: src } = await srcQuery.maybeSingle();
         if (!src) {
           return NextResponse.json({ error: "Linked source record not found" }, { status: 404 });
         }
@@ -294,7 +298,7 @@ export async function PUT(req: NextRequest, context: IdRouteContext
       }
 
       // 4) Upload new files (if any)
-      const uploads: string[] = [];
+      const uploads: { path: string; name: string }[] = [];
       const files = (formData?.getAll("files") as File[]) || [];
       if (files.length) {
         const orgId = existing.org_id || profile.org_id || "unknown";
@@ -309,11 +313,23 @@ export async function PUT(req: NextRequest, context: IdRouteContext
                 contentType: file.type || "application/octet-stream",
                 upsert: false,
               });
-            if (!upErr) uploads.push(path);
+            if (!upErr) uploads.push({ path, name: file.name });
           } catch {
             // ignore single-file failure
           }
         }
+      }
+      // Auto-create client_documents rows (0031), hidden unless an
+      // admin marked these uploads client-visible. Best-effort.
+      if (uploads.length) {
+        await registerContractAttachments({
+          contractId: id,
+          uploads,
+          clientVisible:
+            isAdmin &&
+            String(body.attachments_client_visible ?? "") === "true",
+          createdBy: user.id,
+        });
       }
 
       await logAudit({ supabase, org_id: existing.org_id, user_id: user.id, action: "contract_updated", entity_type: "contract", entity_id: id, metadata: { uploaded: uploads.length } });

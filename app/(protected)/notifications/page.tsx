@@ -1,7 +1,9 @@
 "use client";
 
-// Notifications: managers see recent inbox_messages (mark read);
-// everyone sees their own invitation / application statuses.
+// Notifications: the notifications table (status emails, signed-link
+// client actions, membership/progress alerts mirror here), managers
+// also see recent inbox_messages, and everyone sees their own
+// invitation / application statuses.
 // RLS decides what actually comes back — a blocked source is
 // simply omitted, never an error page.
 
@@ -15,6 +17,10 @@ type Msg = {
   id: string; name: string; company: string | null; email: string;
   service: string | null; subject: string | null; message: string;
   status: string; created_at: string;
+};
+type Notif = {
+  id: string; title: string; body: string | null; link: string | null;
+  is_read: boolean; created_at: string | null;
 };
 type OwnItem = {
   id: string; title: string; detail: string; status: string; when: string | null;
@@ -33,12 +39,25 @@ export default function NotificationsPage() {
   const { profile, loading } = useProfile();
   const [messages, setMessages] = useState<Msg[]>([]);
   const [own, setOwn] = useState<OwnItem[]>([]);
+  const [notifs, setNotifs] = useState<Notif[]>([]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!profile) return;
     const items: OwnItem[] = [];
+
+    // Own in-app notifications (RLS: recipient only).
+    {
+      const { data } = await supabase
+        .from("notifications")
+        .select("id,title,body,link,is_read,created_at")
+        .eq("user_id", profile.id)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      setNotifs((data ?? []) as Notif[]);
+    }
 
     if (profile.isManager) {
       const { data, error: err } = await supabase
@@ -55,7 +74,7 @@ export default function NotificationsPage() {
       const { data } = await supabase
         .from("invitations")
         .select("id,role,created_at,expires_at,accepted_at,revoked_at")
-        .ilike("email", profile.email)
+        .ilike("email", profile.email.replace(/[%_\\]/g, "\\$&"))
         .order("created_at", { ascending: false })
         .limit(20);
       for (const r of data ?? []) {
@@ -91,7 +110,7 @@ export default function NotificationsPage() {
       const { data, error: appErr } = await supabase
         .from("contractor_applications")
         .select("*")
-        .ilike("email", profile.email)
+        .ilike("email", profile.email.replace(/[%_\\]/g, "\\$&"))
         .order("created_at", { ascending: false })
         .limit(5);
       if (!appErr) {
@@ -113,8 +132,26 @@ export default function NotificationsPage() {
   }, [profile]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (profile) load();
   }, [profile, load]);
+
+  async function markNotifRead(n: Notif) {
+    const { error: err } = await supabase
+      .from("notifications").update({ is_read: true }).eq("id", n.id);
+    if (err) { setError(err.message); return; }
+    setNotifs((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+  }
+
+  async function markAllNotifsRead() {
+    const unread = notifs.filter((n) => !n.is_read);
+    if (!unread.length) return;
+    const { error: err } = await supabase
+      .from("notifications").update({ is_read: true })
+      .in("id", unread.map((n) => n.id));
+    if (err) { setError(err.message); return; }
+    setNotifs((prev) => prev.map((x) => ({ ...x, is_read: true })));
+  }
 
   async function markRead(m: Msg) {
     const { error: err } = await supabase
@@ -138,15 +175,57 @@ export default function NotificationsPage() {
   if (loading || !loaded) return <p className="p-8 text-slate-500">Loading…</p>;
 
   const unreadCount = messages.filter((m) => m.status === "unread").length;
+  const unreadNotifs = notifs.filter((n) => !n.is_read).length;
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="w-full min-w-0">
       <PageHeader title="Notifications" sub="Recent messages and the status of your invitations and applications." />
       {error && (
         <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
         </p>
       )}
+
+      <section aria-labelledby="notif-list" className={`${card} mb-6 p-0`}>
+        <div className="flex flex-wrap items-center gap-3 px-5 pt-5">
+          <h2 id="notif-list" className="text-lg font-bold text-[#0a1f44]">
+            Your notifications{unreadNotifs ? ` (${unreadNotifs} unread)` : ""}
+          </h2>
+          {unreadNotifs > 0 && (
+            <button type="button" onClick={markAllNotifsRead} className={`${btnGhost} ml-auto min-h-11`}>
+              Mark all read
+            </button>
+          )}
+        </div>
+        {notifs.length === 0 ? (
+          <Empty text="No notifications yet. Contract, proposal, invoice and message updates will appear here." />
+        ) : (
+          <ul className="mt-3 divide-y">
+            {notifs.map((n) => (
+              <li key={n.id} className={`px-5 py-4 ${n.is_read ? "" : "border-l-4 border-l-emerald-600"}`}>
+                <span className="flex flex-wrap items-center gap-2">
+                  {n.link ? (
+                    <Link href={n.link} onClick={() => { if (!n.is_read) markNotifRead(n); }}
+                      className={`${n.is_read ? "font-semibold" : "font-bold"} text-[#0a1f44] underline`}>
+                      {n.title}
+                    </Link>
+                  ) : (
+                    <span className={`${n.is_read ? "font-semibold" : "font-bold"} text-[#0a1f44]`}>{n.title}</span>
+                  )}
+                  {!n.is_read && <Badge text="unread" />}
+                  <span className="ml-auto text-xs text-slate-500">{fmtDate(n.created_at)}</span>
+                </span>
+                {n.body && <span className="block text-sm text-slate-600">{n.body}</span>}
+                {!n.is_read && (
+                  <button type="button" onClick={() => markNotifRead(n)} className={`${btnGhost} mt-2 min-h-11`}>
+                    Mark read
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {profile?.isManager && (
         <section aria-labelledby="notif-inbox" className={`${card} mb-6 p-0`}>
@@ -167,29 +246,46 @@ export default function NotificationsPage() {
             <Empty text="No inbox messages yet." />
           ) : (
             <ul className="mt-3 divide-y">
-              {messages.map((m) => (
-                <li
-                  key={m.id}
-                  className={`px-5 py-4 ${m.status === "unread" ? "border-l-4 border-l-emerald-600" : ""}`}
-                >
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className={m.status === "unread" ? "font-bold text-[#0a1f44]" : "font-semibold text-[#0a1f44]"}>
-                      {m.name}
+              {messages.map((m) => {
+                const open = openId === m.id;
+                return (
+                <li key={m.id} className={m.status === "unread" ? "border-l-4 border-l-emerald-600" : ""}>
+                  <div onClick={() => setOpenId(open ? null : m.id)}
+                    className={`cursor-pointer px-5 py-4 hover:bg-emerald-50/50 ${open ? "bg-emerald-50" : ""}`}>
+                    <span className="flex flex-wrap items-center gap-2">
+                      <button type="button"
+                        onClick={(e) => { e.stopPropagation(); setOpenId(open ? null : m.id); }}
+                        aria-expanded={open}
+                        aria-label={`Open notification from ${m.name}`}
+                        className={`min-h-6 text-left hover:underline ${m.status === "unread" ? "font-bold text-[#0a1f44]" : "font-semibold text-[#0a1f44]"}`}>
+                        {m.name}
+                      </button>
+                      <Badge text={m.status} />
+                      <span className="ml-auto text-xs text-slate-500">{fmtDate(m.created_at)}</span>
                     </span>
-                    <Badge text={m.status} />
-                    <span className="ml-auto text-xs text-slate-500">{fmtDate(m.created_at)}</span>
-                  </span>
-                  <span className="block truncate text-sm text-slate-500">
-                    {[m.company, m.service ?? m.subject, m.email].filter(Boolean).join(" · ")}
-                  </span>
-                  <span className="block truncate text-sm text-slate-600">{m.message}</span>
-                  {m.status === "unread" && (
-                    <button type="button" onClick={() => markRead(m)} className={`${btnGhost} mt-2 min-h-11`}>
-                      Mark read
-                    </button>
+                    <span className="block truncate text-sm text-slate-500">
+                      {[m.company, m.service ?? m.subject, m.email].filter(Boolean).join(" · ")}
+                    </span>
+                    {!open && <span className="block truncate text-sm text-slate-600">{m.message}</span>}
+                  </div>
+                  {open && (
+                    <div className="border-t border-slate-100 bg-slate-50 px-5 py-3">
+                      <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{m.message}</p>
+                      <p className="mt-3 flex flex-wrap gap-2">
+                        {m.status === "unread" && (
+                          <button type="button" onClick={() => markRead(m)} className={`${btnGhost} min-h-11`}>
+                            Mark read
+                          </button>
+                        )}
+                        <Link href="/inbox" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                          Open in inbox
+                        </Link>
+                      </p>
+                    </div>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>
@@ -203,16 +299,34 @@ export default function NotificationsPage() {
           <Empty text="Nothing here yet. Invitations and application updates will appear here." />
         ) : (
           <ul className="mt-3 divide-y">
-            {own.map((item) => (
-              <li key={item.id} className="px-5 py-4">
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-[#0a1f44]">{item.title}</span>
-                  <Badge text={item.status} />
-                  <span className="ml-auto text-xs text-slate-500">{fmtDate(item.when)}</span>
-                </span>
-                <span className="block text-sm text-slate-500">{item.detail}</span>
+            {own.map((item) => {
+              const open = openId === item.id;
+              return (
+              <li key={item.id}>
+                <div onClick={() => setOpenId(open ? null : item.id)}
+                  className={`cursor-pointer px-5 py-4 hover:bg-emerald-50/50 ${open ? "bg-emerald-50" : ""}`}>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <button type="button"
+                      onClick={(e) => { e.stopPropagation(); setOpenId(open ? null : item.id); }}
+                      aria-expanded={open}
+                      aria-label={`Open ${item.title}`}
+                      className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">
+                      {item.title}
+                    </button>
+                    <Badge text={item.status} />
+                    <span className="ml-auto text-xs text-slate-500">{fmtDate(item.when)}</span>
+                  </span>
+                  <span className="block text-sm text-slate-500">{item.detail}</span>
+                </div>
+                {open && (
+                  <div className="border-t border-slate-100 bg-slate-50 px-5 py-3 text-sm text-slate-600">
+                    {item.detail} — status: {item.status}
+                    {item.when ? `, ${fmtDate(item.when)}` : ""}.
+                  </div>
+                )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

@@ -71,7 +71,7 @@ export function useProfile() {
         // admins registered in platform_admins/app_admins.
         const [{ data: p }, ...adminChecks] = await Promise.all([
           supabase.from("profiles").select("id,email,role,org_id,first_name,last_name,full_name").eq("id", data.user.id).maybeSingle(),
-          supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+          supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).limit(1).maybeSingle(),
           supabase.from("platform_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
           supabase.from("app_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
         ]);
@@ -118,14 +118,24 @@ export function useProfile() {
       profile
         ? {
             ...profile,
-            employeeView,
+            // Employee view is a staff hat-switch only; a stale
+            // localStorage flag must not mask a client/vendor/member.
+            employeeView:
+              employeeView &&
+              (profile.role === "owner" || profile.role === "admin" || profile.role === "manager"),
+            // 0034: employee hat masks admin/manager controls too —
+            // payment approval, expense queue, roster/pay rates and
+            // payout exports must not show dollars in employee view.
+            isAdmin: profile.isAdmin && !employeeView,
+            isManager: profile.isManager && !employeeView,
+            isManagerOnly: profile.isManagerOnly && !employeeView,
             canSeeValues:
-              !employeeView &&
+              !(employeeView && (profile.role === "owner" || profile.role === "admin" || profile.role === "manager")) &&
               (profile.role === "owner" || profile.role === "admin" || profile.role === "manager"),
             canSeeAllValues:
-              !employeeView && (profile.role === "owner" || profile.role === "admin"),
+              !(employeeView && (profile.role === "owner" || profile.role === "admin" || profile.role === "manager")) && (profile.role === "owner" || profile.role === "admin"),
             canSeeCounts:
-              !employeeView && (profile.role === "owner" || profile.role === "admin"),
+              !(employeeView && (profile.role === "owner" || profile.role === "admin" || profile.role === "manager")) && (profile.role === "owner" || profile.role === "admin"),
           }
         : null,
     [profile, employeeView]

@@ -7,6 +7,7 @@ import {
   authenticateBearerUser,
   findPendingInvitationByEmail,
 } from "@/lib/invitations/apply";
+import { claimRecordsForUser } from "@/lib/access-links/claim";
 
 export const runtime = "nodejs";
 
@@ -83,6 +84,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ repaired: false });
     }
 
+    if (user.email && ((user as any).email_confirmed_at || (user as any).confirmed_at)) {
+      try { await claimRecordsForUser(supabase, user.id, user.email); } catch { /* best-effort */ }
+    }
     return NextResponse.json({
       repaired: true,
       role: result.role,

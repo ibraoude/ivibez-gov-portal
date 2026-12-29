@@ -59,9 +59,9 @@ function CompletionForm() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl py-12">
+    <div className="w-full min-w-0">
 
-      <h1 className="text-2xl font-semibold mb-6">
+      <h1 className="mb-6 text-2xl font-bold tracking-tight text-[#0a1f44]">
         Submit Contract Completion
       </h1>
 
@@ -96,7 +96,7 @@ function CompletionForm() {
 
         <button
           disabled={loading}
-          className="rounded-lg bg-blue-600 text-white px-4 py-2"
+          className="rounded-lg bg-[#0a1f44] text-white px-4 py-2"
         >
           {loading ? "Submitting..." : "Submit for Review"}
         </button>

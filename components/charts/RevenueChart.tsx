@@ -37,7 +37,7 @@ export default function RevenueChart({ data }: { data: any[] }) {
           <Line
             type="monotone"
             dataKey="revenue"
-            stroke="#2563eb"
+            stroke="#047857"
             strokeWidth={3}
           />
 

@@ -236,7 +236,7 @@ function Input({ label, value, onChange, type="text", required=false }: InputPro
         required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
+        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-700"
       />
     </label>
   );
@@ -257,7 +257,7 @@ function Textarea({ label, value, onChange, required=false }: TextareaProps) {
         required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full min-h-[120px] rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
+        className="mt-1 w-full min-h-[120px] rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-700"
       />
     </label>
   );
@@ -279,7 +279,7 @@ function Select({ label, value, onChange, options, required=false }: SelectProps
         required={required}
         value={value}
         onChange={(e)=>onChange(e.target.value)}
-        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-600"
+        className="mt-1 w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-700"
       >
         <option value="">Select...</option>
         {options.map(o => (
@@ -311,7 +311,7 @@ function ArraySection({ title, items, selected, toggle }: ArraySectionProps) {
             onClick={() => toggle(x)}
             className={`rounded-full px-3 py-1.5 text-sm transition border ${
               selected.includes(x)
-                ? "border-blue-600 bg-blue-600 text-white"
+                ? "border-emerald-700 bg-[#0a1f44] text-white"
                 : "bg-white hover:bg-gray-50"
             }`}
           >

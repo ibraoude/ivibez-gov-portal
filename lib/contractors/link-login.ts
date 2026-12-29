@@ -22,6 +22,10 @@ export async function ensureContractorProfile(
     return;
   }
   const patch: Record<string, unknown> = {};
+  // A profile already attached to a DIFFERENT org is never moved, and
+  // its role is not flipped to vendor for another org's contractor
+  // record (the record link itself still works by profile_id).
+  if (profile.org_id && orgId && profile.org_id !== orgId) return;
   if (!profile.org_id && orgId) patch.org_id = orgId;
   if (!profile.email) patch.email = email;
   // Never downgrade owner/admin/manager/member; only plain roles become vendor.

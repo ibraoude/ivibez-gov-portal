@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useCallback, useEffect, useState } from "react";
 import { getSidebarLinks, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
 import ThemeToggle from "@/components/ThemeToggle";
+import GlobalSearch from "@/app/components/backoffice/GlobalSearch";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName } from "@/lib/display-name";
 
@@ -20,7 +21,7 @@ const ROLE_LABEL: Record<Role, string> = {
   client: "Client",
   auditor: "Auditor",
   viewer: "Viewer",
-  vendor: "Vendor",
+  vendor: "Contractor",
 };
 
 // Employee view: the same person, wearing their employee hat. CRM stays
@@ -69,7 +70,10 @@ export default function ClientShell({ children }: { children: React.ReactNode })
   }, [mobileOpen]);
 
   const isManager = role === "owner" || role === "admin" || role === "manager";
-  const canSwitch = hasEmployee || isManager;
+  // Only staff who also have an admin/manager hat can switch views; a
+  // plain member (employee) or vendor/client with an employee row must
+  // not get an "Admin" view toggle.
+  const canSwitch = isManager;
 
   useEffect(() => {
     let cancelled = false;
@@ -82,18 +86,25 @@ export default function ClientShell({ children }: { children: React.ReactNode })
           setUserId(data.user.id);
         }
 
-        const [{ data: profile }, { data: platformAdmin }, { data: employee }] =
+        const [{ data: profile }, ...adminChecks] =
           await Promise.all([
             supabase
               .from("profiles")
               .select("role, org_id, full_name, first_name, last_name, email")
               .eq("id", data.user.id)
               .maybeSingle(),
-            supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+            // All three admin tables, matching DB is_platform_admin()
+            // (was admin_users only: platform admins registered in
+            // platform_admins/app_admins got no owner nav).
+            supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).limit(1).maybeSingle(),
+            supabase.from("platform_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+            supabase.from("app_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
             // Own employee row (admin-also-employee). Error (e.g. table not
             // migrated yet) just means "no employee profile" here.
             supabase.from("employees").select("id").eq("profile_id", data.user.id).maybeSingle(),
           ]);
+        const platformAdmin = adminChecks.slice(0, 3).some((r) => r.data);
+        const employee = adminChecks[3]?.data;
 
         // Role-aware nav: each role only sees its own links (see
         // lib/permissions/roles.ts). Platform admins get the owner nav
@@ -114,7 +125,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
           try {
             stored = window.localStorage.getItem("ivibez-view");
           } catch {}
-          setView(stored === "employee" && (emp || manager) ? "employee" : "admin");
+          setView(stored === "employee" && manager ? "employee" : "admin");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -193,7 +204,9 @@ export default function ClientShell({ children }: { children: React.ReactNode })
       full_name: name,
       email: email || null,
       employment_type: "1099",
-      role: "admin",
+      // Employee-record role mirrors the profile role (was always
+      // "admin", even for a manager enabling their own profile).
+      role: role === "manager" ? "manager" : "admin",
       created_by: userId,
     });
     setEnabling(false);
@@ -311,6 +324,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
             <span aria-hidden="true">×</span>
           </button>
         </div>
+        <GlobalSearch />
         <div className="px-6 pb-4 pt-2 md:pt-0">
           {(fullName || role || email) && (
             <Link

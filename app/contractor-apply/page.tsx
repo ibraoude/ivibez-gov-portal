@@ -80,7 +80,7 @@ export default function ContractorApplyPage() {
       </section>
 
       <section className="page-body">
-        <div className={`${wrap} max-w-3xl`}>
+        <div className={`${wrap}`}>
           {state === "sent" ? (
             <div className="rounded border border-emerald-200 bg-emerald-50 p-6">
               <h2 ref={sentRef} tabIndex={-1} className="text-xl font-bold text-[#0a1f44]">

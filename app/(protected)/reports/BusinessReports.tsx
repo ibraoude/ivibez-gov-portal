@@ -8,7 +8,9 @@
    views + invoices.assigned_to, plus client-side owner filter as defense);
    employees/members never reach this page (ReportsPage gate) and no
    dollar query is made for them. Pay rates (employee_pay) are admin-only
-   in RLS, so labor cost/profit show "admin only" for managers. */
+   in RLS; manager labor/profit come from contract_profitability
+   (assigned contracts only, 0032/0034) — full profit for assigned
+   work, nothing for unassigned. */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
@@ -26,6 +28,9 @@ const money2 = (n: number) =>
 const num = (v: any) => (v == null || isNaN(Number(v)) ? 0 : Number(v));
 const cents = (v: any) => num(v) / 100;
 const dstr = (v: any) => (v ? String(v).slice(0, 10) : "—");
+const numOrNull = (v: any) => (v == null || v === "" || isNaN(Number(v)) ? null : Number(v));
+// contract_profitability margins are percent (0032: 26.32 = 26.32%).
+const marginPct = (v: any) => numOrNull(v);
 
 function csvCell(v: string | number) {
   const s = String(v ?? "");
@@ -102,18 +107,32 @@ export default function BusinessReports({ role, userId }: { role: string; userId
       return { rows: (rows ?? []) as Row[], err: "" };
     };
     const specs: [string, string, string, string?][] = [
-      ["invoices", "invoices", "invoice_number,status,billing_name,total_cents,amount_paid_cents,balance_due_cents,issue_date,due_date,paid_at,assigned_to,created_by", "issue_date"],
+      ["invoices", "invoices", "id,invoice_number,status,billing_name,total_cents,amount_paid_cents,balance_due_cents,issue_date,due_date,paid_at,assigned_to,created_by", "issue_date"],
       ["payments", "invoice_payments", "amount_cents,status,method,paid_at,created_at,invoice_id", "created_at"],
-      ["expenses", "expenses", "expense_date,category,vendor,amount,status,description,profile_id", "expense_date"],
+      ["expenses", "expenses", "expense_date,category,vendor,amount,status,description,profile_id,contract_id", "expense_date"],
       ["timesheets", "timesheets", "work_date,hours,status,entry_type,employee_id,profile_id", "work_date"],
       ["employees", "employees", "id,full_name,job_title,role,employment_type,status,start_date,profile_id"],
       ["pay", "employee_pay", "employee_id,pay_rate,pay_type"],
       ["payRuns", "employee_payments", "employee_id,period_start,period_end,hours,gross_amount,status,paid_at,created_at", "created_at"],
       ["proposals", "proposals_visible", "title,agency,naics,status,estimated_value,awarded_value,owner_id,created_at,decision_at,due_at", "created_at"],
       ["crm", "crm_contacts_visible", "name,company,kind,status,source,estimated_value,owner_id,created_at,next_follow_up", "created_at"],
-      ["contracts", "contracts_visible", "contract_number,title,status,payment_status,final_amount,owner_id,created_at,period_start,period_end", "created_at"],
+      ["contracts", "contracts_visible", "id,contract_number,title,status,payment_status,final_amount,owner_id,created_at,period_start,period_end,service_request_id,source_request_id,entity_name", "created_at"],
       ["contractors", "contractors", "id,company_name,contact_name,trade,status,insurance_expiry,license_expiry,w9_on_file,agreement_signed"],
-      ["assignments", "contractor_assignments", "title,client_name,amount,payout_amount,payout_status,status,start_date,end_date,contractor_id", "start_date"],
+      ["assignments", "contractor_assignments", "title,client_name,amount,payout_amount,payout_status,status,start_date,end_date,contractor_id,contract_id,created_by", "start_date"],
+      // 0026 profit tracking: unfiltered by period so a contract's lifetime
+      // costs are complete; RLS scopes manager to assigned contracts.
+      ["requests", "service_requests_visible", "id,tracking_id,title,budget_amount,form_data,requester_email,assigned_to"],
+      ["scopeChanges", "contract_scope_changes_visible", "contract_id,title,price_impact,status,amount_applied_at,decided_at"],
+      ["contractPayments", "contract_payments", "contract_id,amount,payment_status,paid_at"],
+      ["contractExpenses", "expenses", "contract_id,amount,status"],
+      ["contractAssignments", "contractor_assignments", "contract_id,payout_amount,amount,payout_status,status"],
+      // 0032 client quotes + profitability: unfiltered lifetime like
+      // the contract-profit specs above (a quote/contract is not a
+      // period event). select("*") + error-tolerant below so the page
+      // degrades to empty pre-0032 instead of an error banner; RLS /
+      // the view scope a manager to assigned rows.
+      ["quotes", "client_quotes", "*"],
+      ["profitability", "contract_profitability", "*"],
     ];
     const results = await Promise.all(specs.map(([, t, c, d]) => q(t, c, d)));
     const out: Record<string, Row[]> = {}; const errs: string[] = [];
@@ -122,7 +141,8 @@ export default function BusinessReports({ role, userId }: { role: string; userId
       out[key] = results[i].rows;
       if (results[i].rows.length >= LIM) trunc = true;
       // employee_pay / roster are expected to be denied for managers — not an error banner.
-      if (results[i].err && !["pay", "employees"].includes(key)) errs.push(results[i].err);
+      // quotes / profitability are absent pre-0032 — empty, not an error.
+      if (results[i].err && !["pay", "employees", "quotes", "profitability"].includes(key)) errs.push(results[i].err);
     });
     // Manager: assigned only (defense-in-depth on top of RLS).
     if (!isAdmin) {
@@ -130,6 +150,29 @@ export default function BusinessReports({ role, userId }: { role: string; userId
       out.proposals = out.proposals.filter((r) => r.owner_id === userId);
       out.crm = out.crm.filter((r) => r.owner_id === userId);
       out.contracts = out.contracts.filter((r) => r.owner_id === userId);
+      // Quotes: assigned only. Profitability rows are only rendered
+      // joined to the (already scoped) contracts list, so they need
+      // no client-side filter on top of the view/RLS scoping.
+      out.quotes = out.quotes.filter((r) => r.assigned_to === userId || r.created_by === userId);
+      // 0034: every dollar list scoped to assigned contracts / own
+      // records — RLS lets a manager approve org expenses, so the
+      // report must not aggregate unassigned costs.
+      const assignedIds = new Set(out.contracts.map((r) => r.id));
+      const invoiceIds = new Set(out.invoices.map((r) => r.id));
+      out.payments = out.payments.filter((r) => invoiceIds.has(r.invoice_id));
+      out.expenses = out.expenses.filter((r) =>
+        r.profile_id === userId || (r.contract_id && assignedIds.has(r.contract_id)));
+      out.assignments = out.assignments.filter((r) =>
+        r.created_by === userId || (r.contract_id && assignedIds.has(r.contract_id)));
+      out.scopeChanges = out.scopeChanges.filter((r) => assignedIds.has(r.contract_id));
+      out.contractPayments = out.contractPayments.filter((r) => assignedIds.has(r.contract_id));
+      out.contractExpenses = out.contractExpenses.filter((r) => assignedIds.has(r.contract_id));
+      out.contractAssignments = out.contractAssignments.filter((r) => assignedIds.has(r.contract_id));
+      out.profitability = out.profitability.filter((r) => assignedIds.has(r.contract_id));
+      const linkedReqIds = new Set(out.contracts.flatMap((r) =>
+        [r.service_request_id, r.source_request_id].filter(Boolean)));
+      out.requests = out.requests.filter((r) =>
+        r.assigned_to === userId || linkedReqIds.has(r.id));
     }
     setData(out); setTruncated(trunc); setError(errs.join("  •  ")); setLoading(false);
   }, [supabase, from, to, isAdmin, userId]);
@@ -180,8 +223,105 @@ export default function BusinessReports({ role, userId }: { role: string; userId
           .reduce((s, p) => s + num(p.estimated_value), 0),
       contracts: g("contracts"),
       contractValue: g("contracts").reduce((s, c) => s + num(c.final_amount), 0),
+      // 0032 client quotes (lifetime, RLS/manager-scoped; [] pre-0032).
+      quotes: g("quotes"),
+      quotesApprovedTotal: g("quotes")
+        .filter((q) => ["approved", "converted"].includes(q.status))
+        .reduce((s, q) => s + num(q.amount), 0),
+      quotesSentTotal: g("quotes")
+        .filter((q) => q.status === "sent")
+        .reduce((s, q) => s + num(q.amount), 0),
+      // Per-contract budget/profit (0026). Profit = contract total
+      // (incl. approved scope changes) - contractor payout paid -
+      // approved/reimbursed expenses linked to the contract. Payout =
+      // paid contract_payments, plus paid linked assignments only when
+      // no contract_payment exists (same job tracked in both systems
+      // must not double-count).
+      contractProfit: g("contracts").map((c) => {
+        const reqId = c.source_request_id ?? c.service_request_id;
+        const req = reqId ? g("requests").find((r) => r.id === reqId) : null;
+        // All approved scope; base subtracts only the applied part
+        // (pre-0026 approvals join the total via the 0027 backfill).
+        const appliedScope = g("scopeChanges")
+          .filter((x) => x.contract_id === c.id && x.status === "approved" && x.amount_applied_at)
+          .reduce((sum, x) => sum + num(x.price_impact), 0);
+        const approvedScope = g("scopeChanges")
+          .filter((x) => x.contract_id === c.id && x.status === "approved")
+          .reduce((sum, x) => sum + num(x.price_impact), 0);
+        const total = num(c.final_amount);
+        const paidPayments = g("contractPayments")
+          .filter((x) => x.contract_id === c.id && x.payment_status === "paid");
+        const payoutFromPayments = paidPayments.reduce((sum, x) => sum + num(x.amount), 0);
+        const payoutFromAssignments = paidPayments.length ? 0 : g("contractAssignments")
+          .filter((x) => x.contract_id === c.id && x.payout_status === "paid" && x.status !== "cancelled")
+          .reduce((sum, x) => sum + num(x.payout_amount ?? x.amount), 0);
+        const payout = payoutFromPayments + payoutFromAssignments;
+        const expenses = g("contractExpenses")
+          .filter((x) => x.contract_id === c.id && ["approved", "reimbursed"].includes(x.status))
+          .reduce((sum, x) => sum + num(x.amount), 0);
+        const profit = total - payout - expenses;
+        // 0032 profitability view (joined by contract_id) is the
+        // source when present; every field falls back to the
+        // existing calculation / linked records when the view is
+        // empty (pre-0032) or a column is null.
+        const prof = g("profitability").find((p) => p.contract_id === c.id) ?? null;
+        const budget = req?.budget_amount != null ? num(req.budget_amount) : null;
+        const approvedQuote = g("quotes")
+          .filter((q) => q.contract_id === c.id && ["approved", "converted"].includes(q.status))
+          .sort((x, y) => String(y.decided_at ?? "").localeCompare(String(x.decided_at ?? "")))[0];
+        const plannedFromAssignments = g("contractAssignments")
+          .filter((x) => x.contract_id === c.id && x.status !== "cancelled")
+          .reduce((sum, x) => sum + num(x.payout_amount ?? x.amount), 0);
+        const originalBudget = numOrNull(prof?.original_budget) ?? budget;
+        const quoteAmount = numOrNull(prof?.quote_amount)
+          ?? (approvedQuote ? num(approvedQuote.amount) : null);
+        const revenue = numOrNull(prof?.revenue_amount) ?? total;
+        const contractTotal = numOrNull(prof?.contract_total) ?? total;
+        const contractorCostPlanned = numOrNull(prof?.contractor_cost_planned)
+          ?? (plannedFromAssignments > 0 ? plannedFromAssignments : null);
+        const payoutPaid = numOrNull(prof?.contractor_payout_paid) ?? payout;
+        const expensesApproved = numOrNull(prof?.expenses_approved) ?? expenses;
+        const labor = numOrNull(prof?.labor_cost);
+        // Expected = client price (quote, else contract total) minus
+        // planned contractor cost, expenses and labor; actual =
+        // revenue minus what was actually paid out. Without the view
+        // both collapse to the existing profit calc above.
+        const expectedProfit = numOrNull(prof?.expected_profit)
+          ?? (prof || quoteAmount != null || contractorCostPlanned != null
+            ? (quoteAmount ?? contractTotal) - (contractorCostPlanned ?? payoutPaid)
+              - expensesApproved - (labor ?? 0)
+            : profit);
+        const actualProfit = numOrNull(prof?.actual_profit)
+          ?? (prof ? revenue - payoutPaid - expensesApproved - (labor ?? 0) : profit);
+        const expectedMargin = marginPct(prof?.expected_margin_pct)
+          ?? ((quoteAmount ?? contractTotal) > 0
+            ? (expectedProfit / (quoteAmount ?? contractTotal)) * 100 : 0);
+        const actualMargin = marginPct(prof?.actual_margin_pct)
+          ?? (revenue > 0 ? (actualProfit / revenue) * 100 : 0);
+        return {
+          contract: c, req, budget,
+          budgetRange: req?.form_data?.budget ?? null,
+          base: total - appliedScope, approvedScope, total, payout, expenses, profit,
+          margin: total > 0 ? (profit / total) * 100 : 0,
+          originalBudget, quoteAmount, revenue, contractTotal,
+          contractorCostPlanned, payoutPaid, expensesApproved, labor,
+          expectedProfit, expectedMargin, actualProfit, actualMargin,
+        };
+      }),
     };
   }, [data]);
+
+  // Assigned-manager labor/profit: aggregate from contract_profitability
+  // (assigned contracts only); individual pay rates stay admin-only.
+  const assignedLabor = m.contractProfit.reduce((sum, r) => sum + (r.labor ?? 0), 0);
+  const assignedProfit = m.contractProfit.reduce((sum, r) => sum + r.actualProfit, 0);
+  const assignedRevenue = m.contractProfit.reduce((sum, r) => sum + r.revenue, 0);
+  const laborCostShown = isAdmin ? m.laborCost : assignedLabor;
+  const totalCostShown = isAdmin ? m.totalCost
+    : m.expenseTotal + assignedLabor + m.contractorPaid;
+  const profitShown = isAdmin ? m.profit : assignedProfit;
+  const marginShown = isAdmin ? m.margin
+    : assignedRevenue > 0 ? (assignedProfit / assignedRevenue) * 100 : 0;
 
   const sections = useMemo<Section[]>(() => {
     const g = (k: string) => data[k] ?? [];
@@ -217,16 +357,18 @@ export default function BusinessReports({ role, userId }: { role: string; userId
           [`Overdue invoices (${m.overdue.length})`, money2(m.overdue.reduce((s, i) => s + cents(i.balance_due_cents), 0))],
           ["Expenses (approved/reimbursed)", money2(m.expenseTotal)],
           [`Labor — approved work hours`, m.laborHours.toFixed(2)],
-          ["Labor cost (approved hours × hourly rate)", isAdmin ? money2(m.laborCost) : "Admin only"],
+          [isAdmin ? "Labor cost (approved hours × hourly rate)" : "Labor cost (assigned contracts)", money2(laborCostShown)],
           ["Pay runs paid (gross)", money2(m.payRunGross)],
           ["Contractor payouts paid", money2(m.contractorPaid)],
-          ["Total cost (expenses + labor + contractors)", isAdmin ? money2(m.totalCost) : "Admin only"],
-          ["Gross profit (collected − total cost)", isAdmin ? money2(m.profit) : "Admin only"],
-          ["Gross margin %", isAdmin ? m.margin.toFixed(1) : "Admin only"],
+          ["Total cost (expenses + labor + contractors)", money2(totalCostShown)],
+          [isAdmin ? "Gross profit (collected − total cost)" : "Actual profit (assigned contracts)", money2(profitShown)],
+          ["Gross margin %", marginShown.toFixed(1)],
           ["CRM + proposal pipeline value", money2(m.pipeline)],
           ["Proposal win rate %", m.winRate.toFixed(1)],
           ["Won proposal value", money2(m.wonValue)],
           ["Contract value", money2(m.contractValue)],
+          [`Client quotes approved (${m.quotes.filter((q) => ["approved", "converted"].includes(q.status)).length})`, money2(m.quotesApprovedTotal)],
+          [`Client quotes awaiting decision (${m.quotes.filter((q) => q.status === "sent").length})`, money2(m.quotesSentTotal)],
         ] },
       { key: "invoices", title: "Invoices", head: ["Invoice", "Client", "Status", "Issued", "Due", "Total", "Paid", "Balance"],
         rows: m.inv.map((i) => [i.invoice_number ?? "—", i.billing_name ?? "—", i.status, dstr(i.issue_date), dstr(i.due_date),
@@ -252,6 +394,59 @@ export default function BusinessReports({ role, userId }: { role: string; userId
       { key: "contracts", title: "Contracts", head: ["Contract #", "Title", "Status", "Payment status", "Value", "Period start", "Period end"],
         rows: m.contracts.map((c) => [c.contract_number ?? "—", c.title ?? "—", c.status ?? "—", c.payment_status ?? "—",
           money2(num(c.final_amount)), dstr(c.period_start), dstr(c.period_end)]) },
+      { key: "request-budget-profit", title: "Request budget & contract profit",
+        head: ["Contract", "Client / entity", "Original budget", "Client quote", "Revenue", "Contract total", "Contractor cost planned", "Payout paid", "Expenses", "Labor", "Expected profit", "Expected margin %", "Actual profit", "Actual margin %"],
+        rows: [
+          ...m.contractProfit.map((r) => [
+            [r.contract.contract_number, r.contract.title].filter(Boolean).join(" — ") || "Contract",
+            r.contract.entity_name ?? "—",
+            r.originalBudget != null ? money2(r.originalBudget)
+              : r.budgetRange ? `Range: ${r.budgetRange}` : "—",
+            r.quoteAmount != null ? money2(r.quoteAmount) : "—",
+            money2(r.revenue), money2(r.contractTotal),
+            r.contractorCostPlanned != null ? money2(r.contractorCostPlanned) : "—",
+            money2(r.payoutPaid), money2(r.expensesApproved),
+            r.labor != null ? money2(r.labor) : "—",
+            money2(r.expectedProfit), r.expectedMargin.toFixed(1),
+            money2(r.actualProfit), r.actualMargin.toFixed(1),
+          ]),
+          ["TOTAL", `${m.contractProfit.length} contracts`,
+            money2(m.contractProfit.reduce((sum, r) => sum + (r.originalBudget ?? 0), 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + (r.quoteAmount ?? 0), 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.revenue, 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.contractTotal, 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + (r.contractorCostPlanned ?? 0), 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.payoutPaid, 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.expensesApproved, 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + (r.labor ?? 0), 0)),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.expectedProfit, 0)),
+            (() => { const rev = m.contractProfit.reduce((sum, r) => sum + (r.quoteAmount ?? r.contractTotal), 0);
+              return rev > 0 ? (m.contractProfit.reduce((sum, r) => sum + r.expectedProfit, 0) / rev * 100).toFixed(1) : "—"; })(),
+            money2(m.contractProfit.reduce((sum, r) => sum + r.actualProfit, 0)),
+            (() => { const rev = m.contractProfit.reduce((sum, r) => sum + r.revenue, 0);
+              return rev > 0 ? (m.contractProfit.reduce((sum, r) => sum + r.actualProfit, 0) / rev * 100).toFixed(1) : "—"; })(),
+          ],
+        ] },
+      { key: "client-quotes", title: "Client quotes",
+        head: ["Quote #", "Client", "Title", "Status", "Amount", "Valid until", "Sent", "Decided"],
+        rows: [
+          ...[...m.quotes]
+            .sort((x, y) => String(y.created_at ?? "").localeCompare(String(x.created_at ?? "")))
+            .map((q) => [
+              q.quote_number ?? "—",
+              q.client_name ?? q.client_email ?? "—",
+              q.title ?? "—",
+              q.status ?? "—",
+              money2(num(q.amount)),
+              dstr(q.valid_until), dstr(q.sent_at), dstr(q.decided_at),
+            ]),
+          ["TOTAL", `${m.quotes.length} quotes`, "", "",
+            money2(m.quotes.reduce((sum, q) => sum + num(q.amount), 0)), "", "", ""],
+          ["APPROVED", "", "", "",
+            money2(m.quotesApprovedTotal), "", "", ""],
+          ["AWAITING DECISION", "", "", "",
+            money2(m.quotesSentTotal), "", "", ""],
+        ] },
       { key: "employees", title: "Employees", head: ["Name", "Title", "Role", "Type", "Status", "Start date"],
         rows: g("employees").map((e) => [e.full_name, e.job_title ?? "—", e.role ?? "—", e.employment_type, e.status, dstr(e.start_date)]) },
       { key: "contractors", title: "Contractors", head: ["Company", "Contact", "Trade", "Status", "W-9", "Agreement", "Insurance expiry", "License expiry"],
@@ -267,9 +462,10 @@ export default function BusinessReports({ role, userId }: { role: string; userId
           ...statusCount(g("crm")).map(([s, n]) => ["CRM", s, n]),
           ...statusCount(m.ts).map(([s, n]) => ["Timesheets", s, n]),
           ...statusCount(m.exp).map(([s, n]) => ["Expenses", s, n]),
+          ...statusCount(m.quotes).map(([s, n]) => ["Client quotes", s, n]),
         ] as (string | number)[][] },
     ];
-  }, [data, m, isAdmin]);
+  }, [data, m, isAdmin, laborCostShown, totalCostShown, profitShown, marginShown]);
 
   const rangeLabel = `${from} to ${to}`;
   const kpis: [string, string, string][] = [
@@ -278,9 +474,9 @@ export default function BusinessReports({ role, userId }: { role: string; userId
     ["Outstanding", money(m.outstanding), `${m.overdue.length} overdue`],
     ["Expenses", money(m.expenseTotal), "approved / reimbursed"],
     ["Labor hours", m.laborHours.toFixed(1), `${m.allHours.toFixed(1)} logged total`],
-    ["Labor cost", isAdmin ? money(m.laborCost) : "Admin only", m.unratedHours > 0 ? `${m.unratedHours.toFixed(1)}h no hourly rate` : "approved × rate"],
-    ["Total cost", isAdmin ? money(m.totalCost) : "Admin only", "expenses+labor+contractors"],
-    ["Gross profit", isAdmin ? money(m.profit) : "Admin only", isAdmin ? `${m.margin.toFixed(1)}% margin` : ""],
+    ["Labor cost", money(laborCostShown), isAdmin ? (m.unratedHours > 0 ? `${m.unratedHours.toFixed(1)}h no hourly rate` : "approved × rate") : "assigned contracts"],
+    ["Total cost", money(totalCostShown), "expenses+labor+contractors"],
+    [isAdmin ? "Gross profit" : "Actual profit", money(profitShown), `${marginShown.toFixed(1)}% margin`],
     ["Pipeline", money(m.pipeline), "CRM + open proposals"],
     ["Win rate", `${m.winRate.toFixed(0)}%`, `${m.won.length}W / ${m.lost.length}L`],
     ["Contract value", money(m.contractValue), `${m.contracts.length} contracts`],
@@ -334,7 +530,7 @@ export default function BusinessReports({ role, userId }: { role: string; userId
         </button>
         <p className="w-full text-xs text-gray-500">
           {isAdmin ? "Admin view: all organization data." :
-            "Manager view: only records assigned to you (invoices, proposals, CRM, contracts); labor cost & profit are admin-only."}
+            "Manager view: only records assigned to you, with full amounts/profit for your assigned contracts; nothing for unassigned work. Individual pay rates are admin-only."}
           {truncated && " Some lists hit the 5,000-row cap — narrow the date range for exact totals."}
         </p>
       </div>

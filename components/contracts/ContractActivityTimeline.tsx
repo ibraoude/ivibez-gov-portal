@@ -27,7 +27,7 @@ export default function ContractActivityTimeline({
 
   async function loadActivity() {
     const { data } = await supabase
-      .from("contract_activity")
+      .from("contract_activity_visible")
       .select("id,activity_type,note,actor_email,created_at")
       .eq("contract_id", contractId)
       .order("created_at", { ascending: false });
@@ -62,7 +62,7 @@ export default function ContractActivityTimeline({
           className="flex gap-3 border-b pb-3"
         >
 
-          <div className="mt-2 h-2 w-2 rounded-full bg-blue-500" />
+          <div className="mt-2 h-2 w-2 rounded-full bg-emerald-600" />
 
           <div>
 

@@ -306,7 +306,7 @@ export default function UsersDirectoryPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Users</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-[#0a1f44]">User Profiles</h1>
           <p className="mt-1 text-gray-500">
             {canActAsAdmin ? 'Browse and manage users in your organization.' : 'Your account details.'}
           </p>
@@ -362,7 +362,7 @@ export default function UsersDirectoryPage() {
                   return (
                     <tr
                       key={u.id}
-                      className={`${isActive ? 'bg-blue-50/60' : 'hover:bg-gray-50 cursor-pointer'}`}
+                      className={`${isActive ? 'bg-emerald-50' : 'hover:bg-gray-50 cursor-pointer'}`}
                       onClick={() => setSelectedUserId(u.id)}
                     >
                       <td className="px-4 py-2 text-sm text-gray-900">{fullName}</td>
@@ -373,7 +373,7 @@ export default function UsersDirectoryPage() {
                             (u.role ?? '') === 'owner'
                               ? 'bg-purple-50 text-purple-700'
                               : (u.role ?? '') === 'admin'
-                              ? 'bg-blue-50 text-blue-700'
+                              ? 'bg-emerald-50 text-emerald-700'
                               : 'bg-gray-100 text-gray-700'
                           }`}
                         >
@@ -416,7 +416,7 @@ export default function UsersDirectoryPage() {
                 <button
                   onClick={saveProfile}
                   disabled={saving || !selectedUserId}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-white shadow hover:bg-blue-700 disabled:opacity-60"
+                  className="rounded-lg bg-[#0a1f44] px-4 py-2 text-white shadow hover:bg-[#12306b] disabled:opacity-60"
                 >
                   {saving ? 'Saving…' : 'Save changes'}
                 </button>
@@ -547,7 +547,7 @@ function Field({
         onChange={onChange ? (e) => onChange(e.target.value) : undefined}
         placeholder={placeholder}
         readOnly={readOnly}
-        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600 ${
+        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-emerald-700 ${
           readOnly ? 'bg-gray-50 text-gray-500' : ''
         }`}
       />
@@ -577,7 +577,7 @@ function PasswordField({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
+          className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-emerald-700"
         />
         <button
           type="button"

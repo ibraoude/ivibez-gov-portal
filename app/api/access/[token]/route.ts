@@ -38,6 +38,9 @@ import {
   type AccessLinkRow,
   type AccessResourceType,
 } from "@/lib/access-links/token";
+import { notifyOrgAdmins } from "@/lib/notifications/create";
+import { sendRenderedEmail, ADMIN_EMAIL } from "@/lib/email/send";
+import { clientActionAdminEmail } from "@/lib/email/templates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +58,7 @@ const TABLES: Record<AccessResourceType, string> = {
   contract: "contracts",
   proposal: "proposals",
   client_document: "client_documents",
+  quote: "client_quotes",
 };
 
 // Selected columns are exactly the client-safe summary fields (+ org_id
@@ -74,8 +78,13 @@ const COLUMNS: Record<AccessResourceType, { full: string; fallback: string }> = 
     fallback: "id,org_id,title,agency,solicitation_number,status,due_at",
   },
   client_document: {
-    full: "id,org_id,title,doc_type,file_url,created_at,contract_id",
+    full: "id,org_id,title,doc_type,file_url,created_at,contract_id,proposal_id,service_request_id,invoice_id,crm_contact_id,client_id,client_email,client_visible,storage_bucket,storage_path",
     fallback: "id,org_id,title,doc_type,file_url,created_at,contract_id",
+  },
+  // Quote (0032): client-safe price fields only — never costs/profit.
+  quote: {
+    full: "id,org_id,quote_number,title,scope,amount,status,valid_until,client_name",
+    fallback: "id,org_id,quote_number,title,scope,amount,status,valid_until,client_name",
   },
 };
 
@@ -178,6 +187,17 @@ function summarize(type: AccessResourceType, row: Row): Row {
         created_at: row.created_at ?? null,
         contract_id: row.contract_id ?? null,
       };
+    case "quote":
+      return {
+        id: row.id,
+        quote_number: row.quote_number ?? null,
+        title: row.title ?? null,
+        scope: row.scope ?? null,
+        amount: row.amount ?? null,
+        status: row.status ?? null,
+        valid_until: row.valid_until ?? null,
+        client_name: row.client_name ?? null,
+      };
   }
 }
 
@@ -203,17 +223,74 @@ async function loadResource(svc: any, link: AccessLinkRow): Promise<Row | null> 
   }
   if (error || !data) return null;
   if (link.org_id && data.org_id && data.org_id !== link.org_id) return null;
+  // 0031: an admin hiding a document revokes its signed link too
+  // (undefined pre-migration = deliberately shared, still shown).
+  if (link.resource_type === "client_document" && data.client_visible === false) {
+    return null;
+  }
   return data as Row;
 }
 
-function documentSummary(row: Row): Row {
+function documentSummary(row: Row, signedUrl?: string | null): Row {
   return {
     id: row.id,
     title: row.title ?? null,
     doc_type: row.doc_type ?? null,
     created_at: row.created_at ?? null,
-    file_url: safeHttpUrl(row.file_url),
+    file_url: signedUrl ?? safeHttpUrl(row.file_url),
   };
+}
+
+/**
+ * Summaries for client_documents rows, minting a 1-hour signed URL
+ * for private-bucket attachments (0031 storage_path; file_url stays
+ * null for those). Hidden rows must already be filtered by caller.
+ */
+async function documentSummaries(svc: any, rows: Row[]): Promise<Row[]> {
+  const out: Row[] = [];
+  for (const d of rows) {
+    let signed: string | null = null;
+    if (d.storage_path) {
+      try {
+        const { data } = await svc.storage
+          .from(d.storage_bucket || "contracts")
+          .createSignedUrl(d.storage_path, 3600);
+        signed = data?.signedUrl ?? null;
+      } catch { /* name-only row */ }
+    }
+    out.push(documentSummary(d, signed));
+  }
+  return out;
+}
+
+/**
+ * Client-visible documents matching one FK (0031): only
+ * client_visible rows; pre-migration retry without the flag/columns
+ * (then only deliberately shared documents exist).
+ */
+async function loadVisibleDocuments(
+  svc: any,
+  fk: string,
+  value: string | string[]
+): Promise<Row[]> {
+  const run = (cols: string, visibleOnly: boolean) => {
+    let q = svc.from("client_documents").select(cols);
+    q = Array.isArray(value) ? q.in(fk, value) : q.eq(fk, value);
+    if (visibleOnly) q = q.eq("client_visible", true);
+    return q.order("created_at", { ascending: false }).limit(100);
+  };
+  let { data, error } = await run(
+    "id,org_id,title,doc_type,created_at,file_url,storage_bucket,storage_path",
+    true
+  );
+  if (error && isMissingColumnError(error)) {
+    ({ data, error } = await run(
+      "id,org_id,title,doc_type,created_at,file_url",
+      false
+    ));
+  }
+  if (error || !data) return [];
+  return data as Row[];
 }
 
 /**
@@ -224,29 +301,66 @@ function documentSummary(row: Row): Row {
  */
 async function loadDocuments(svc: any, link: AccessLinkRow, row: Row): Promise<Row[]> {
   try {
-    if (link.resource_type === "client_document") return [documentSummary(row)];
+    if (link.resource_type === "client_document") {
+      return documentSummaries(svc, [row]);
+    }
+    const docs: Row[] = [];
+    // Proposal files (0014) belong on the proposal link too.
+    if (link.resource_type === "proposal") {
+      try {
+        const { data: files } = await svc
+          .from("proposal_files")
+          .select("id,file_name,storage_path,created_at")
+          .eq("proposal_id", row.id)
+          .order("created_at", { ascending: false })
+          .limit(100);
+        for (const f of files ?? []) {
+          let url: string | null = null;
+          try {
+            const { data: signed } = await svc.storage
+              .from("proposal-files").createSignedUrl(f.storage_path, 3600);
+            url = signed?.signedUrl ?? null;
+          } catch { /* name-only row */ }
+          docs.push({ id: f.id, title: f.file_name ?? "Proposal file",
+            doc_type: "proposal file", created_at: f.created_at ?? null, file_url: url });
+        }
+      } catch { /* 0014 not run */ }
+    }
+    // client_documents linked directly (0029 FKs) or via contract.
+    const directFk =
+      link.resource_type === "contract" ? "contract_id"
+      : link.resource_type === "service_request" ? "service_request_id"
+      : link.resource_type === "proposal" ? "proposal_id" : null;
+    if (directFk) {
+      try {
+        const data = await loadVisibleDocuments(svc, directFk, row.id);
+        const inOrg = data.filter(
+          (d) => !link.org_id || !d.org_id || d.org_id === link.org_id
+        );
+        docs.push(...(await documentSummaries(svc, inOrg)));
+      } catch { /* pre-0029 FK */ }
+    }
     let contractIds: string[] = [];
-    if (link.resource_type === "contract") {
-      contractIds = [row.id];
-    } else if (link.resource_type === "service_request") {
-      const { data } = await svc
-        .from("contracts")
-        .select("id")
-        .or(`service_request_id.eq.${row.id},source_request_id.eq.${row.id}`)
-        .limit(20);
+    if (link.resource_type === "contract") contractIds = [row.id];
+    else if (link.resource_type === "service_request") {
+      const { data } = await svc.from("contracts").select("id")
+        .or(`service_request_id.eq.${row.id},source_request_id.eq.${row.id}`).limit(20);
+      contractIds = (data ?? []).map((c: Row) => c.id);
+    } else if (link.resource_type === "proposal") {
+      const { data } = await svc.from("contracts").select("id")
+        .eq("source_proposal_id", row.id).limit(20);
       contractIds = (data ?? []).map((c: Row) => c.id);
     }
-    if (contractIds.length === 0) return [];
-    const { data, error } = await svc
-      .from("client_documents")
-      .select("id,org_id,title,doc_type,created_at,file_url")
-      .in("contract_id", contractIds)
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (error || !data) return [];
-    return data
-      .filter((d: Row) => !link.org_id || !d.org_id || d.org_id === link.org_id)
-      .map(documentSummary);
+    if (contractIds.length) {
+      const data = await loadVisibleDocuments(svc, "contract_id", contractIds);
+      const fresh = data.filter(
+        (d) =>
+          (!link.org_id || !d.org_id || d.org_id === link.org_id) &&
+          !docs.some((x) => x.id === d.id)
+      );
+      docs.push(...(await documentSummaries(svc, fresh)));
+    }
+    return docs;
   } catch {
     return [];
   }
@@ -266,7 +380,28 @@ async function loadInvoices(svc: any, link: AccessLinkRow, row: Row): Promise<Ro
         : link.resource_type === "proposal"
           ? "proposal_id"
           : null;
-  if (!fk) return [];
+  if (!fk) {
+    // Document link: its own invoice, else its contract's invoices.
+    try {
+      const q = svc.from("invoices")
+        .select("id,org_id,invoice_number,status,balance_due_cents,total_cents,due_date")
+        .not("status", "in", "(draft,void)")
+        .order("created_at", { ascending: false }).limit(50);
+      const { data, error } = row.invoice_id
+        ? await q.eq("id", row.invoice_id)
+        : row.contract_id
+          ? await q.eq("contract_id", row.contract_id)
+          : { data: [], error: null };
+      if (error || !data) return [];
+      return data
+        .filter((i: Row) => !link.org_id || !i.org_id || i.org_id === link.org_id)
+        .map((i: Row) => ({
+          id: i.id, invoice_number: i.invoice_number ?? null, status: i.status ?? null,
+          balance_due_cents: i.balance_due_cents ?? null,
+          total_cents: i.total_cents ?? null, due_date: i.due_date ?? null,
+        }));
+    } catch { return []; }
+  }
   try {
     const { data, error } = await svc
       .from("invoices")
@@ -477,11 +612,17 @@ export async function GET(
         : Promise.resolve(null),
     ]);
 
+    const resource = summarize(link.resource_type, row);
+    if (link.resource_type === "client_document" && !resource.file_url) {
+      // Private-bucket attachment: reuse the signed URL from the
+      // documents list (same row) instead of signing twice.
+      resource.file_url = documents[0]?.file_url ?? null;
+    }
     return NextResponse.json({
       resourceType: link.resource_type,
       recipientEmail: link.recipient_email,
       expiresAt: link.expires_at,
-      resource: summarize(link.resource_type, row),
+      resource,
       documents,
       invoices,
       ...(progress ? { progress } : {}),
@@ -500,22 +641,59 @@ async function insertInboxMessage(
   subject: string,
   message: string
 ): Promise<void> {
+  const fd = filterFormData(row.form_data);
+  const base: Row = {
+    org_id: link.org_id ?? row.org_id ?? null,
+    name: typeof fd.name === "string" ? fd.name : "Client (signed link)",
+    company: typeof fd.company === "string" ? fd.company : null,
+    email: link.recipient_email,
+    service: typeof fd.service === "string" ? fd.service : null,
+    subject, message, source_page: "/access", status: "unread",
+  };
+  const fk = link.resource_type === "service_request" ? "service_request_id"
+    : link.resource_type === "contract" ? "contract_id"
+    : link.resource_type === "proposal" ? "proposal_id" : "client_document_id";
   try {
-    const fd = filterFormData(row.form_data);
-    await svc.from("inbox_messages").insert({
-      org_id: link.org_id ?? row.org_id ?? null,
-      name: typeof fd.name === "string" ? fd.name : "Client (signed link)",
-      company: typeof fd.company === "string" ? fd.company : null,
-      email: link.recipient_email,
-      service: typeof fd.service === "string" ? fd.service : null,
-      subject,
-      message,
-      source_page: "/access",
-      status: "unread",
-    });
+    const { error } = await svc.from("inbox_messages").insert({ ...base, [fk]: row.id });
+    if (error) await svc.from("inbox_messages").insert(base); // pre-0029
   } catch {
-    // Best-effort: the client_updates entry is the record of truth.
+    // Best-effort: the record itself is the record of truth.
   }
+}
+
+/** Staff side of a signed-link action: in-app notification + logged email. */
+async function notifyStaffOfClientAction(
+  svc: any, link: AccessLinkRow, row: Row,
+  actionLabel: string, message: string | null
+): Promise<void> {
+  const recordLabel = row.tracking_id || row.contract_number || row.title || link.resource_type.replaceAll("_", " ");
+  const dashboardPath =
+    link.resource_type === "contract" ? `/contracts/${row.id}`
+    : link.resource_type === "service_request" ? `/requests/${row.id}`
+    : link.resource_type === "proposal" ? "/proposals" : "/inbox";
+  const orgId = link.org_id ?? row.org_id ?? null;
+  await notifyOrgAdmins(svc, {
+    orgId,
+    extraUserIds: [row.owner_id ?? null, row.assigned_to ?? null],
+    title: `${actionLabel}: ${recordLabel}`,
+    body: message ?? `From ${link.recipient_email} via secure client link.`,
+    link: dashboardPath,
+    type: "client_signed_link_action",
+    relatedType: link.resource_type,
+    relatedId: row.id,
+  });
+  await sendRenderedEmail({
+    to: ADMIN_EMAIL,
+    replyTo: link.recipient_email,
+    email: clientActionAdminEmail({
+      actionLabel, recordLabel, clientEmail: link.recipient_email,
+      message, dashboardPath,
+    }),
+    template: "client_action_admin",
+    organizationId: orgId,
+    relatedType: link.resource_type,
+    relatedId: row.id,
+  });
 }
 
 async function appendClientUpdate(
@@ -598,6 +776,7 @@ export async function POST(
           `Update on request ${label}`,
           `${message}\n\nTracking: ${label}. Sent via signed client link.`
         );
+        await notifyStaffOfClientAction(svc, link, row, "Client sent an update", message);
       } else {
         // Atomic: only a still-pending request can be cancelled online.
         const { data: cancelled, error } = await svc
@@ -624,6 +803,7 @@ export async function POST(
           `Cancellation: request ${label}`,
           `${message ? `${message}\n\n` : ""}The client cancelled this request via signed link.\nTracking: ${label}.`
         );
+        await notifyStaffOfClientAction(svc, link, row, "Client cancelled their request", message);
       }
     } else if (
       action === "contract_approve" || action === "contract_decline" ||
@@ -673,6 +853,45 @@ export async function POST(
           // The approval columns above are the record of truth.
         }
       }
+      await insertInboxMessage(
+        svc, link, row,
+        `${isContract ? "Contract" : "Proposal"} ${approved ? "approved" : "declined"} by client`,
+        `${note ? `${note}\n\n` : ""}The client ${approved ? "approved" : "declined"} this ${isContract ? "contract" : "proposal"} via signed link.`
+      );
+      await notifyStaffOfClientAction(
+        svc, link, row,
+        `Client ${approved ? "approved" : "declined"} the ${isContract ? "contract" : "proposal"}`,
+        note
+      );
+    } else if (action === "message") {
+      // Parity: a signed-link client can message staff about ANY
+      // record, not only a service request.
+      if (!message) {
+        return NextResponse.json({ error: "A message is required." }, { status: 400 });
+      }
+      if (type === "service_request") {
+        const { error } = await appendClientUpdate(svc, row, message);
+        if (error) {
+          return NextResponse.json({ error: "Could not save your message." }, { status: 500 });
+        }
+      }
+      if (type === "contract") {
+        try {
+          await svc.from("contract_activity").insert({
+            contract_id: row.id, actor_id: null,
+            actor_email: link.recipient_email,
+            activity_type: "client_message", note: message,
+            details: "Client message via signed link.",
+            metadata: { source: "signed_link", recipient_email: link.recipient_email },
+          });
+        } catch { /* inbox row below is the record */ }
+      }
+      await insertInboxMessage(
+        svc, link, row,
+        `Message about ${row.tracking_id || row.contract_number || row.title || type.replaceAll("_", " ")}`,
+        `${message}\n\nSent via signed client link.`
+      );
+      await notifyStaffOfClientAction(svc, link, row, "Client sent a message", message);
     } else {
       return unavailable;
     }

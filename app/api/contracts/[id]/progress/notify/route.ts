@@ -100,15 +100,15 @@ function displayName(row: Row | null | undefined): string | null {
 async function profileContact(
   svc: any,
   id: string | null | undefined
-): Promise<{ id: string; email: string | null; name: string | null } | null> {
+): Promise<{ id: string; email: string | null; name: string | null; role: string | null } | null> {
   if (!id || !UUID_RE.test(id)) return null;
   const { data } = await svc
     .from("profiles")
-    .select("id,email,full_name,first_name,last_name")
+    .select("id,email,full_name,first_name,last_name,role")
     .eq("id", id)
     .maybeSingle();
   if (!data) return null;
-  return { id: data.id, email: cleanEmail(data.email), name: displayName(data) };
+  return { id: data.id, email: cleanEmail(data.email), name: displayName(data), role: data.role ?? null };
 }
 
 export async function POST(
@@ -216,6 +216,7 @@ export async function POST(
         sentBy: user.id,
         sentByEmail: callerEmail,
         redactValues,
+        relatedType: "contract", relatedId: contract.id,
       });
       emails.push({ template, status });
       return status;
@@ -259,13 +260,17 @@ export async function POST(
      */
     const adminRecipients = (
       skipUserId: string | null,
-      skipEmail: string | null
+      skipEmail: string | null,
+      includeAmounts = true
     ): { email: string; name: string | null }[] => {
       const out: { email: string; name: string | null }[] = [];
       const seen = new Set<string>();
       const candidates: { email: string | null; name: string | null; userId: string | null }[] = [
         { email: cleanEmail(ADMIN_EMAIL), name: null, userId: null },
-        { email: owner?.email ?? null, name: owner?.name ?? null, userId: contract.owner_id ?? null },
+        // 0034: an employee/member contract owner gets progress mail
+        // WITHOUT amounts; price-bearing mail goes only to an
+        // admin/manager owner (assigned manager).
+        { email: !includeAmounts || ["owner","admin","manager"].includes(owner?.role ?? "") ? owner?.email ?? null : null, name: owner?.name ?? null, userId: contract.owner_id ?? null },
       ];
       for (const c of candidates) {
         if (!c.email || seen.has(c.email)) continue;
@@ -467,7 +472,10 @@ export async function POST(
               title,
               decision,
               description: str(record.description),
-              priceImpact,
+              // 0034: price_impact is the CLIENT price change, not
+              // the contractor's agreed payout — never email it to
+              // the contractor, even for their own request.
+              priceImpact: null,
               timeImpactDays,
               decisionNote: str(record.decision_note),
             }),

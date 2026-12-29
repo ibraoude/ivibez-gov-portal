@@ -57,6 +57,7 @@ function NewContractContent() {
   const [error, setError] = useState("");
   const errorRef = useRef<HTMLDivElement | null>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [attachmentsClientVisible, setAttachmentsClientVisible] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState({
@@ -78,11 +79,20 @@ function NewContractContent() {
   const [sourceSearch, setSourceSearch] = useState("");
   const [sessionExpired, setSessionExpired] = useState(false);
   const draftLoaded = useRef(false);
+  const deepLinkId = useRef("");
   // Draft survives re-login (files cannot be stored — re-select them).
+  // Deep link from Requests ("Create contract"): ?source_type=
+  // service_request&source_id=<id> wins over the saved draft source.
   useEffect(() => {
     try {
       const raw = window.sessionStorage.getItem("ivibez-contract-draft");
       if (raw) setForm((f) => ({ ...f, ...JSON.parse(raw) }));
+      const params = new URLSearchParams(window.location.search);
+      const sourceId = params.get("source_id") ?? "";
+      if (params.get("source_type") === "service_request" && sourceId) {
+        deepLinkId.current = sourceId;
+        setForm((f) => ({ ...f, source_type: "service_request", source_id: sourceId }));
+      }
     } catch {}
     draftLoaded.current = true;
   }, []);
@@ -93,6 +103,7 @@ function NewContractContent() {
   const [prefillNote, setPrefillNote] = useState("");
 
   const [sourceRows, setSourceRows] = useState<Partial<Record<Exclude<SourceType, "manual">, PickerState<SourceRow>>>>({});
+  const sourceRequested = useRef<Set<string>>(new Set());
   const [clients, setClients] = useState<PickerState<DirectoryPerson>>(emptyPicker());
   const [managers, setManagers] = useState<PickerState<DirectoryPerson>>(emptyPicker());
   const [contractors, setContractors] = useState<PickerState<ContractorRow>>(emptyPicker());
@@ -159,14 +170,16 @@ function NewContractContent() {
   useEffect(() => {
     const source = form.source_type;
     if (source === "manual" || !canCreate) return;
-    if (sourceRows[source]?.loaded || sourceRows[source]?.loading) return;
-    let cancelled = false;
+    // Ref guard, NOT sourceRows state (see Edit Contract): depending on
+    // sourceRows cancelled the in-flight fetch and stranded the picker.
+    if (sourceRequested.current.has(source)) return;
+    sourceRequested.current.add(source);
     setSourceRows((s) => ({ ...s, [source]: { ...emptyPicker<SourceRow>(), loading: true } }));
     (async () => {
       const query =
         source === "service_request"
           ? supabase.from("service_requests_visible")
-              .select("id,title,tracking_id,requester_email,gov_entity_type,gov_entity_name,description,client_id")
+              .select("id,title,tracking_id,requester_email,gov_entity_type,gov_entity_name,description,client_id,budget_amount,form_data")
               .order("created_at", { ascending: false })
           : source === "crm"
             ? supabase.from("crm_contacts_visible")
@@ -176,7 +189,7 @@ function NewContractContent() {
                 .select("id,title,agency,estimated_value,awarded_value,solicitation_number")
                 .order("created_at", { ascending: false });
       const { data, error: err } = await query;
-      if (cancelled) return;
+      if (err) sourceRequested.current.delete(source); // allow retry
       setSourceRows((s) => ({
         ...s,
         [source]: {
@@ -185,8 +198,7 @@ function NewContractContent() {
         },
       }));
     })();
-    return () => { cancelled = true; };
-  }, [form.source_type, canCreate, sourceRows]);
+  }, [form.source_type, canCreate]);
 
   const activeSource = form.source_type === "manual" ? null : sourceRows[form.source_type];
   const filteredSourceRows = useMemo(() => {
@@ -196,6 +208,19 @@ function NewContractContent() {
       ? activeSource.rows.filter((r) => sourceOptionLabel(form.source_type, r).toLowerCase().includes(q))
       : activeSource.rows;
   }, [activeSource, form.source_type, sourceSearch]);
+
+  // Deep-linked request: prefill once its picker rows arrive.
+  const deepLinkPrefilled = useRef(false);
+  useEffect(() => {
+    if (!deepLinkId.current || deepLinkPrefilled.current) return;
+    const rows = sourceRows.service_request?.rows;
+    if (!rows?.length) return;
+    deepLinkPrefilled.current = true;
+    if (rows.some((r) => r.id === deepLinkId.current)) {
+      selectSourceRecord(deepLinkId.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceRows.service_request?.rows]);
 
   function changeSource(source_type: SourceType) {
     set({ source_type, source_id: "" });
@@ -219,6 +244,7 @@ function NewContractContent() {
       if (entity) patch.entity_type = entity;
       if (r.gov_entity_name) patch.entity_name = r.gov_entity_name;
       if (r.client_id) patch.client_id = r.client_id;
+      if (r.budget_amount != null) patch.final_amount = String(r.budget_amount);
     } else if (form.source_type === "crm") {
       const r = row as CrmRow;
       const who = r.company || r.name || "";
@@ -291,6 +317,9 @@ function NewContractContent() {
         body.set("contractor_id", form.contractor_id);
         body.set("owner_id", isAdmin ? form.owner_id : (profile?.id ?? ""));
         files.forEach((f) => body.append("files", f));
+        if (isAdmin && attachmentsClientVisible) {
+          body.set("attachments_client_visible", "true");
+        }
         const res = await fetch("/api/contracts/create", {
           method: "POST",
           headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
@@ -326,7 +355,7 @@ function NewContractContent() {
 
   if (!canCreate) {
     return (
-      <div className="mx-auto max-w-3xl p-4 sm:p-6">
+      <div className="w-full min-w-0">
         <PageHeader title="Create New Contract" />
         <div className={card}>
           <p className="text-sm text-slate-600">
@@ -357,7 +386,7 @@ function NewContractContent() {
   );
 
   return (
-    <div className="mx-auto max-w-3xl p-4 sm:p-6">
+    <div className="w-full min-w-0">
       <PageHeader
         title="Create New Contract"
         sub="The contract number is generated automatically when you save."
@@ -701,6 +730,18 @@ function NewContractContent() {
             >
               Select files
             </button>
+            {isAdmin && files.length > 0 && (
+              <label className="mt-3 flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={attachmentsClientVisible}
+                  onChange={(e) => setAttachmentsClientVisible(e.target.checked)}
+                  className="h-5 w-5"
+                />
+                Make these attachments visible to the client
+                <span className="font-normal text-slate-500">(hidden by default)</span>
+              </label>
+            )}
             {files.length > 0 ? (
               <ul className="mt-3 space-y-1 text-sm text-slate-700">
                 {files.map((f, i) => (
