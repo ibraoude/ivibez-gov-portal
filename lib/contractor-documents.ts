@@ -49,6 +49,8 @@ export interface ContractorDocumentRow {
   reviewed_at: string | null;
   review_note: string | null;
   uploaded_by: string | null;
+  /** Set on the auto-filed final signed agreement copy (0022). */
+  agreement_id: string | null;
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -57,7 +59,7 @@ export interface ContractorDocumentRow {
 export const CONTRACTOR_DOCUMENT_COLUMNS =
   "id,org_id,contractor_id,doc_type,title,expiry_date,file_url,storage_path," +
   "file_name,mime_type,size_bytes,status,review_status,reviewed_by,reviewed_at," +
-  "review_note,uploaded_by,created_by,created_at,updated_at";
+  "review_note,uploaded_by,agreement_id,created_by,created_at,updated_at";
 
 export interface ContractorAgreementRow {
   id: string;
@@ -75,6 +77,17 @@ export interface ContractorAgreementRow {
   signed_at: string | null;
   signed_ip: string | null;
   decline_note: string | null;
+  /** Prime (iVIbeZ) signature — stamped before the agreement is sent. */
+  prime_signer_name: string | null;
+  prime_signer_title: string | null;
+  prime_signer_email: string | null;
+  prime_signed_by: string | null;
+  prime_signed_at: string | null;
+  prime_signed_ip: string | null;
+  /** Final fully-signed PDF filed in the contractor portal. */
+  final_document_id: string | null;
+  final_storage_path: string | null;
+  final_filed_at: string | null;
   token_expires_at: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -84,7 +97,9 @@ export interface ContractorAgreementRow {
 export const CONTRACTOR_AGREEMENT_COLUMNS =
   "id,org_id,contractor_id,template_id,title,body,status,recipient_email," +
   "sent_by,sent_at,signer_name,signer_email,signed_at,signed_ip,decline_note," +
-  "token_expires_at,created_at,updated_at";
+  "prime_signer_name,prime_signer_title,prime_signer_email,prime_signed_by," +
+  "prime_signed_at,prime_signed_ip,final_document_id,final_storage_path," +
+  "final_filed_at,token_expires_at,created_at,updated_at";
 
 /** Expiry state for badges: expired / within 30 days / ok / none. */
 export function docExpiryState(
@@ -115,7 +130,7 @@ export function formatBytes(n: number | null | undefined): string {
 export const SAMPLE_AGREEMENT_TITLE = "Subcontractor Agreement";
 export const SAMPLE_AGREEMENT_BODY = `SUBCONTRACTOR AGREEMENT
 
-This Subcontractor Agreement ("Agreement") is between iVIbeZ Solutions LLC ("iVIbeZ", "Prime Contractor") and {{contractor_company}} ("Subcontractor"), contact {{contractor_contact}} ({{contractor_email}}), effective on the date Subcontractor signs below.
+This Subcontractor Agreement ("Agreement") is between iVIbeZ Solutions LLC ("iVIbeZ", "Prime Contractor") and {{contractor_company}} ("Subcontractor"), contact {{contractor_contact}} ({{contractor_email}}), signed by iVIbeZ Solutions LLC before it is sent to Subcontractor, and effective on the date Subcontractor countersigns below.
 
 1. SERVICES
 Subcontractor will perform the services described in each written work order, assignment, or task order issued by iVIbeZ (each, an "Assignment"), which may include facility, janitorial, waste, property, logistics, or related support services at the locations stated in the Assignment. Subcontractor will perform in a professional and workmanlike manner, follow site rules and safety requirements, and complete each Assignment on schedule. Subcontractor will promptly notify iVIbeZ of any issue that may affect performance, safety, or the client.

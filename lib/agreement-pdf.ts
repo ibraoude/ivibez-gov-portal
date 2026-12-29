@@ -21,6 +21,10 @@ export interface AgreementPdfInput {
   signerEmail?: string | null;
   signedAt?: string | null;
   signedIp?: string | null;
+  /** Prime (iVIbeZ) signature — signed first, before sending. */
+  primeSignerName?: string | null;
+  primeSignerTitle?: string | null;
+  primeSignedAt?: string | null;
   sentAt?: string | null;
   logoDataUrl?: string | null;
 }
@@ -83,7 +87,9 @@ export function createAgreementPdf(input: AgreementPdfInput): jsPDF {
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
     doc.text("Facility · Janitorial · Professional Services", tx, 18);
     doc.setFont("helvetica", "bold"); doc.setFontSize(9);
-    doc.text(input.status === "signed" ? "SIGNED AGREEMENT" : "SUBCONTRACTOR AGREEMENT",
+    doc.text(input.status === "signed" ? "FULLY SIGNED AGREEMENT"
+      : input.primeSignedAt ? "SIGNED BY iVIBEZ — COUNTERSIGN"
+      : "SUBCONTRACTOR AGREEMENT",
       W - M, 12, { align: "right" });
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
     doc.text("Contact@ivibezsolutions.com · 302-468-7119", W - M, 18, { align: "right" });
@@ -118,7 +124,12 @@ export function createAgreementPdf(input: AgreementPdfInput): jsPDF {
     ...(c.phone ? [["Phone", c.phone] as [string, string]] : []),
     ...(c.trade ? [["Trade / services", c.trade] as [string, string]] : []),
     ["Date", fmtDate(input.signedAt ?? input.sentAt ?? new Date().toISOString())],
-    ["Status", (input.status ?? "draft").replaceAll("_", " ")],
+    ...(input.primeSignerName
+      ? [["Signed by iVIbeZ", `${input.primeSignerName}${input.primeSignerTitle ? `, ${input.primeSignerTitle}` : ""}${input.primeSignedAt ? ` · ${fmtDate(input.primeSignedAt)}` : ""}`] as [string, string]]
+      : []),
+    ["Status", input.status === "signed" ? "fully signed (both parties)"
+      : input.primeSignedAt ? "signed by iVIbeZ — awaiting contractor countersignature"
+      : (input.status ?? "draft").replaceAll("_", " ")],
   ];
   const boxH = rows.length * 5.6 + 6;
   ensure(boxH + 6);
@@ -169,11 +180,16 @@ export function createAgreementPdf(input: AgreementPdfInput): jsPDF {
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...SLATE);
     doc.text(detail, M, y); y += 10;
   };
-  sig("Subcontractor:", input.signerName ?? c.contactName ?? "",
-    `${c.companyName ?? "Subcontractor"}${input.signedAt ? ` · Signed ${fmtDate(input.signedAt)}` : ""}` +
+  sig("iVIbeZ Solutions LLC (Prime Contractor) — signed first:",
+    input.primeSignerName ?? "",
+    `${input.primeSignerTitle ? `${input.primeSignerTitle} · ` : ""}Prime Contractor` +
+    `${input.primeSignedAt ? ` · Signed ${fmtDate(input.primeSignedAt)}` : ""}` +
+    " · Contact@ivibezsolutions.com");
+  sig("Subcontractor (countersignature):",
+    input.signedAt ? (input.signerName ?? "") : "",
+    `${c.companyName ?? "Subcontractor"}${input.signedAt ? ` · Countersigned ${fmtDate(input.signedAt)}` : " · Awaiting countersignature"}` +
     `${input.signerEmail ? ` · ${input.signerEmail}` : c.email ? ` · ${c.email}` : ""}` +
     `${input.signedIp ? ` · IP ${input.signedIp}` : ""}`);
-  sig("iVIbeZ Solutions LLC:", "", "Prime Contractor · Contact@ivibezsolutions.com");
 
   const total = doc.getNumberOfPages();
   for (let p = 1; p <= total; p++) { doc.setPage(p); footer(p, total); }

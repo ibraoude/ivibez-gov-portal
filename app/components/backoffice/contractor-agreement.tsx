@@ -2,8 +2,10 @@
 
 // Subcontractor agreement UI (migration 0021):
 //   * ContractorAgreementAdmin — admin center: editable sample template
-//     (built-in sample until saved), send/resend/revoke signing links,
-//     signed history with signer name/date/IP. Email status shown after
+//     (built-in sample until saved), sign-first panel (admin signs for
+//     iVIbeZ before anything is emailed), send/resend/revoke
+//     countersign links, history with prime + contractor signatures
+//     and the final-copy filing status. Email status shown after
 //     every send; full records in Email Log.
 //   * ContractorAgreementPortal — contractor portal: agreements sent to
 //     them, read + e-sign inline (typed legal name + date/IP recorded),
@@ -26,7 +28,39 @@ interface TemplateState {
   title: string;
   body: string;
   version: number;
+  prime_signer_name?: string | null;
+  prime_signer_title?: string | null;
   isSample: boolean;
+}
+
+/** Open the filed final-copy PDF (private bucket, signed URL). */
+async function openFinalCopy(documentId: string, mode: "preview" | "download") {
+  const res = await fetch(
+    `/api/contractor-documents?id=${encodeURIComponent(documentId)}&mode=${mode}`
+  );
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.url) {
+    throw new Error(json?.error ?? "Could not open the final signed copy");
+  }
+  window.open(json.url, "_blank", "noopener,noreferrer");
+}
+
+function agreementPreviewInput(
+  a: ContractorAgreementRow,
+  contractor: { company_name?: string | null; contact_name?: string | null; email?: string | null; phone?: string | null; trade?: string | null }
+): AgreementPdfInput {
+  return {
+    title: a.title, body: a.body, status: a.status,
+    contractor: {
+      companyName: contractor.company_name, contactName: contractor.contact_name,
+      email: contractor.email, phone: contractor.phone, trade: contractor.trade,
+    },
+    signerName: a.signer_name, signerEmail: a.signer_email,
+    signedAt: a.signed_at, signedIp: a.signed_ip, sentAt: a.sent_at,
+    primeSignerName: a.prime_signer_name,
+    primeSignerTitle: a.prime_signer_title,
+    primeSignedAt: a.prime_signed_at,
+  };
 }
 
 export function ContractorAgreementAdmin({
@@ -44,6 +78,9 @@ export function ContractorAgreementAdmin({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<AgreementPdfInput | null>(null);
+  const [primeName, setPrimeName] = useState("");
+  const [primeTitle, setPrimeTitle] = useState("");
+  const [primeAgree, setPrimeAgree] = useState(false);
   const party = {
     companyName: contractor.company_name, contactName: contractor.contact_name,
     email: contractor.email, phone: contractor.phone, trade: contractor.trade,
@@ -58,6 +95,10 @@ export function ContractorAgreementAdmin({
       if (!res.ok) throw new Error(json?.error ?? "Could not load the agreement");
       setTemplate(json.template);
       setAgreements(json.agreements ?? []);
+      if (json.suggestedPrimeSigner) {
+        setPrimeName((v) => v || json.suggestedPrimeSigner.name || "");
+        setPrimeTitle((v) => v || json.suggestedPrimeSigner.title || "");
+      }
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load the agreement");
@@ -74,7 +115,7 @@ export function ContractorAgreementAdmin({
       const res = await fetch("/api/contractor-agreements", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify({ ...draft, primeSignerName: primeName, primeSignerTitle: primeTitle }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error ?? "Could not save the template");
@@ -91,20 +132,36 @@ export function ContractorAgreementAdmin({
     }
   }
 
+  const canPrimeSign =
+    primeName.trim().split(/\s+/).filter(Boolean).length >= 2 && primeAgree;
+
   async function send() {
     if (busy) return;
+    if (!canPrimeSign) {
+      setError(
+        "Sign for iVIbeZ first: type your full legal name and check the signature box, then send."
+      );
+      return;
+    }
     setBusy(true); setError(""); setNotice("");
     try {
       const res = await fetch("/api/contractor-agreements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contractorId: contractor.id }),
+        body: JSON.stringify({
+          contractorId: contractor.id,
+          primeSignerName: primeName.trim(),
+          primeSignerTitle: primeTitle.trim() || undefined,
+          primeAgree: true,
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error ?? "Could not send the agreement");
+      setPrimeAgree(false);
       setNotice(
-        `Agreement sent to ${contractor.email}. Email status: ${json.emailStatus} ` +
-        "(tracked in Email Log). The signing link works without a login and expires in 30 days."
+        `Signed by you for iVIbeZ and sent to ${contractor.email} for countersignature. ` +
+        `Email status: ${json.emailStatus} (tracked in Email Log). The countersign link ` +
+        "expires in 30 days; the final fully-signed copy will be filed in their portal."
       );
       await load();
       onChanged?.();
@@ -115,7 +172,7 @@ export function ContractorAgreementAdmin({
     }
   }
 
-  async function act(agreement: ContractorAgreementRow, action: "resend" | "revoke") {
+  async function act(agreement: ContractorAgreementRow, action: "resend" | "revoke" | "file_final") {
     if (busy) return;
     if (action === "revoke" &&
         !window.confirm("Revoke this signing link? The contractor will no longer be able to sign it."))
@@ -125,15 +182,28 @@ export function ContractorAgreementAdmin({
       const res = await fetch("/api/contractor-agreements", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: agreement.id, action }),
+        body: JSON.stringify({
+          id: agreement.id,
+          action,
+          ...(action === "resend" && !agreement.prime_signed_at
+            ? {
+                primeSignerName: primeName.trim(),
+                primeSignerTitle: primeTitle.trim() || undefined,
+                primeAgree,
+              }
+            : {}),
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error ?? "Could not update the agreement");
       setNotice(
         action === "resend"
-          ? `New signing link emailed (old link no longer works). Email status: ${json.emailStatus}.`
-          : "Signing link revoked."
+          ? `New countersign link emailed (old link no longer works). Email status: ${json.emailStatus}.`
+          : action === "file_final"
+            ? "Final fully-signed copy filed in the contractor portal (Documents) and tracked here."
+            : "Signing link revoked."
       );
+      if (action === "resend") setPrimeAgree(false);
       await load();
       onChanged?.();
     } catch (err) {
@@ -150,8 +220,13 @@ export function ContractorAgreementAdmin({
       <h3 className="font-bold text-[#0a1f44]">Subcontractor agreement</h3>
       <p className="mt-1 text-sm text-slate-500">
         {signed
-          ? `Signed by ${signed.signer_name} on ${fmtDate(signed.signed_at)}.`
-          : "Not signed yet. Send the agreement below — the contractor reviews and e-signs from a secure email link."}
+          ? `Fully signed: ${signed.prime_signer_name ?? "iVIbeZ"} signed for iVIbeZ` +
+            `${signed.prime_signed_at ? ` on ${fmtDate(signed.prime_signed_at)}` : ""}, ` +
+            `${signed.signer_name} countersigned on ${fmtDate(signed.signed_at)}.` +
+            (signed.final_document_id
+              ? " Final copy filed in the contractor portal."
+              : " Final copy not filed yet — use File final copy below.")
+          : "You sign first for iVIbeZ below, then the contractor countersigns from a secure email link. The final fully-signed copy is filed in their portal automatically."}
       </p>
       <ErrorNote error={error} />
       {notice && (
@@ -178,14 +253,52 @@ export function ContractorAgreementAdmin({
               {template.body}
             </pre>
           </details>
+          <div className="mt-3 rounded border border-emerald-200 bg-emerald-50 p-3">
+            <p className="text-sm font-bold text-[#0a1f44]">
+              Step 1 — Sign for iVIbeZ Solutions LLC
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              Your signature, name, title, date and IP are recorded on the
+              agreement and shown in the PDF before it is emailed. The
+              contractor then countersigns; the final fully-signed copy is
+              uploaded to their portal and tracked here.
+            </p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <Field label="Your full legal name" required>
+                <input className={input} autoComplete="name" value={primeName}
+                  placeholder="First and last name"
+                  onChange={(e) => setPrimeName(e.target.value)} />
+              </Field>
+              <Field label="Your title">
+                <input className={input} value={primeTitle}
+                  placeholder="CEO / Owner"
+                  onChange={(e) => setPrimeTitle(e.target.value)} />
+              </Field>
+            </div>
+            <label className="mt-2 flex min-h-11 items-start gap-2 text-sm text-slate-700">
+              <input type="checkbox" className="mt-1" checked={primeAgree}
+                onChange={(e) => setPrimeAgree(e.target.checked)} />
+              <span>
+                I sign this agreement for iVIbeZ Solutions LLC (Prime
+                Contractor). My typed name, title, the date/time and my IP
+                address will be recorded as my electronic signature.
+              </span>
+            </label>
+          </div>
           <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" className={`${btnGreen} min-h-11`} disabled={busy}
+            <button type="button" className={`${btnGreen} min-h-11`}
+              disabled={busy || !canPrimeSign || !contractor.email}
               onClick={send}>
-              {busy ? "Sending…" : `Send to ${contractor.company_name} for signature`}
+              {busy
+                ? "Signing & sending…"
+                : `Step 2 — Sign & send to ${contractor.company_name} for countersignature`}
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
               onClick={() => setPreview({ title: template.title, body: template.body,
-                contractor: party, status: "draft" })}>
+                contractor: party, status: "draft",
+                primeSignerName: primeName.trim() || null,
+                primeSignerTitle: primeTitle.trim() || null,
+                primeSignedAt: primeName.trim() ? new Date().toISOString() : null })}>
               Preview PDF
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
@@ -237,7 +350,10 @@ export function ContractorAgreementAdmin({
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
               onClick={() => setPreview({ title: draft.title, body: draft.body,
-                contractor: party, status: "draft" })}>
+                contractor: party, status: "draft",
+                primeSignerName: primeName.trim() || null,
+                primeSignerTitle: primeTitle.trim() || null,
+                primeSignedAt: primeName.trim() ? new Date().toISOString() : null })}>
               Preview PDF
             </button>
             <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
@@ -260,12 +376,36 @@ export function ContractorAgreementAdmin({
                   {a.recipient_email ? ` to ${a.recipient_email}` : ""}
                 </span>
               </div>
+              {a.prime_signer_name ? (
+                <p className="mt-1 text-xs text-slate-600">
+                  Signed first by <strong>{a.prime_signer_name}</strong>
+                  {a.prime_signer_title ? `, ${a.prime_signer_title}` : ""} for
+                  iVIbeZ Solutions LLC
+                  {a.prime_signed_at
+                    ? ` on ${new Date(a.prime_signed_at).toLocaleString("en-US")}`
+                    : ""}
+                  {a.prime_signed_ip ? ` · IP ${a.prime_signed_ip}` : ""}
+                </p>
+              ) : (
+                <p className="mt-1 text-xs font-semibold text-amber-700">
+                  No iVIbeZ signature on this copy (sent before sign-first).
+                  Sign in the panel above, then Resend to countersign the
+                  prime-signed version.
+                </p>
+              )}
               {a.status === "signed" && (
                 <p className="mt-1 text-xs text-slate-600">
-                  Signed by <strong>{a.signer_name}</strong>
+                  Countersigned by <strong>{a.signer_name}</strong>
                   {a.signer_email ? ` (${a.signer_email})` : ""} on{" "}
                   {a.signed_at ? new Date(a.signed_at).toLocaleString("en-US") : "—"}
                   {a.signed_ip ? ` · IP ${a.signed_ip}` : ""}
+                </p>
+              )}
+              {a.status === "signed" && (
+                <p className="mt-1 text-xs text-slate-600">
+                  {a.final_document_id
+                    ? `Final fully-signed copy filed in contractor portal Documents${a.final_filed_at ? ` on ${fmtDate(a.final_filed_at)}` : ""}.`
+                    : "Final copy not filed in the portal yet."}
                 </p>
               )}
               {a.status === "declined" && a.decline_note && (
@@ -275,7 +415,7 @@ export function ContractorAgreementAdmin({
               )}
               {a.status === "sent" && (
                 <p className="mt-1 text-xs text-slate-500">
-                  Signing link expires {fmtDate(a.token_expires_at)}.
+                  Awaiting countersignature — link expires {fmtDate(a.token_expires_at)}.
                 </p>
               )}
               <details className="mt-2">
@@ -288,17 +428,35 @@ export function ContractorAgreementAdmin({
               </details>
               <div className="mt-2 flex flex-wrap gap-2">
                 <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
-                  onClick={() => setPreview({ title: a.title, body: a.body, contractor: party,
-                    status: a.status, signerName: a.signer_name, signerEmail: a.signer_email,
-                    signedAt: a.signed_at, signedIp: a.signed_ip, sentAt: a.sent_at })}>
-                  {a.status === "signed" ? "Preview signed PDF" : "Preview PDF"}
+                  onClick={() => setPreview(agreementPreviewInput(a, contractor))}>
+                  {a.status === "signed" ? "Preview fully signed PDF" : "Preview PDF"}
                 </button>
+                {a.final_document_id && (
+                  <>
+                    <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
+                      onClick={() => openFinalCopy(a.final_document_id!, "preview")
+                        .catch((e) => setError(e instanceof Error ? e.message : "Could not open the final copy"))}>
+                      Open filed final copy
+                    </button>
+                    <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
+                      onClick={() => openFinalCopy(a.final_document_id!, "download")
+                        .catch((e) => setError(e instanceof Error ? e.message : "Could not download the final copy"))}>
+                      Download final copy
+                    </button>
+                  </>
+                )}
+                {a.status === "signed" && !a.final_document_id && (
+                  <button type="button" className={`${btnGreen} min-h-11`} disabled={busy}
+                    onClick={() => act(a, "file_final")}>
+                    File final copy to contractor portal
+                  </button>
+                )}
               </div>
               {(a.status === "sent" || a.status === "declined" || a.status === "revoked") && (
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
                     onClick={() => act(a, "resend")}>
-                    Resend signing link
+                    Resend countersign link
                   </button>
                   {a.status === "sent" && (
                     <button type="button" className={`${btnGhost} min-h-11`} disabled={busy}
@@ -375,7 +533,10 @@ export function ContractorAgreementPortal({
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error ?? "Signing failed");
-      setNotice("Agreement signed — thank you. A confirmation email is on its way.");
+      setNotice(
+        "Agreement countersigned — thank you. The final fully-signed copy is " +
+        "saved below and in your Documents, and a confirmation email with the PDF is on its way."
+      );
       await load();
       onChanged?.();
     } catch (err) {
@@ -406,18 +567,42 @@ export function ContractorAgreementPortal({
       )}
       {signed && (
         <p className="mt-1 text-sm text-slate-600">
-          Signed by <strong>{signed.signer_name}</strong> on {fmtDate(signed.signed_at)}.{" "}
+          Fully signed: <strong>{signed.prime_signer_name ?? "iVIbeZ Solutions LLC"}</strong>
+          {signed.prime_signer_title ? `, ${signed.prime_signer_title},` : ""} signed for
+          iVIbeZ{signed.prime_signed_at ? ` on ${fmtDate(signed.prime_signed_at)}` : ""};{" "}
+          <strong>{signed.signer_name}</strong> countersigned on {fmtDate(signed.signed_at)}.{" "}
           <button type="button" className="font-semibold text-emerald-700 underline"
             onClick={() => setOpenId(openId === signed.id ? null : signed.id)}>
             {openId === signed.id ? "Hide" : "View signed agreement"}
           </button>{" "}
           <button type="button" className="font-semibold text-emerald-700 underline"
-            onClick={() => setPreview({ title: signed.title, body: signed.body,
-              contractor: { email: signed.signer_email }, status: "signed",
-              signerName: signed.signer_name, signerEmail: signed.signer_email,
-              signedAt: signed.signed_at, signedIp: signed.signed_ip })}>
-            Preview signed PDF
+            onClick={() => setPreview(agreementPreviewInput(signed, { email: signed.signer_email }))}>
+            Preview fully signed PDF
           </button>
+          {signed.final_document_id ? (
+            <>
+              {" "}
+              <button type="button" className="font-semibold text-emerald-700 underline"
+                onClick={() => openFinalCopy(signed.final_document_id!, "preview")
+                  .catch((e) => setError(e instanceof Error ? e.message : "Could not open the final copy"))}>
+                Open filed final copy
+              </button>{" "}
+              <button type="button" className="font-semibold text-emerald-700 underline"
+                onClick={() => openFinalCopy(signed.final_document_id!, "download")
+                  .catch((e) => setError(e instanceof Error ? e.message : "Could not download the final copy"))}>
+                Download final copy
+              </button>
+              <span className="block text-xs text-slate-500">
+                Also saved in your Documents below
+                {signed.final_filed_at ? ` (filed ${fmtDate(signed.final_filed_at)})` : ""}.
+              </span>
+            </>
+          ) : (
+            <span className="block text-xs text-slate-500">
+              Your final copy is being filed to Documents — refresh shortly, or
+              use the PDF attached to your confirmation email.
+            </span>
+          )}
         </p>
       )}
       {signed && openId === signed.id && (
@@ -428,8 +613,16 @@ export function ContractorAgreementPortal({
       {pending && !signed && (
         <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-3">
           <p className="text-sm font-semibold text-[#0a1f44]">
-            Action needed: review and sign your {pending.title}
+            Action needed: review and countersign your {pending.title}
           </p>
+          {pending.prime_signer_name && (
+            <p className="mt-1 text-sm text-slate-600">
+              Already signed by <strong>{pending.prime_signer_name}</strong>
+              {pending.prime_signer_title ? `, ${pending.prime_signer_title},` : ""} for
+              iVIbeZ Solutions LLC
+              {pending.prime_signed_at ? ` on ${fmtDate(pending.prime_signed_at)}` : ""}.
+            </p>
+          )}
           <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-white p-3 font-sans text-sm text-slate-800">
             {pending.body}
           </pre>
@@ -448,14 +641,12 @@ export function ContractorAgreementPortal({
             </span>
           </label>
           <button type="button" className={`${btnGhost} mt-3 mr-2 min-h-11`} disabled={busy}
-            onClick={() => setPreview({ title: pending.title, body: pending.body,
-              contractor: { email: pending.recipient_email }, status: pending.status,
-              sentAt: pending.sent_at })}>
+            onClick={() => setPreview(agreementPreviewInput(pending, { email: pending.recipient_email }))}>
             Preview PDF
           </button>
           <button type="button" className={`${btnGreen} mt-3 min-h-11`} disabled={busy}
             onClick={() => sign(pending)}>
-            {busy ? "Signing…" : "Sign agreement"}
+            {busy ? "Countersigning…" : "Countersign agreement"}
           </button>
         </div>
       )}

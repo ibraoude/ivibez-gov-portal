@@ -664,20 +664,23 @@ export function contractorDocumentDecisionEmail(p: {
 
 export function contractorAgreementSentEmail(p: {
   name?: string | null; title: string; signUrl: string; expiresAt?: string | null;
+  primeSignerName?: string | null; primeSignedAt?: string | null;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
-    heading: "Please sign your subcontractor agreement",
+    heading: "Please countersign your subcontractor agreement",
     paragraphs: [
       greeting(p.name),
-      `iVIbeZ Solutions has sent you the ${p.title} to review and sign electronically. The secure link below opens the full agreement. Type your full legal name to sign.`,
+      p.primeSignerName
+        ? `${p.primeSignerName} has already signed the ${p.title} for iVIbeZ Solutions LLC${p.primeSignedAt ? ` on ${new Date(p.primeSignedAt).toLocaleDateString("en-US")}` : ""}. Please review it and countersign electronically — the secure link below opens the full agreement with our signature on it. Type your full legal name to countersign. A PDF copy is attached.`
+        : `iVIbeZ Solutions has sent you the ${p.title} to review and sign electronically. The secure link below opens the full agreement. Type your full legal name to sign.`,
       p.expiresAt
         ? `This link expires on ${new Date(p.expiresAt).toLocaleDateString("en-US")}. If it expires, contact us and we will send a new one.`
         : "If the link stops working, contact us and we will send a new one.",
     ],
-    details: detailRows([["Agreement", p.title]]),
-    cta: { label: "Review and sign agreement", path: p.signUrl },
+    details: detailRows([["Agreement", p.title], ["Signed by iVIbeZ", p.primeSignerName ?? null]]),
+    cta: { label: "Review and countersign agreement", path: p.signUrl },
   });
-  return { subject: `Action needed: sign your ${p.title}`, html, text };
+  return { subject: `Action needed: countersign your ${p.title}`, html, text };
 }
 
 export function contractorAgreementSignedAdminEmail(p: {
@@ -687,7 +690,7 @@ export function contractorAgreementSignedAdminEmail(p: {
   const { html, text } = renderEmailLayout({
     heading: "Subcontractor agreement signed",
     paragraphs: [
-      `${p.signerName} signed the ${p.title} for ${p.contractorName}. The signed record (name, date/time and IP address) is saved on the contractor profile.`,
+      `${p.signerName} signed the ${p.title} for ${p.contractorName}. Both signatures are recorded and the final fully-signed PDF is filed in the contractor portal Documents and tracked on the contractor profile.`,
     ],
     details: detailRows([
       ["Contractor", p.contractorName],
@@ -707,7 +710,7 @@ export function contractorAgreementSignedEmail(p: {
     heading: "Agreement signed — thank you",
     paragraphs: [
       greeting(p.name),
-      `Your signed ${p.title} is on file with iVIbeZ Solutions. You can view it any time in your contractor portal. Next, make sure your W-9, insurance certificate and any required license are uploaded there so we can mark your onboarding complete.`,
+      `Your fully signed ${p.title} is on file with iVIbeZ Solutions. The final copy is attached and also saved in your contractor portal under Documents, where you can preview or download it any time. Next, make sure your W-9, insurance certificate and any required license are uploaded there so we can mark your onboarding complete.`,
     ],
     details: detailRows([
       ["Agreement", p.title],

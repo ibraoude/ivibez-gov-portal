@@ -11,10 +11,15 @@
 //   POST { agreementId, action: "sign"|"decline", ... }  (signed-in
 //        contractor whose profile_id matches the contractor record)
 //
-// Signing records typed legal name + timestamp + IP + user agent,
-// flips contractors.agreement_signed (0021 trigger), kills the token,
-// and emails the contractor a confirmation + admin an alert (both
-// tracked in Email Log).
+// The agreement arrives already signed by iVIbeZ (prime, 0022); the
+// contractor countersigns. Signing records typed legal name +
+// timestamp + IP + user agent, flips contractors.agreement_signed
+// (0021 trigger), kills the token, files the final fully-signed PDF
+// into the contractor portal (contractor_documents, preview/download
+// there and in admin), and emails the contractor a confirmation +
+// admin an alert with the final PDF attached (Email Log tracked).
+// A filing failure never undoes the signature — admin can re-file
+// from the contractor record (PATCH action file_final).
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
@@ -29,6 +34,10 @@ import { ADMIN_EMAIL, sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isUuid } from "@/lib/security/validate";
 import { agreementPdfAttachment } from "@/lib/agreement-attachment";
+import {
+  agreementPdfInputFor,
+  fileFinalAgreementCopy,
+} from "@/lib/agreement-final-copy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -139,6 +148,10 @@ export async function POST(req: NextRequest) {
       contractorName: contractor?.company_name ?? null,
       signerName: agreement.signer_name,
       signedAt: agreement.signed_at,
+      primeSignerName: agreement.prime_signer_name,
+      primeSignerTitle: agreement.prime_signer_title,
+      primeSignedAt: agreement.prime_signed_at,
+      finalFiledAt: agreement.final_filed_at,
       tokenExpiresAt: agreement.token_expires_at,
     };
 
@@ -224,14 +237,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Signed branded PDF copy attached to both emails.
-    const signedAttachment = await agreementPdfAttachment({
-      title: agreement.title, body: agreement.body, status: "signed",
-      signerName, signerEmail: agreement.recipient_email ?? contractor?.email ?? null,
-      signedAt, signedIp: clientIp(req),
-      contractor: { companyName: contractor?.company_name, contactName: contractor?.contact_name,
-        email: contractor?.email, phone: contractor?.phone, trade: contractor?.trade },
-    });
+    const signedAgreement = {
+      ...agreement,
+      status: "signed",
+      signer_name: signerName,
+      signer_email: agreement.recipient_email ?? contractor?.email ?? null,
+      signed_at: signedAt,
+      signed_ip: clientIp(req),
+    };
+    // File the final fully-signed copy in the contractor portal
+    // (Documents, preview/download) + admin tracking. Failure is
+    // reported, never fatal to the signature.
+    let finalCopy: { documentId: string; filedAt: string } | null = null;
+    let finalCopyError: string | null = null;
+    try {
+      const filed = await fileFinalAgreementCopy(svc, signedAgreement, contractor);
+      finalCopy = { documentId: filed.documentId, filedAt: filed.filedAt };
+    } catch (e) {
+      finalCopyError = e instanceof Error ? e.message : "Final copy filing failed";
+      console.error("[agreement/sign] final copy:", finalCopyError);
+    }
+    // Fully-signed branded PDF copy attached to both emails.
+    const signedAttachment = await agreementPdfAttachment(
+      agreementPdfInputFor(signedAgreement, contractor)
+    );
     const attachments = signedAttachment ? [signedAttachment] : undefined;
     // Confirmation to contractor + alert to admin (Email Log tracked).
     let contractorEmailStatus: string | null = null;
@@ -271,6 +300,8 @@ export async function POST(req: NextRequest) {
       signedAt,
       contractorEmailStatus,
       adminEmailStatus,
+      finalCopy,
+      finalCopyError,
     });
   } catch (e) {
     console.error("[agreement/sign]:", e instanceof Error ? e.message : e);

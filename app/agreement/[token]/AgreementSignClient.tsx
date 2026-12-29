@@ -16,6 +16,10 @@ interface AgreementView {
   contractorName: string | null;
   signerName: string | null;
   signedAt: string | null;
+  primeSignerName: string | null;
+  primeSignerTitle: string | null;
+  primeSignedAt: string | null;
+  finalFiledAt: string | null;
   tokenExpiresAt: string | null;
 }
 
@@ -79,8 +83,10 @@ export function AgreementSignClient({ token }: { token: string }) {
       if (!res.ok) throw new Error(json?.error ?? "Something went wrong. Please try again.");
       if (action === "sign") {
         setNotice(
-          "Agreement signed — thank you. A confirmation email with your signed PDF copy is on its way. " +
-          "Next, upload your W-9, insurance certificate and any required license in your contractor portal."
+          "Agreement countersigned — thank you. The final fully-signed copy is saved " +
+          "in your contractor portal under Documents, and a confirmation email with " +
+          "the PDF attached is on its way. Next, upload your W-9, insurance " +
+          "certificate and any required license in your contractor portal."
         );
         setAgreement((a) =>
           a ? { ...a, status: "signed", signerName: json.signerName, signedAt: json.signedAt } : a
@@ -128,18 +134,32 @@ export function AgreementSignClient({ token }: { token: string }) {
 
         {agreement && (
           <>
+            {agreement.primeSignerName && (
+              <p className="mt-3 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                Signed by <strong>{agreement.primeSignerName}</strong>
+                {agreement.primeSignerTitle ? `, ${agreement.primeSignerTitle},` : ""}{" "}
+                for iVIbeZ Solutions LLC
+                {agreement.primeSignedAt
+                  ? ` on ${new Date(agreement.primeSignedAt).toLocaleString("en-US")}`
+                  : ""}
+                {agreement.status === "sent"
+                  ? ". Please review and countersign below."
+                  : "."}
+              </p>
+            )}
             {agreement.status === "signed" && (
               <p className="mt-3 text-sm text-slate-600">
-                Signed by <strong>{agreement.signerName}</strong>
+                Countersigned by <strong>{agreement.signerName}</strong>
                 {agreement.signedAt
                   ? ` on ${new Date(agreement.signedAt).toLocaleString("en-US")}`
                   : ""}
-                . This agreement is on file — you can also view it in your contractor portal.
+                . The final fully-signed copy is on file in your contractor
+                portal under Documents.
               </p>
             )}
             <button type="button" onClick={() => setShowPreview(true)}
               className="mt-3 min-h-11 rounded border border-slate-300 px-4 py-2 text-sm font-semibold text-[#0a1f44] hover:bg-slate-50">
-              {agreement.status === "signed" ? "Preview signed PDF" : "Preview PDF"}
+              {agreement.status === "signed" ? "Preview fully signed PDF" : "Preview PDF (signed by iVIbeZ)"}
             </button>
             <pre className="mt-4 max-h-[60vh] overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-4 font-sans text-sm leading-relaxed text-slate-800">
               {agreement.body}
@@ -148,7 +168,7 @@ export function AgreementSignClient({ token }: { token: string }) {
             {agreement.status === "sent" && !notice && (
               <div className="mt-5 border-t pt-4">
                 <label htmlFor="signer-name" className="block text-sm font-semibold text-[#0a1f44]">
-                  Type your full legal name to sign *
+                  Type your full legal name to countersign *
                 </label>
                 <input id="signer-name" className={input} autoComplete="name"
                   placeholder="First and last name" value={signerName}
@@ -165,7 +185,7 @@ export function AgreementSignClient({ token }: { token: string }) {
                 <div className="mt-4 flex flex-wrap gap-3">
                   <button type="button" disabled={busy} onClick={() => submit("sign")}
                     className="min-h-11 rounded bg-emerald-700 px-5 py-2 font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
-                    {busy ? "Signing…" : "Sign agreement"}
+                    {busy ? "Countersigning…" : "Countersign agreement"}
                   </button>
                   {!declining && (
                     <button type="button" disabled={busy} onClick={() => setDeclining(true)}
@@ -212,7 +232,10 @@ export function AgreementSignClient({ token }: { token: string }) {
           input={{ title: agreement.title, body: agreement.body,
             contractor: { companyName: agreement.contractorName },
             status: agreement.status, signerName: agreement.signerName,
-            signedAt: agreement.signedAt }}
+            signedAt: agreement.signedAt,
+            primeSignerName: agreement.primeSignerName,
+            primeSignerTitle: agreement.primeSignerTitle,
+            primeSignedAt: agreement.primeSignedAt }}
           onClose={() => setShowPreview(false)} />
       )}
     </main>
