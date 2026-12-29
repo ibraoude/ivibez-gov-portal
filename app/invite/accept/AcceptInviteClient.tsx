@@ -1,9 +1,9 @@
 "use client";
 
 import { useSearchParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { supabase } from "@/lib/supabase";
+import { createClient } from "@/lib/supabase/client";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
 import ThemeToggle from "@/components/ThemeToggle";
 
@@ -50,6 +50,14 @@ export default function AcceptInviteClient() {
   const [status, setStatus] = useState<Status>("loading");
   const [message, setMessage] = useState<string>("");
   const [landing, setLanding] = useState<string>("/dashboard");
+  const [clicking, setClicking] = useState(false);
+  const [clickError, setClickError] = useState("");
+  // Cookie-based browser client — SAME session storage as login.
+  // The old @/lib/supabase client reads localStorage, so a user signed
+  // in via the cookie login looked signed-out here, clicked Log in,
+  // and the login page (which saw the cookie user) bounced them
+  // straight back: the button appeared to do nothing.
+  const supabase = useMemo(() => createClient(), []);
 
   const loginHref = inviteToken
     ? `/login?inviteToken=${encodeURIComponent(inviteToken)}`
@@ -58,142 +66,114 @@ export default function AcceptInviteClient() {
     ? `/signup?inviteToken=${encodeURIComponent(inviteToken)}`
     : "/signup";
 
-  useEffect(() => {
+  const attemptAccept = useCallback(async (): Promise<boolean> => {
     if (!inviteToken) {
       setStatus("error");
       setMessage("Invalid invitation link.");
-      return;
+      return false;
     }
-
-    // Backup copy in case the login/signup/verification round-trip
-    // drops the query string; LoginForm recovers it from here.
     try {
       window.localStorage.setItem("ivibez_invite_token", inviteToken);
     } catch { /* ignore */ }
-
-    let cancelled = false;
-    let redirectTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const acceptInvitation = async () => {
-      try {
-        /* CHECK USER SESSION */
-
-        const { data: sessionData, error: sessionError } =
-          await supabase.auth.getSession();
-
-        if (sessionError) throw sessionError;
-
-        const session = sessionData.session;
-
-        if (!session) {
-          // Do NOT force everyone to signup: existing account holders
-          // log in, new invitees create an account. Both paths keep
-          // the token attached and come back here to finish accepting.
-          if (!cancelled) {
-            setStatus("needs_auth");
-            setMessage(
-              "Log in with the email address this invitation was sent to, or create an account with that email. Your invitation will be completed right after."
-            );
-          }
-          return;
-        }
-
-        /* GET RECAPTCHA */
-
-        const captchaToken = await getRecaptchaToken("invite_accept");
-
-        /* CALL API */
-
-        const response = await fetch("/api/invitations/accept", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            inviteToken,
-            recaptchaToken: captchaToken,
-          }),
-        });
-
-        const result: AcceptInviteResponse = await response
-          .json()
-          .catch(() => ({}));
-
-        if (!response.ok) {
-          const errorMessage = result.error || "Failed to accept invitation.";
-
-          // Already accepted / already a member is not a dead end:
-          // the account is set up, so send them to their portal.
-          if (ALREADY_RE.test(errorMessage)) {
-            clearStoredInviteToken();
-            let portal = safeLanding(result.landing) ?? landingForRole(result.role);
-            if (!result.landing && !result.role && session.user?.id) {
-              try {
-                const { data: profile } = await supabase
-                  .from("profiles")
-                  .select("role")
-                  .eq("id", session.user.id)
-                  .maybeSingle();
-                portal = landingForRole(profile?.role);
-              } catch { /* fall back to /dashboard */ }
-            }
-            if (!cancelled) {
-              setLanding(portal);
-              setStatus("already");
-              setMessage(
-                `${errorMessage} You can go straight to your portal.`
-              );
-            }
-            return;
-          }
-
-          // Terminal errors (wrong email / invalid / expired / revoked):
-          // drop the localStorage backup so a later plain login does not
-          // loop back here. The URL token in the login/signup links
-          // below still lets the invited email finish.
-          if (/different email|invalid|expired|revoked/i.test(errorMessage)) {
-            clearStoredInviteToken();
-          }
-          throw new Error(errorMessage);
-        }
-
-        clearStoredInviteToken();
-        const next = safeLanding(result.landing) ?? landingForRole(result.role);
-
-        if (!cancelled) {
-          setLanding(next);
-          setStatus("success");
-          setMessage(result.message || "Invitation accepted successfully.");
-          redirectTimer = setTimeout(() => {
-            router.push(next);
-          }, 1500);
-        }
-      } catch (error: unknown) {
-        const msg =
-          error instanceof Error
-            ? error.message
-            : "Unexpected error occurred while accepting the invitation.";
-
-        if (!cancelled) {
-          if (ALREADY_RE.test(msg)) {
-            clearStoredInviteToken();
-            setStatus("already");
-            setMessage(`${msg} You can go straight to your portal.`);
-          } else {
-            setStatus("error");
-            setMessage(msg);
-          }
-        }
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const session = sessionData.session;
+      if (!session) {
+        setStatus("needs_auth");
+        setMessage(
+          "Log in with the email address this invitation was sent to, or create an account with that email. Your invitation will be completed right after."
+        );
+        return false;
       }
-    };
+      setStatus("loading");
+      setMessage("Completing your invitation...");
+      const captchaToken = await getRecaptchaToken("invite_accept");
+      const response = await fetch("/api/invitations/accept", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ inviteToken, recaptchaToken: captchaToken }),
+      });
+      const result: AcceptInviteResponse = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const errorMessage = result.error || "Failed to accept invitation.";
+        if (ALREADY_RE.test(errorMessage)) {
+          clearStoredInviteToken();
+          let portal = safeLanding(result.landing) ?? landingForRole(result.role);
+          if (!result.landing && !result.role && session.user?.id) {
+            try {
+              const { data: profile } = await supabase
+                .from("profiles").select("role").eq("id", session.user.id).maybeSingle();
+              portal = landingForRole(profile?.role);
+            } catch { /* fall back */ }
+          }
+          setLanding(portal);
+          setStatus("already");
+          setMessage(`${errorMessage} You can go straight to your portal.`);
+          return true;
+        }
+        if (/different email|invalid|expired|revoked/i.test(errorMessage)) {
+          clearStoredInviteToken();
+        }
+        throw new Error(errorMessage);
+      }
+      clearStoredInviteToken();
+      const next = safeLanding(result.landing) ?? landingForRole(result.role);
+      setLanding(next);
+      setStatus("success");
+      setMessage(result.message || "Invitation accepted successfully.");
+      setTimeout(() => router.push(next), 1200);
+      return true;
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message
+        : "Unexpected error occurred while accepting the invitation.";
+      if (ALREADY_RE.test(msg)) {
+        clearStoredInviteToken();
+        setStatus("already");
+        setMessage(`${msg} You can go straight to your portal.`);
+      } else {
+        setStatus("error");
+        setMessage(msg);
+      }
+      return false;
+    }
+  }, [inviteToken, router, supabase]);
 
-    acceptInvitation();
-    return () => {
-      cancelled = true;
-      if (redirectTimer) clearTimeout(redirectTimer);
-    };
-  }, [inviteToken, router]);
+  useEffect(() => {
+    void attemptAccept();
+  }, [attemptAccept]);
+
+  // Log in button: if a session already exists (cookie login), complete
+  // the accept right here instead of bouncing to /login and back.
+  // Signed out: go to login carrying the token. Always visible feedback.
+  const handleLoginClick = async () => {
+    if (clicking) return;
+    setClicking(true);
+    setClickError("");
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data.session) {
+        const done = await attemptAccept();
+        if (!done) setClickError("We could not complete the invitation. See the message above, or sign out and log in with the invited email.");
+      } else {
+        router.push(loginHref);
+      }
+    } catch {
+      setClickError("Something went wrong checking your session. Please try again.");
+    } finally {
+      setClicking(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setClicking(true);
+    try { await supabase.auth.signOut(); } catch { /* ignore */ }
+    router.push(loginHref);
+  };
 
   const primaryBtn =
     "flex min-h-[44px] w-full items-center justify-center rounded-xl bg-green-700 px-4 py-3 font-semibold text-white hover:bg-green-800";
@@ -210,16 +190,17 @@ export default function AcceptInviteClient() {
       <div className="bg-white p-8 rounded-lg shadow-md w-full text-center dark:bg-[#111c30]">
         <h1 className="text-xl font-bold mb-4">Accept Invitation</h1>
         {status === "loading" && (
-          <p role="status" className="text-gray-600">Processing invitation...</p>
+          <p role="status" aria-live="polite" className="text-gray-600 dark:text-slate-300">{message || "Processing invitation..."}</p>
         )}
 
         {status === "needs_auth" && (
           <div role="status">
             <p className="mb-5 text-sm text-gray-700 dark:text-slate-300">{message}</p>
+            {clickError && <p role="alert" className="mb-3 text-sm font-semibold text-red-700 dark:text-red-400">{clickError}</p>}
             <div className="space-y-3">
-              <Link href={loginHref} className={primaryBtn}>
-                I already have an account — Log in
-              </Link>
+              <button type="button" onClick={handleLoginClick} disabled={clicking} aria-busy={clicking} className={`${primaryBtn} disabled:opacity-60`}>
+                {clicking ? "Please wait..." : "I already have an account — Log in"}
+              </button>
               <Link href={signupHref} className={secondaryBtn}>
                 I am new — Create account
               </Link>
@@ -263,9 +244,12 @@ export default function AcceptInviteClient() {
             </h2>
             <p className="mb-5">{message}</p>
             <div className="space-y-3">
-              <Link href={loginHref} className={primaryBtn}>
-                Go to login
-              </Link>
+              <button type="button" onClick={handleLoginClick} disabled={clicking} aria-busy={clicking} className={`${primaryBtn} disabled:opacity-60`}>
+                {clicking ? "Please wait..." : "Try again — complete invitation"}
+              </button>
+              <button type="button" onClick={handleSignOut} disabled={clicking} className={secondaryBtn}>
+                Sign out and use a different account
+              </button>
               {inviteToken && (
                 <Link href={signupHref} className={secondaryBtn}>
                   Create account
