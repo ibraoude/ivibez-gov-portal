@@ -17,7 +17,11 @@ export type PermissionKey =
   | "viewContracts"
   | "submitCompletion"
   | "uploadDocuments"
-  | "viewPayments";
+  | "viewPayments"
+  | "viewAudit"
+  | "viewAnalytics"
+  | "viewPayouts"
+  | "approveAwards";
 
 type Props = {
   /** If omitted, any authenticated user is allowed. */
@@ -60,28 +64,30 @@ export default function ProtectedPage({
         }
 
         // 2) Load profile role & global admin flag in parallel
-       const [profileRes, adminRes] = await Promise.all([
+      // Platform admin may be registered in any of the three admin
+      // tables (matches DB is_platform_admin()); checking only
+      // admin_users denied platform admins registered elsewhere.
+      // admin_users has no PK, so limit(1) before maybeSingle().
+      const [profileRes, ...adminChecks] = await Promise.all([
         supabase
           .from("profiles")
           .select("role, org_id")
           .eq("id", user.id)
           .maybeSingle(),
-        supabase
-          .from("admin_users")
-          .select("user_id")
-          .eq("user_id", user.id)
-          .maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
+        supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
       ]);
 
       const role = (profileRes.data?.role ?? null) as Role | null;
-      const orgId = profileRes.data?.org_id ?? null;
-      const isGlobalAdmin = !!adminRes.data;
+      const isGlobalAdmin = adminChecks.some((r) => r.data);
 
+      // No org-null bypass: a fresh vendor/client/viewer account with
+      // org_id = null previously passed EVERY permission gate
+      // (viewReports, approveRequests, viewPayments, ...). Role
+      // permissions decide; RLS scopes the data underneath.
       let isAllowed = false;
-
       if (isGlobalAdmin) {
-        isAllowed = true;
-      } else if (!orgId) {
         isAllowed = true;
       } else if (!permission) {
         isAllowed = true;

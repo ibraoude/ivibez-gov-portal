@@ -46,13 +46,12 @@ export async function POST(req: NextRequest) {
          🔐 CHECK PLATFORM ADMIN
       =============================== */
 
-      const { data: platformAdmin } = await supabase
-        .from("platform_admins")
-        .select("id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      const isSuperAdmin = !!platformAdmin;
+      const adminChecks = await Promise.all([
+        supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
+      ]);
+      const isSuperAdmin = adminChecks.some((r) => r.data);
 
       /* ===============================
          🔍 FETCH INVITE
@@ -80,7 +79,9 @@ export async function POST(req: NextRequest) {
 
         const userRole = profile.role ?? "";
 
-        if (!["owner", "admin", "manager"].includes(userRole)) {
+        // Owner/admin only: invitations UPDATE RLS is org-admin only,
+        // so a manager passing here only failed later at the write.
+        if (!["owner", "admin"].includes(userRole)) {
           throw new RouteError("Insufficient role privileges", 403);
         }
 

@@ -1,12 +1,16 @@
 "use client";
 
 // Employee profile detail: photo, role/contact/employment type, timesheet
-// history and expense history for one employee. Read-only — editing,
-// timesheet entry (shared calendar) and approvals stay on /employees,
-// which this page does not touch. RLS decides who can see the row at
-// all; pay rate is queried and shown ONLY for owner/admin (profile.isAdmin)
-// and employee_pay RLS enforces the same server-side, so managers and
-// employees never receive it.
+// history and expense history for one employee. Admin actions (1099/W2
+// switch, pay rate) live here inside the opened record; timesheet entry
+// (shared calendar) and approvals stay on /employees,
+// which this page does not touch.
+// Visibility (0016): owner/admin, or the employee themselves
+// (profile_id = signed-in user) ONLY. Anyone else gets an access message
+// and no history/PII is queried or rendered for them. Pay rate is queried
+// and shown ONLY for owner/admin (profile.isAdmin) and employee_pay RLS
+// enforces the same server-side. Linked profile name/photo come from
+// profiles_directory (no email/phone).
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -51,6 +55,7 @@ export default function EmployeeProfilePage() {
   const [pay, setPay] = useState<Pay | null>(null);
   const [expensesMissing, setExpensesMissing] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [error, setError] = useState("");
   const [openingReceiptId, setOpeningReceiptId] = useState<string | null>(null);
 
@@ -68,19 +73,28 @@ export default function EmployeeProfilePage() {
       setLoaded(true);
       return;
     }
+    // Admin or self only — stop before querying history/PII for anyone else.
+    if (!profile.isAdmin && emp.profile_id !== profile.id) {
+      setDenied(true);
+      setEmployee(null);
+      setLoaded(true);
+      return;
+    }
+    setDenied(false);
     setEmployee(emp as Employee);
     setError("");
 
     // Photo, fetched separately: before migration 0008 avatar_url may not
     // exist — then the initials avatar shows.
     if (emp.profile_id) {
-      const [{ data: p }, { data: nameRow }] = await Promise.all([
-        supabase.from("profiles").select("avatar_url").eq("id", emp.profile_id).maybeSingle(),
-        supabase.from("profiles")
-          .select("first_name, last_name, full_name, email")
-          .eq("id", emp.profile_id).maybeSingle(),
-      ]);
-      setPhoto((p as { avatar_url?: string | null } | null)?.avatar_url ?? null);
+      const { data: nameRow } = await supabase
+        .from("profiles_directory")
+        .select("first_name, last_name, full_name, avatar_url")
+        .eq("id", emp.profile_id)
+        .maybeSingle();
+      setPhoto(
+        (nameRow as { avatar_url?: string | null } | null)?.avatar_url ?? null
+      );
       setProfileDisplayName(hasRealName(nameRow) ? displayName(nameRow) : null);
     } else {
       setPhoto(null);
@@ -153,23 +167,64 @@ export default function EmployeeProfilePage() {
     else window.open(data.signedUrl, "_blank", "noopener,noreferrer");
   }
 
+  // Admin-only record actions (moved off the roster row).
+  async function toggleType() {
+    if (!employee || !profile?.isAdmin) return;
+    const next = employee.employment_type === "1099" ? "W2" : "1099";
+    const { error: err } = await supabase.from("employees")
+      .update({ employment_type: next }).eq("id", employee.id);
+    if (err) setError(err.message); else load();
+  }
+
+  async function setPayRate() {
+    if (!employee || !profile?.isAdmin) return;
+    const value = window.prompt(
+      `Pay rate for ${employeeNameForPrompt()} (admin-only, $/hour unless changed in DB pay_type)`,
+      pay?.pay_rate != null ? String(pay.pay_rate) : "");
+    if (value === null) return;
+    const { error: err } = await supabase.from("employee_pay").upsert({
+      employee_id: employee.id, org_id: profile.org_id,
+      pay_rate: value ? Number(value) : null, pay_type: pay?.pay_type ?? "hourly",
+      updated_by: profile.id,
+    });
+    if (err) setError(err.message); else load();
+  }
+
+  function employeeNameForPrompt() {
+    return profileDisplayName ?? (employee ? displayName(employee, "Employee") : "Employee");
+  }
+
   if (loading || (profile && !loaded)) {
     return <p className="p-8 text-slate-500">Loading…</p>;
   }
 
   if (!employee) {
     return (
-      <div className="mx-auto min-w-0 max-w-7xl">
+      <div className="w-full min-w-0">
         <PageHeader title="Employee profile" />
         <ErrorNote error={error} />
         <div className={card}>
           <p className="text-sm text-slate-600">
-            This employee was not found, or you do not have access to their
-            record.
+            {denied
+              ? "Employee records are available to owner/admin accounts, or to the employee themselves. Your own profile and timesheet are in My Work."
+              : "This employee was not found, or you do not have access to their record."}
           </p>
-          <Link href="/employees" className={`${btnGhost} mt-4 inline-flex min-h-11 items-center`}>
-            ← Back to employees
-          </Link>
+          <p className="mt-4 flex flex-wrap gap-2">
+            {profile?.isAdmin ? (
+              <Link href="/employees" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                ← Back to employees
+              </Link>
+            ) : (
+              <>
+                <Link href="/settings/profile" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                  My Profile
+                </Link>
+                <Link href="/my-work" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+                  My Work
+                </Link>
+              </>
+            )}
+          </p>
         </div>
       </div>
     );
@@ -187,11 +242,17 @@ export default function EmployeeProfilePage() {
   const employeeName = profileDisplayName ?? displayName(employee, "Employee");
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <p className="mb-4">
-        <Link href="/employees" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
-          ← Back to employees
-        </Link>
+        {profile?.isAdmin ? (
+          <Link href="/employees" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+            ← Back to employees
+          </Link>
+        ) : (
+          <Link href="/my-work" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+            ← My Work
+          </Link>
+        )}
       </p>
       <PageHeader
         title={employeeName}
@@ -261,6 +322,20 @@ export default function EmployeeProfilePage() {
                 </div>
               )}
             </dl>
+            {profile?.isAdmin && (
+              <p className="mt-4 flex flex-wrap gap-2" aria-label="Employee actions">
+                <button type="button" className={`${btnGhost} min-h-11`}
+                  aria-label={`Switch ${employeeName} to ${employee.employment_type === "1099" ? "W2" : "1099"}`}
+                  onClick={toggleType}>
+                  Switch to {employee.employment_type === "1099" ? "W2" : "1099"}
+                </button>
+                <button type="button" className={`${btnGhost} min-h-11`}
+                  aria-label={`Set pay rate for ${employeeName}`}
+                  onClick={setPayRate}>
+                  Set pay rate
+                </button>
+              </p>
+            )}
             {isSelf && (
               <p className="mt-4 text-sm">
                 <Link href="/my-work" className="font-semibold text-emerald-700 underline">
@@ -317,11 +392,23 @@ export default function EmployeeProfilePage() {
           )}
           <p className="px-5 py-3 text-xs text-slate-500">
             Showing the latest {Math.min(timesheets.length, 100)} entries.
-            Entry and approvals stay on{" "}
-            <Link href="/employees" className="font-semibold text-emerald-700 underline">
-              Employees
-            </Link>
-            .
+            {profile?.isAdmin ? (
+              <>
+                Entry and approvals stay on{" "}
+                <Link href="/employees" className="font-semibold text-emerald-700 underline">
+                  Employees
+                </Link>
+                .
+              </>
+            ) : (
+              <>
+                Entry stays in{" "}
+                <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+                  My Work
+                </Link>
+                .
+              </>
+            )}
           </p>
         </section>
 

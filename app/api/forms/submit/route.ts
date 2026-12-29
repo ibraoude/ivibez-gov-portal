@@ -203,7 +203,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const { error } = await supabase.from(table as any).insert(insertData as any);
+    const { data: savedRow, error } = await supabase
+      .from(table as any).insert(insertData as any).select("id").single();
 
     if (error) {
       return NextResponse.json(
@@ -247,6 +248,13 @@ export async function POST(req: Request) {
       sourcePage: safe.page_url || "/api/forms/submit",
       crmSource: `forms-${formType}`,
       serviceInterest: safe.service_interest || safe.request_type,
+      // Link inbox/CRM back onto the submission row itself (0031).
+      relatedType: {
+        contact_submissions: "contact_submission",
+        gov_submissions: "gov_submission",
+        realestate_submissions: "realestate_submission",
+      }[table as string] ?? null,
+      relatedId: (savedRow as { id?: string } | null)?.id ?? null,
     });
 
     return NextResponse.json(

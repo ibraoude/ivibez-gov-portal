@@ -190,7 +190,7 @@ export default function ProfileSettingsPage() {
   const readOnlyInput = `${input} bg-slate-50 text-slate-600`;
 
   return (
-    <div className="mx-auto min-w-0 max-w-2xl">
+    <div className="w-full min-w-0">
       <PageHeader
         title="My Profile"
         sub="Your photo and contact details. Only you can edit this profile."

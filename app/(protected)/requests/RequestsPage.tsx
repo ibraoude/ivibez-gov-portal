@@ -1,5 +1,17 @@
 'use client';
 
+// Visibility (0016): reads go through service_requests_visible and
+// contracts_visible — admin sees all, manager/member only rows assigned to
+// them, form_data is {} and final_amount is null for members. Dollar
+// values (portfolio total, final amount, amount editing, CSV export,
+// compliance report generation) are hidden for anyone who is not
+// owner/admin/manager. Assignee names come from profiles_directory (no
+// email/phone); only admin can (re)assign a request. Writes go through
+// the *_visible views for ALL roles (0016 section 7 INSTEAD OF triggers):
+// a member base-table UPDATE matches 0 rows and the trigger preserves
+// masked final_amount/form_data. Platform admins count
+// as owner, matching useProfile.
+
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -40,6 +52,17 @@ interface ServiceRequest {
   title: string;
   created_at: string;
   awarded?: boolean;
+  assigned_to?: string | null;
+  budget_amount?: number | null; // 0026, masked null for members
+  form_data?: { budget?: string } | null;
+}
+
+interface DirectoryPerson {
+  id: string;
+  full_name: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  role: string | null;
 }
 
 interface GovernmentContract {
@@ -70,6 +93,7 @@ export default function RequestsPage() {
 
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [contracts, setContracts] = useState<GovernmentContract[]>([]);
+  const [people, setPeople] = useState<DirectoryPerson[]>([]);
 
   // Filters
   const [filters, setFilters] = useState({
@@ -80,6 +104,7 @@ export default function RequestsPage() {
     endDate: '',
   });
 
+  useEffect(() => { const v = new URLSearchParams(window.location.search).get('q'); if (v) setFilters((f) => ({ ...f, contractId: v })); }, []);
   // Inline amount edit
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editedAmount, setEditedAmount] = useState<number | null>(null);
@@ -98,11 +123,17 @@ export default function RequestsPage() {
 
         const authUser = session.user;
 
-        const { data: profile, error: profileError } = await supabase
-          .from('profiles')
-          .select('role, org_id, first_name, last_name, full_name')
-          .eq('id', authUser.id)
-          .single();
+        const [{ data: profile, error: profileError }, ...adminChecks] =
+          await Promise.all([
+            supabase
+              .from('profiles')
+              .select('role, org_id, first_name, last_name, full_name')
+              .eq('id', authUser.id)
+              .single(),
+            supabase.from('admin_users').select('user_id').eq('user_id', authUser.id).limit(1).maybeSingle(),
+            supabase.from('platform_admins').select('user_id').eq('user_id', authUser.id).maybeSingle(),
+            supabase.from('app_admins').select('user_id').eq('user_id', authUser.id).maybeSingle(),
+          ]);
 
         if (profileError || !profile) {
           console.error('Profile not found:', profileError);
@@ -113,25 +144,44 @@ export default function RequestsPage() {
         setUser({
           id: authUser.id,
           email: authUser.email!,
-          role: (profile.role ?? 'client') as Role,
+          role: (adminChecks.some((r) => r.data)
+            ? 'owner'
+            : profile.role ?? 'client') as Role,
           org_id: profile.org_id ?? null,
           first_name: profile.first_name ?? null,
           last_name: profile.last_name ?? null,
           full_name: profile.full_name ?? null,
         });
 
-        await Promise.all([fetchRequests(), fetchContracts()]);
+        await Promise.all([
+          fetchRequests(),
+          fetchContracts(),
+          fetchPeople(profile.org_id ?? null),
+        ]);
       } finally {
         setLoading(false);
       }
     })();
   }, [router]);
 
+  async function fetchPeople(orgId: string | null) {
+    try {
+      let q = supabase
+        .from('profiles_directory')
+        .select('id,full_name,first_name,last_name,role');
+      if (orgId) q = q.eq('org_id', orgId);
+      const { data } = await q.order('full_name');
+      setPeople((data ?? []) as DirectoryPerson[]);
+    } catch {
+      setPeople([]);
+    }
+  }
+
   async function fetchRequests() {
     try {
       const { data, error } = await supabase
-        .from("service_requests")
-        .select("id,tracking_id,gov_type,gov_entity_type,gov_entity_name,solicitation_number,status,title,created_at,awarded")
+        .from("service_requests_visible")
+        .select("id,tracking_id,gov_type,gov_entity_type,gov_entity_name,solicitation_number,status,title,created_at,awarded,assigned_to,budget_amount,form_data")
         .order("created_at", { ascending: false })
         .returns<ServiceRequest[]>();   // ✅ FIX
 
@@ -146,24 +196,24 @@ export default function RequestsPage() {
 
   async function fetchContracts() {
     try {
+      // contracts_visible has no FK embed to service_requests; the contract
+      // row itself carries tracking_id/gov_type/title.
       const { data, error } = await supabase
-        .from('contracts')
+        .from('contracts_visible')
         .select(`
           id,
           service_request_id,
           contract_number,
+          tracking_id,
+          gov_type,
+          title,
           final_amount,
           period_of_performance,
           progress_percentage,
           last_updated,
           admin_status,
           status,
-          created_at,
-          service_requests!contracts_service_request_id_fkey (
-            tracking_id,
-            gov_type,
-            title
-          )
+          created_at
         `)
         .order('created_at', { ascending: false });
 
@@ -171,9 +221,11 @@ export default function RequestsPage() {
 
       const normalized = (data || []).map((row: any) => ({
         ...row,
-        service_requests: Array.isArray(row.service_requests)
-          ? row.service_requests[0] ?? null
-          : row.service_requests ?? null,
+        service_requests: {
+          tracking_id: row.tracking_id,
+          gov_type: row.gov_type,
+          title: row.title,
+        },
       }));
       setContracts(normalized);
     } catch (e) {
@@ -218,7 +270,7 @@ export default function RequestsPage() {
   function badgeClass(s: string | null | undefined) {
     const map: Record<string, string> = {
       draft: 'bg-gray-100 text-gray-800',
-      active: 'bg-blue-100 text-blue-800',
+      active: 'bg-emerald-100 text-emerald-800',
       at_risk: 'bg-red-100 text-red-800',
       completed: 'bg-green-100 text-green-800',
       closed: 'bg-gray-300 text-gray-800',
@@ -256,12 +308,29 @@ export default function RequestsPage() {
       });
   /* ---------- actions ---------- */
 
+  function personName(id: string | null | undefined) {
+    if (!id) return 'Unassigned';
+    if (user && id === user.id) return 'You';
+    const person = people.find((person) => person.id === id);
+    if (!person) return 'Team member';
+    return (
+      [person.first_name, person.last_name].filter(Boolean).join(' ') ||
+      person.full_name ||
+      'Team member'
+    );
+  }
+
   async function updateContractAmount(id: string) {
     if (editedAmount == null) return;
+    // Amount editing is owner/admin/manager only (UI hides it for members;
+    // the view trigger also preserves final_amount against member writes).
+    if (!user || !['owner', 'admin', 'manager'].includes(user.role)) return;
     setSaving(true);
     try {
-      const { error } = await supabase.from('contracts').update({ final_amount: editedAmount }).eq('id', id);
+      const { data: updatedRows, error } = await supabase
+        .from('contracts_visible').update({ final_amount: editedAmount }).eq('id', id).select('id');
       if (error) throw error;
+      if (!updatedRows?.length) throw new Error('Contract not assigned to you');
       setContracts((prev) => prev.map((c) => (c.id === id ? { ...c, final_amount: editedAmount } : c)));
       setEditingId(null);
     } catch (e) {
@@ -274,11 +343,13 @@ export default function RequestsPage() {
 
   async function updateContractStatus(id: string, status: ContractStatus) {
     try {
-      const { error } = await supabase
-        .from('contracts')
+      const { data: updatedRows, error } = await supabase
+        .from('contracts_visible')
         .update({ status, last_updated: new Date().toISOString() })
-        .eq('id', id);
+        .eq('id', id)
+        .select('id');
       if (error) throw error;
+      if (!updatedRows?.length) throw new Error('Contract not assigned to you');
 
       // best-effort audit (non-blocking)
       try {
@@ -381,17 +452,25 @@ export default function RequestsPage() {
   }
   const firstName = greetingFirstName(user, 'there');
   const isAdminRole = ['owner','admin','manager'].includes(user.role); // New Request is public-side only; admin manages list
+  const isAdmin = ['owner', 'admin'].includes(user.role);
+  // Employee view masks dollars even for owner/admin/manager.
+  const employeeView =
+    isAdminRole &&
+    typeof window !== 'undefined' &&
+    window.localStorage.getItem('ivibez-view') === 'employee';
+  const canSeeValues = isAdminRole && !employeeView; // member sees no $
+  const isEmployee = user.role === 'member';
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="w-full min-w-0">
       {/* Top bar (full-width) */}
-      <header className="sticky top-0 z-20 border-b bg-white/80 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+      <header className="border-b-2 border-[#0a1f44]">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 pb-4">
           <div className="flex items-center gap-3">
-            <Shield className="h-6 w-6 text-blue-600" />
+            <Shield className="h-6 w-6 text-emerald-700" />
             <div>
-              <h1 className="text-lg font-semibold text-gray-900">Welcome, {firstName}</h1>
-              <p className="text-xs text-gray-500">Here’s the latest on your portfolio.</p>
+              <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Service Requests</h1>
+              <p className="text-xs text-gray-500">Welcome, {firstName} — here’s the latest on your portfolio.</p>
             </div>
           </div>
 
@@ -402,7 +481,7 @@ export default function RequestsPage() {
 
             {!isAdminRole && <Link
               href="/request-service"
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700 hover:bg-blue-100"
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-100"
             >
               <Plus className="h-4 w-4" />
               Request a Service
@@ -419,7 +498,7 @@ export default function RequestsPage() {
       </header>
 
       {/* Main full-page content */}
-      <div className="mx-auto max-w-7xl space-y-8 px-6 py-8">
+      <div className="w-full min-w-0 space-y-8 py-6">
         {/* Compliance banner */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
@@ -429,27 +508,31 @@ export default function RequestsPage() {
                 Monitor contract health, timelines, documentation readiness, and audit traceability.
               </p>
             </div>
-            <div className="flex gap-3">
-              <button
-                onClick={exportPortfolioCSV}
-                className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
-              >
-                <Download className="h-4 w-4" />
-                Export CSV
-              </button>
-              <button
-                onClick={generateComplianceReport}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-              >
-                Generate Compliance Report
-              </button>
-            </div>
+            {canSeeValues && (
+              <div className="flex gap-3">
+                <button
+                  onClick={exportPortfolioCSV}
+                  className="inline-flex items-center gap-2 rounded-lg border border-gray-500 px-4 py-2 text-sm hover:bg-gray-50"
+                >
+                  <Download className="h-4 w-4" />
+                  Export CSV
+                </button>
+                <button
+                  onClick={generateComplianceReport}
+                  className="rounded-lg bg-[#0a1f44] px-4 py-2 text-sm font-medium text-white hover:bg-[#12306b]"
+                >
+                  Generate Compliance Report
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
         {/* KPIs */}
-        <section className="grid gap-4 md:grid-cols-5">
-          <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
+        <section className={`grid gap-4 ${canSeeValues ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
+          {canSeeValues && (
+            <KPI title="Portfolio Value" value={`$${portfolioValue.toLocaleString()}`} />
+          )}
           <KPI title="Active Contracts" value={activeCount} />
           <KPI title="Expiring ≤ 60 Days" value={expiringSoonCount} />
           <KPI title="Behind Schedule" value={behindScheduleCount} />
@@ -467,12 +550,12 @@ export default function RequestsPage() {
               placeholder="Contract # or Tracking ID"
               value={filters.contractId}
               onChange={(e) => setFilters((f) => ({ ...f, contractId: e.target.value }))}
-              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-emerald-700"
             />
             <select aria-label="All Gov Types"
               value={filters.gov}
               onChange={(e) => setFilters((f) => ({ ...f, gov: e.target.value }))}
-              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-emerald-700"
             >
               <option value="">All Gov Types</option>
               <option value="federal">Federal</option>
@@ -482,7 +565,7 @@ export default function RequestsPage() {
             <select aria-label="All Status"
               value={filters.status}
               onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-emerald-700"
             >
               <option value="">All Status</option>
               <option value="draft">Draft</option>
@@ -496,13 +579,13 @@ export default function RequestsPage() {
               type="date"
               value={filters.startDate}
               onChange={(e) => setFilters((f) => ({ ...f, startDate: e.target.value }))}
-              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-emerald-700"
             />
             <input
               type="date"
               value={filters.endDate}
               onChange={(e) => setFilters((f) => ({ ...f, endDate: e.target.value }))}
-              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-gray-500 px-3 py-2 text-sm focus:focus:ring-2 focus:ring-emerald-700"
             />
           </div>
           <div className="mt-3 flex gap-3">
@@ -537,7 +620,7 @@ export default function RequestsPage() {
                   </div>
                   <Link
                     href={`/contracts/${c.id}`}
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
+                    className="rounded-lg bg-[#0a1f44] px-4 py-2 text-sm text-white hover:bg-[#12306b]"
                   >
                     Review
                   </Link>
@@ -575,12 +658,14 @@ export default function RequestsPage() {
                         <h3 className="text-lg font-semibold">
                           {c.contract_number || c.service_requests?.tracking_id || c.id}
                         </h3>
-                        <p className="text-sm text-gray-600">
-                          Final Amount:{' '}
-                          <span className="font-medium text-gray-900">
-                            {c.final_amount != null ? `$${c.final_amount.toLocaleString()}` : '—'}
-                          </span>
-                        </p>
+                        {canSeeValues && (
+                          <p className="text-sm text-gray-600">
+                            Final Amount:{' '}
+                            <span className="font-medium text-gray-900">
+                              {c.final_amount != null ? `$${c.final_amount.toLocaleString()}` : '—'}
+                            </span>
+                          </p>
+                        )}
                         <p className="text-sm text-gray-600">
                           Admin Status: <span className="text-gray-800">{c.admin_status || '—'}</span>
                         </p>
@@ -591,7 +676,8 @@ export default function RequestsPage() {
                           </span>
                         </p>
 
-                        {/* Inline amount edit */}
+                        {/* Inline amount edit — owner/admin/manager only */}
+                        {canSeeValues && (
                         <div className="mt-2">
                           {editingId === c.id ? (
                             <div className="flex items-center gap-2">
@@ -599,7 +685,7 @@ export default function RequestsPage() {
                                 type="number"
                                 value={editedAmount ?? c.final_amount ?? 0}
                                 onChange={(e) => setEditedAmount(Number(e.target.value))}
-                                className="w-32 rounded border border-gray-500 px-2 py-1 text-sm focus:focus:ring-2 focus:ring-blue-600"
+                                className="w-32 rounded border border-gray-500 px-2 py-1 text-sm focus:focus:ring-2 focus:ring-emerald-700"
                               />
                               <button
                                 onClick={() => updateContractAmount(c.id)}
@@ -618,13 +704,14 @@ export default function RequestsPage() {
                                 setEditingId(c.id);
                                 setEditedAmount(c.final_amount ?? 0);
                               }}
-                              className="inline-flex items-center gap-2 text-sm text-blue-600"
+                              className="inline-flex items-center gap-2 text-sm text-emerald-700"
                             >
                               <Pencil className="h-4 w-4" />
                               Edit Amount
                             </button>
                           )}
                         </div>
+                        )}
                       </div>
 
                       {/* Right (actions + progress) */}
@@ -635,7 +722,7 @@ export default function RequestsPage() {
 
                         <div className="mt-2 w-40">
                           <div className="h-2 w-full rounded-full bg-gray-200">
-                            <div className="h-2 rounded-full bg-blue-600" style={{ width: `${progress}%` }} />
+                            <div className="h-2 rounded-full bg-[#0a1f44]" style={{ width: `${progress}%` }} />
                           </div>
                           <p className="mt-1 text-right text-xs text-gray-600">{progress}% Complete</p>
                           {daysLeft !== null && daysLeft <= 60 && daysLeft >= 0 && (
@@ -658,7 +745,7 @@ export default function RequestsPage() {
                           {c.status !== 'active' && c.status !== 'closed' && c.status !== 'terminated' && (
                             <button
                               onClick={() => updateContractStatus(c.id, 'active')}
-                              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700"
+                              className="rounded-lg bg-[#0a1f44] px-3 py-1.5 text-xs text-white hover:bg-[#12306b]"
                             >
                               Mark Active
                             </button>
@@ -702,8 +789,8 @@ export default function RequestsPage() {
                           
                           {/* Edit & Resubmit 
                           <Link
-                            href={`/admin/contracts/${c.id}/edit`}
-                            className="group inline-flex items-center rounded-2xl bg-blue-600 px-3 py-2 text-white shadow hover:bg-blue-700 focus:ring-2 focus:ring-blue-700"
+                            href={`/contracts/${c.id}`}
+                            className="group inline-flex items-center rounded-2xl bg-[#0a1f44] px-3 py-2 text-white shadow hover:bg-[#12306b] focus:ring-2 focus:ring-emerald-700"
                             aria-label="Edit and resubmit contract"
                             title="Edit"
                           >
@@ -725,10 +812,12 @@ export default function RequestsPage() {
         {/* Recent service requests */}
         <section className="rounded-xl border bg-white shadow-sm">
           <div className="flex items-center justify-between border-b px-6 py-4">
-            <h2 className="text-lg font-semibold">Your Recent Service Requests</h2>
+            <h2 className="text-lg font-semibold">
+              {isAdmin ? 'Service Requests' : 'Service Requests Assigned to You'}
+            </h2>
             {!isAdminRole && <Link
               href="/request-service"
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0a1f44] px-4 py-2 text-sm font-medium text-white hover:bg-[#12306b]"
             >
               <Plus className="h-4 w-4" />
               Request a Service
@@ -736,42 +825,69 @@ export default function RequestsPage() {
           </div>
 
           <div className="space-y-3 p-6">
-            {requests.slice(0, 25).map((r) => (
-              <div key={r.id} className="flex items-center justify-between rounded-xl border border-gray-500 px-6 py-3 transition hover:bg-gray-50">
-                <div className="flex items-center gap-6">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs uppercase tracking-wide text-gray-500">Tracking ID:</span>
-                    <span className="font-semibold text-gray-900">{r.tracking_id}</span>
-                  </div>
-                  <div className="text-sm text-gray-600">
-                    {r.gov_entity_type ? `${r.gov_entity_type}${r.gov_entity_name ? ' — '+r.gov_entity_name : ''}${r.solicitation_number ? ' • '+r.solicitation_number : ''}` : r.gov_type} <span className="mx-2">•</span> {new Date(r.created_at).toLocaleString()}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  {!r.awarded && (
-                    <Link
-                      href={`/requests/edit/${r.id}`}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
-                    >
-                      <Pencil className="h-4 w-4" />
-                      Edit &amp; Resubmit
-                    </Link>
-                  )}
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-medium ${
-                      r.status === 'pending'
-                        ? 'bg-yellow-100 text-yellow-800'
-                        : r.status === 'completed'
-                        ? 'bg-green-100 text-green-800'
-                        : 'bg-gray-100 text-gray-800'
-                    }`}
+            {isEmployee && (
+              <p className="text-sm text-gray-600">
+                Showing requests assigned to you. Budget and form details are
+                handled by your manager/admin.
+              </p>
+            )}
+            <p className="text-sm text-gray-600">
+              Select a request to open it — assign, budget, create contract,
+              and edit live inside.
+            </p>
+            {/* Clickable rows/cards; tracking ID link is the keyboard path.
+                No side buttons — actions are inside the opened request. */}
+            <ul className="space-y-3">
+              {requests.filter((r) => !filters.contractId || [r.tracking_id, r.title, r.gov_entity_name].some((v) => (v ?? '').toLowerCase().includes(filters.contractId.toLowerCase()))).slice(0, 25).map((r) => (
+                <li key={r.id}>
+                  <div
+                    onClick={() => router.push(`/requests/${r.id}`)}
+                    className="cursor-pointer rounded-xl border border-gray-500 px-4 py-3 transition hover:bg-gray-50 sm:px-6"
                   >
-                    {r.status}
-                  </span>
-                </div>
-              </div>
-            ))}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <Link
+                          href={`/requests/${r.id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label={`Open service request ${r.tracking_id} ${r.title || ''}`.trim()}
+                          className="break-words font-semibold text-emerald-700 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded"
+                        >
+                          {r.title || r.tracking_id}
+                        </Link>
+                        <p className="mt-0.5 break-words text-xs text-gray-500">
+                          Tracking ID: {r.tracking_id}
+                          {' • '}
+                          {r.gov_entity_type ? `${r.gov_entity_type}${r.gov_entity_name ? ' — '+r.gov_entity_name : ''}${r.solicitation_number ? ' • '+r.solicitation_number : ''}` : r.gov_type}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${
+                          r.status === 'pending'
+                            ? 'bg-yellow-100 text-yellow-800'
+                            : r.status === 'completed'
+                            ? 'bg-green-100 text-green-800'
+                            : 'bg-gray-100 text-gray-800'
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </div>
+                    <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
+                      <span>Assigned to: {personName(r.assigned_to)}</span>
+                      {canSeeValues && (
+                        <span>
+                          Budget: {r.budget_amount != null ? `$${Number(r.budget_amount).toLocaleString()}` : r.form_data?.budget || '—'}
+                        </span>
+                      )}
+                      <span>{new Date(r.created_at).toLocaleString()}</span>
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {requests.length === 0 && (
+              <p className="py-6 text-center text-gray-500">No service requests found.</p>
+            )}
           </div>
         </section>
       </div>

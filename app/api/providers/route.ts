@@ -4,7 +4,9 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 
 export async function GET(req: Request) {
   try {
-    if (!(await checkRateLimit(req, "GET:/api/me/permissions", 60))) {
+    // Auth required below; bucket name was copy-pasted from
+    // /api/me/permissions, so the two endpoints shared one limit.
+    if (!(await checkRateLimit(req, "GET:/api/providers", 30))) {
       return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
     }
     const authHeader = req.headers.get("authorization") || "";
@@ -33,13 +35,15 @@ export async function GET(req: Request) {
        PLATFORM ADMIN CHECK
     =============================== */
 
-    const { data: platformAdmin } = await supabase
-      .from("platform_admins")
-      .select("id")
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    const isSuperAdmin = !!platformAdmin;
+    // All three admin tables (matches is_platform_admin()); the old
+    // query selected "id" from platform_admins, whose PK is user_id,
+    // so it always errored and isSuperAdmin was always false.
+    const adminChecks = await Promise.all([
+      supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+      supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+      supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
+    ]);
+    const isSuperAdmin = adminChecks.some((r) => r.data);
 
     /* ===============================
        PROFILE CHECK
@@ -58,13 +62,13 @@ export async function GET(req: Request) {
        PERMISSION RESOLUTION
     =============================== */
 
+    // Owner/admin only, matching nav + profiles/invitations RLS +
+    // invitations/create (manager was included here alone).
     const canManageMembers =
-      isSuperAdmin ||
-      ["owner", "admin", "manager"].includes(orgRole || "");
+      isSuperAdmin || ["owner", "admin"].includes(orgRole || "");
 
     const canInvite =
-      isSuperAdmin ||
-      ["owner", "admin", "manager"].includes(orgRole || "");
+      isSuperAdmin || ["owner", "admin"].includes(orgRole || "");
 
     const canRemoveMembers =
       isSuperAdmin ||

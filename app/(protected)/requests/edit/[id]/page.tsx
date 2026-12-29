@@ -45,8 +45,10 @@ export default function EditRequestPage() {
         }
 
         // 2) Load request
+        // View read: submitter-own rows are visible there for every role
+        // (member has no base-table SELECT; form_data is masked for them).
         const { data, error } = await supabase
-          .from("service_requests")
+          .from("service_requests_visible")
           .select("*")
           .eq("id", id)
           .single();

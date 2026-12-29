@@ -117,3 +117,69 @@ export async function verifyRecaptchaV3(opts: VerifyOptions): Promise<RecaptchaV
     errorCodes: codes,
   };
 }
+
+/**
+ * Gate for PUBLIC (unauthenticated) form/lookup endpoints, following the
+ * seller-lead pattern with one hardening change:
+ *  - RECAPTCHA_SECRET_KEY set    -> token required, verified (action+score).
+ *  - Secret unset, non-production -> skipped with a warning, so local dev
+ *    and Preview without keys still work (honeypot + rate limit remain).
+ *  - Secret unset, production     -> FAIL CLOSED (503). Previously
+ *    seller-lead silently skipped captcha in production too, which would
+ *    leave every public form unprotected if the env var were dropped.
+ * Callers return { status, error } verbatim on failure.
+ */
+export type PublicCaptchaResult =
+  | { ok: true; skipped: boolean; score?: number }
+  | { ok: false; status: number; error: string };
+
+export async function verifyPublicCaptcha(opts: {
+  token: unknown;
+  expectedAction: string;
+  remoteip?: string;
+  minScore?: number;
+}): Promise<PublicCaptchaResult> {
+  if (!process.env.RECAPTCHA_SECRET_KEY) {
+    if (process.env.NODE_ENV === "production") {
+      console.error(
+        `[captcha] RECAPTCHA_SECRET_KEY unset in production; failing closed for ${opts.expectedAction}`
+      );
+      return {
+        ok: false,
+        status: 503,
+        error: "Security verification is unavailable right now. Please try again later or call 302-468-7119.",
+      };
+    }
+    console.warn(
+      `[captcha] RECAPTCHA_SECRET_KEY unset; captcha check skipped for ${opts.expectedAction} (non-production)`
+    );
+    return { ok: true, skipped: true };
+  }
+  if (typeof opts.token !== "string" || !opts.token.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Security verification did not complete. Refresh the page and try again.",
+    };
+  }
+  const captcha = await verifyRecaptchaV3({
+    token: opts.token,
+    expectedAction: opts.expectedAction,
+    remoteip: opts.remoteip,
+    minScore: opts.minScore,
+  });
+  if (!captcha.ok) {
+    console.warn(
+      `[captcha] verification failed for ${opts.expectedAction}:`,
+      captcha.errorCodes ?? [],
+      "score",
+      captcha.score
+    );
+    return {
+      ok: false,
+      status: 403,
+      error: "Security verification failed. Refresh the page and try again.",
+    };
+  }
+  return { ok: true, skipped: false, score: captcha.score };
+}

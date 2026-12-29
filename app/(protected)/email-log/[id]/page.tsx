@@ -12,6 +12,7 @@ import {
   supabase, btnPrimary, btnGhost, card, PageHeader, Badge,
 } from "@/app/components/backoffice/shared";
 import { EmailPreview } from "@/components/EmailPreview";
+import { relatedHref, relatedLabel } from "@/lib/email/related-href";
 
 type Row = {
   id: string;
@@ -27,6 +28,8 @@ type Row = {
   sent_by_email: string | null;
   organization_id: string | null;
   created_at: string;
+  related_type?: string | null;
+  related_id?: string | null;
 };
 
 async function authHeaders(): Promise<Record<string, string>> {
@@ -107,7 +110,7 @@ export default function EmailLogDetailPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="w-full min-w-0">
       <Link
         href="/email-log"
         className="mb-4 inline-flex min-h-11 items-center font-semibold text-emerald-800 underline dark:text-emerald-300"
@@ -135,6 +138,23 @@ export default function EmailLogDetailPage() {
               <dd>{row.template}</dd>
               <dt className="font-semibold text-slate-600 dark:text-slate-300">Status</dt>
               <dd><Badge text={row.status} /></dd>
+              {row.related_type && row.related_id && (
+                <>
+                  <dt className="font-semibold text-slate-600 dark:text-slate-300">Related record</dt>
+                  <dd>
+                    {relatedHref(row.related_type, row.related_id) ? (
+                      <Link
+                        href={relatedHref(row.related_type, row.related_id)!}
+                        className="font-semibold capitalize text-emerald-800 underline dark:text-emerald-300"
+                      >
+                        Open {relatedLabel(row.related_type)}
+                      </Link>
+                    ) : (
+                      <span className="capitalize">{relatedLabel(row.related_type)}</span>
+                    )}
+                  </dd>
+                </>
+              )}
               <dt className="font-semibold text-slate-600 dark:text-slate-300">When</dt>
               <dd>{new Date(row.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })}</dd>
               {row.reply_to && (

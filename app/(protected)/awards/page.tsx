@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 import { motion, AnimatePresence } from "framer-motion";
 import ProtectedPage from "@/components/auth/ProtectedPage";
 import { useDialog } from "@/app/components/backoffice/shared";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 import {
   Award as AwardIcon,
   CheckCircle2,
@@ -76,7 +77,7 @@ const statusStyles: Record<ServiceStatus, string> = {
   pending:
     "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-400/10 dark:text-amber-300 dark:ring-amber-400/20",
   in_progress:
-    "bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200 dark:bg-blue-400/10 dark:text-blue-300 dark:ring-blue-400/20",
+    "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-400/10 dark:text-emerald-300 dark:ring-emerald-400/20",
   completed:
     "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-400/10 dark:text-emerald-300 dark:ring-emerald-400/20",
   rejected:
@@ -93,7 +94,7 @@ const adminStyles: Record<AdminStatus, string> = {
   awarded:
     "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-400/10 dark:text-emerald-300 dark:ring-emerald-400/20",
   active:
-    "bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200 dark:bg-blue-400/10 dark:text-blue-300 dark:ring-blue-400/20",
+    "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-400/10 dark:text-emerald-300 dark:ring-emerald-400/20",
   completed:
     "bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-200 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20",
   closed:
@@ -104,7 +105,7 @@ const adminStyles: Record<AdminStatus, string> = {
 
 export default function AdminRequestsPage() {
   return (
-    <ProtectedPage permission="approveRequests">
+    <ProtectedPage permission="approveAwards">
       <AwardsPageContent />
     </ProtectedPage>
   );
@@ -195,7 +196,7 @@ function AwardsPageContent() {
       const to = from + pageSize - 1;
 
       let query = supabase
-        .from("service_requests")
+        .from("service_requests_visible")
         .select(
           "id,tracking_id,gov_type,status,requester_email,title,created_at,awarded,admin_status",
           { count: "exact" }
@@ -206,7 +207,7 @@ function AwardsPageContent() {
         const term = escapeLike(search.trim());
         query = query.or(
           `tracking_id.ilike.%${term}%,title.ilike.%${term}%,requester_email.ilike.%${term}%`,
-          { referencedTable: "service_requests" }
+          { referencedTable: "service_requests_visible" }
         );
       }
 
@@ -265,12 +266,14 @@ function AwardsPageContent() {
   async function updateStatus(id: string, status: ServiceStatus) {
     setBusyIds((b) => [...b, id]);
     try {
-      const { error } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error } = await supabase
+        .from("service_requests_visible")
         .update({ status, updated_at: new Date().toISOString() })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
       if (error) showToast(error.message || "Failed to update status", "error");
-      else showToast("Status updated", "success");
+      else if (!updatedRows?.length) showToast("Request not assigned to you — status unchanged", "error");
+      else { showToast("Status updated", "success"); notifyStatusEmail("service_request", id); }
     } finally {
       setBusyIds((b) => b.filter((x) => x !== id));
       await loadPage(false);
@@ -281,7 +284,7 @@ function AwardsPageContent() {
     setBusyIds((b) => [...b, id]);
     try {
       const { data: request, error: fetchError } = await supabase
-        .from("service_requests")
+        .from("service_requests_visible")
         .select("id,awarded,status")
         .eq("id", id)
         .single();
@@ -317,18 +320,20 @@ function AwardsPageContent() {
         }
       }
 
-      const { error: updateError } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error: updateError } = await supabase
+        .from("service_requests_visible")
         .update({
           admin_status: newAdminStatus,
           awarded: newAdminStatus === "awarded" ? true : request.awarded,
           status: newAdminStatus === "awarded" ? ("completed" as ServiceStatus) : request.status,
           updated_at: new Date().toISOString(),
         })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
 
       if (updateError) showToast(updateError.message || "Failed to update admin stage", "error");
-      else showToast("Admin stage updated", "success");
+      else if (!updatedRows?.length) showToast("Request not assigned to you — admin stage unchanged", "error");
+      else { showToast("Admin stage updated", "success"); notifyStatusEmail("service_request", id); }
     } catch (e: unknown) {
       console.error(e);
       showToast("Unexpected error", "error");
@@ -386,11 +391,15 @@ function AwardsPageContent() {
     if (!selected.length) return;
     setBulkBusy(true);
     try {
-      const { error } = await supabase
-        .from("service_requests")
+      const { data: updatedRows, error } = await supabase
+        .from("service_requests_visible")
         .update({ admin_status: "closed", updated_at: new Date().toISOString() })
-        .in("id", selected);
+        .in("id", selected)
+        .select("id");
+      if (!error) for (const rid of (updatedRows ?? []).map((r: { id: string }) => r.id)) notifyStatusEmail("service_request", rid);
       if (error) showToast(error.message || "Bulk close failed", "error");
+      else if ((updatedRows?.length ?? 0) < selected.length)
+        showToast(`Closed ${updatedRows?.length ?? 0} of ${selected.length} — the rest are not assigned to you`, "error");
       else showToast("Selected requests closed", "success");
       setSelected([]);
     } catch (e) {
@@ -507,14 +516,14 @@ function AwardsPageContent() {
   /* ===================== Render ===================== */
 
   return (
-    <div className="min-h-screen w-full bg-gray-50 text-gray-900 dark:bg-black dark:text-gray-100">
-      <div className="mx-auto flex h-screen max-w-[1600px] flex-col">
+    <div className="w-full min-w-0 text-gray-900 dark:text-gray-100">
+      <div className="flex w-full min-w-0 flex-col">
         {/* Toolbar */}
         <div className="flex items-center justify-between border-b border-gray-200 bg-white/80 px-4 py-3 backdrop-blur dark:border-white/10 dark:bg-white/5 sm:px-6">
           <div>
-            <h1 className="text-xl font-bold tracking-tight">Project Lifecycle Management</h1>
+            <h1 className="text-xl font-bold tracking-tight text-[#0a1f44]">Awards</h1>
             <p className="text-xs text-gray-600 dark:text-gray-400">
-              Full‑screen console for awards & lifecycle.
+              Awards and contract lifecycle.
             </p>
           </div>
 
@@ -604,9 +613,9 @@ function AwardsPageContent() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-hidden">
-          <div className="h-full overflow-auto">
-            <div className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
+        <div>
+          <div>
+            <div className="w-full min-w-0 py-4">
               <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-white/10 dark:bg-white/5">
                 {errorMsg && (
                   <div className="mx-4 mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-400/20 dark:bg-rose-500/10 dark:text-rose-300">
@@ -765,7 +774,7 @@ function AwardsPageContent() {
                                         }
                                       } else {
                                         await supabase
-                                          .from("service_requests")
+                                          .from("service_requests_visible")
                                           .update({
                                             admin_status: "awarded",
                                             awarded: true,
@@ -897,7 +906,7 @@ function AwardsPageContent() {
                             <ol className="relative ml-3 border-l border-gray-200 dark:border-white/10">
                               {history.map((h) => (
                                 <li key={h.id} className="mb-4 ml-4">
-                                  <div className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full bg-blue-500" />
+                                  <div className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full bg-emerald-600" />
                                   <div className="text-sm font-medium">{labelize(h.stage)}</div>
                                   {h.note && <div className="text-sm text-gray-600 dark:text-gray-400">{h.note}</div>}
                                   <div className="text-xs text-gray-500">

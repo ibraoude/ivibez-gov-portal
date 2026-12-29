@@ -14,6 +14,15 @@ export type NameLike = {
 
 const clean = (v: string | null | undefined) => (v ?? "").trim();
 
+/** "iedou" stored as full_name for iedou@… is an email prefix, not a name. */
+function realFullName(person: NonNullable<NameLike>): string {
+  const full = clean(person.full_name);
+  if (!full) return "";
+  const prefix = clean(person.email).split("@")[0].toLowerCase();
+  if (prefix && full.toLowerCase() === prefix) return "";
+  return full;
+}
+
 /** Actual full name if known; otherwise the full email, else fallback. */
 export function displayName(person: NameLike, fallback = ""): string {
   if (!person) return fallback;
@@ -22,7 +31,7 @@ export function displayName(person: NameLike, fallback = ""): string {
     .join(" ");
   return (
     firstLast ||
-    clean(person.full_name) ||
+    realFullName(person) ||
     clean(person.contact_name) ||
     clean(person.company_name) ||
     clean(person.email) ||
@@ -36,7 +45,7 @@ export function hasRealName(person: NameLike): boolean {
   return Boolean(
     clean(person.first_name) ||
       clean(person.last_name) ||
-      clean(person.full_name) ||
+      realFullName(person) ||
       clean(person.contact_name) ||
       clean(person.company_name)
   );
@@ -47,7 +56,7 @@ export function greetingFirstName(person: NameLike, fallback = "there"): string 
   if (!person) return fallback;
   const first =
     clean(person.first_name) ||
-    clean(person.full_name).split(/\s+/)[0] ||
+    realFullName(person).split(/\s+/)[0] ||
     clean(person.contact_name).split(/\s+/)[0];
   return first || fallback;
 }

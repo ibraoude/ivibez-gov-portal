@@ -30,17 +30,25 @@ function CompletionForm() {
     try {
       setLoading(true);
 
-      const { error } = await supabase
-        .from("contracts")
+      // Through contracts_visible: an assigned member has no base-table
+      // SELECT, so a base UPDATE would silently match 0 rows. The view
+      // trigger re-checks assignment; .select() proves a row changed.
+      const { data: updatedRows, error } = await supabase
+        .from("contracts_visible")
         .update({
           status: "work_submitted",
           deliverables_submitted: true,
           submitted_at: new Date().toISOString(),
         })
-        .eq("id", contractId);
+        .eq("id", contractId)
+        .select("id");
 
       if (error) {
         alert(error.message);
+        return;
+      }
+      if (!updatedRows?.length) {
+        alert("That contract is not assigned to you, so nothing was submitted.");
         return;
       }
 
@@ -51,9 +59,9 @@ function CompletionForm() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl py-12">
+    <div className="w-full min-w-0">
 
-      <h1 className="text-2xl font-semibold mb-6">
+      <h1 className="mb-6 text-2xl font-bold tracking-tight text-[#0a1f44]">
         Submit Contract Completion
       </h1>
 
@@ -88,7 +96,7 @@ function CompletionForm() {
 
         <button
           disabled={loading}
-          className="rounded-lg bg-blue-600 text-white px-4 py-2"
+          className="rounded-lg bg-[#0a1f44] text-white px-4 py-2"
         >
           {loading ? "Submitting..." : "Submit for Review"}
         </button>

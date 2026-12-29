@@ -111,7 +111,7 @@ export default function DeliverablesSection({ contractId }: { contractId: string
 
         <button
           onClick={() => inputRef.current?.click()}
-          className="text-sm bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"
+          className="text-sm bg-[#0a1f44] text-white px-3 py-1 rounded hover:bg-[#12306b]"
         >
           Upload File
         </button>
@@ -150,7 +150,7 @@ export default function DeliverablesSection({ contractId }: { contractId: string
             <button
               onClick={() => downloadFile(f.file_path)}
               disabled={downloading === f.file_path}
-              className="text-blue-600 text-xs hover:underline disabled:opacity-50"
+              className="text-emerald-700 text-xs hover:underline disabled:opacity-50"
             >
               {downloading === f.file_path ? "Preparing..." : "Download"}
             </button>

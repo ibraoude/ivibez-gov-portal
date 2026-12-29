@@ -32,6 +32,15 @@ type RoleConfig = {
     submitCompletion?: boolean;
     uploadDocuments?: boolean;
     viewPayments?: boolean;
+    /** Audit log: owner/admin (own org) + auditor (own org); platform bypasses. */
+    viewAudit?: boolean;
+    /** Contract analytics (org/assigned values): owner/admin only in nav. */
+    viewAnalytics?: boolean;
+    /** Admin contractor-payouts list: owner/admin, manager assigned only.
+     *  Distinct from viewPayments (a vendor's own payouts). */
+    viewPayouts?: boolean;
+    /** Awarding unassigned service requests: owner/admin only. */
+    approveAwards?: boolean;
   };
   sidebar: SidebarItem[];
 };
@@ -51,7 +60,15 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       submitCompletion: true,
       uploadDocuments: true,
       viewPayments: true,
+      viewAudit: true,
+      viewAnalytics: true,
+      viewPayouts: true,
+      approveAwards: true,
     },
+    // People dedupe: Team is the one people directory in owner/admin nav.
+    // Role change/removal (/dashboard/members) and profile editing
+    // (/settings/users) are linked from the Team page, not separate nav
+    // entries. Auditor/viewer keep those entries (their only people access).
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
@@ -61,28 +78,25 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Employees", href: "/employees", group: "People" },
       { label: "My Timesheet", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
+      { label: "Quotes", href: "/quotes", group: "Finance" },
+      { label: "Billing — Client Invoices", href: "/invoices", group: "Finance" },
+      { label: "Contractor Payouts", href: "/payments", group: "Finance" },
+      { label: "Approve Contractor Payouts", href: "/contracts/payment-approval", group: "Finance" },
       { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
       { label: "Pay Runs", href: "/employees#pay-runs", group: "Finance" },
       { label: "Contractors", href: "/contractors", group: "People" },
       { label: "Awards", href: "/awards", group: "Operations" },
       { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
-      { label: "Members", href: "/dashboard/members", group: "People" },
       { label: "Invitations", href: "/invitations", group: "People" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Membership Requests", href: "/dashboard/membership-requests", group: "People" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Billing", href: "/billing/payments", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
+      { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
       { label: "Onboarding", href: "/dashboard/onboarding", group: "Overview" },
       { label: "Analytics", href: "/dashboard/analytics", group: "Overview" },
       { label: "Audit Logs", href: "/audit", group: "System" },
       { label: "Email Log", href: "/email-log", group: "System" },
-      { label: "Vendor Dashboard", href: "/vendor/dashboard", group: "Operations" },
-      { label: "Vendor Contracts", href: "/vendor/contracts", group: "Operations" },
-      { label: "Payment Approvals", href: "/contracts/payment-approval", group: "Operations" },
-      { label: "Payments", href: "/payments", group: "Operations" },
-      { label: "Vendor Payments", href: "/vendor/payments", group: "Finance" },
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
@@ -103,6 +117,10 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       submitCompletion: true,
       uploadDocuments: true,
       viewPayments: true,
+      viewAudit: true,
+      viewAnalytics: true,
+      viewPayouts: true,
+      approveAwards: true,
     },
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
@@ -113,17 +131,21 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Employees", href: "/employees", group: "People" },
       { label: "My Timesheet", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
+      { label: "Quotes", href: "/quotes", group: "Finance" },
+      { label: "Billing — Client Invoices", href: "/invoices", group: "Finance" },
+      { label: "Contractor Payouts", href: "/payments", group: "Finance" },
+      { label: "Approve Contractor Payouts", href: "/contracts/payment-approval", group: "Finance" },
       { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
       { label: "Pay Runs", href: "/employees#pay-runs", group: "Finance" },
       { label: "Contractors", href: "/contractors", group: "People" },
-      { label: "Members", href: "/dashboard/members", group: "People" },
+      { label: "Awards", href: "/awards", group: "Operations" },
+      { label: "Analytics", href: "/dashboard/analytics", group: "Overview" },
+      { label: "Audit Logs", href: "/audit", group: "System" },
       { label: "Invitations", href: "/invitations", group: "People" },
       { label: "Membership Requests", href: "/dashboard/membership-requests", group: "People" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Billing", href: "/billing/payments", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
       { label: "Email Log", href: "/email-log", group: "System" },
@@ -135,8 +157,8 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
 
   manager: {
     permissions: {
-      manageMembers: true,
-      inviteUsers: true,
+      manageMembers: false, // owner/admin only (nav, profiles RLS, invite API)
+      inviteUsers: false, // owner/admin only; manager cannot invite
       approveRequests: true,
       manageOrganization: false,
       viewReports: true,
@@ -145,30 +167,30 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       viewContracts: true,
       submitCompletion: true,
       uploadDocuments: true,
-      viewPayments: true,
+      viewPayments: false,
+      viewPayouts: true, // assigned contracts only (RLS)
     },
+    // Manager: assigned work only (RLS/views scope rows; labels say
+    // "Assigned" in the UI). No Employees/Contractors roster, Team,
+    // Members, Profiles or Billing — headcounts and roster PII are
+    // owner/admin only. Timesheets/Expenses approval links stay.
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
+      { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
-      { label: "Employees", href: "/employees", group: "People" },
-      { label: "My Timesheet", href: "/my-work", group: "Finance" },
-      { label: "Expenses", href: "/expenses", group: "Finance" },
-      { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
-      { label: "Contractors", href: "/contractors", group: "People" },
-      { label: "Members", href: "/dashboard/members", group: "People" },
-      { label: "Invitations", href: "/invitations", group: "People" },
-      { label: "My Requests", href: "/requests", group: "My Portal" },
-      { label: "Membership Requests", href: "/dashboard/membership-requests", group: "People" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Billing", href: "/billing/payments", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
+      { label: "Assigned Contractors", href: "/contractors", group: "People" },
       { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
-      { label: "Team", href: "/team", group: "People" },
+      { label: "My Work", href: "/my-work", group: "Finance" },
+      { label: "Expenses", href: "/expenses", group: "Finance" },
+      { label: "Assigned Quotes", href: "/quotes", group: "Finance" },
+      { label: "Assigned Invoices", href: "/invoices", group: "Finance" },
+      { label: "Approve Contractor Payouts", href: "/contracts/payment-approval", group: "Finance" },
+      { label: "Timesheets", href: "/my-work#timesheet-approvals", group: "Finance" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -180,27 +202,27 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       inviteUsers: false,
       approveRequests: false,
       manageOrganization: false,
-      viewReports: true,
+      viewReports: false, // reports are owner/admin/manager; dashboard/contracts gate on their own keys
       readOnly: false,
       viewDashboard: true,
-      viewContracts: false ,
+      viewContracts: true, // assigned only, amounts masked by view
       submitCompletion: false,
       uploadDocuments: false,
       viewPayments: false,
     },
+    // Employee (member): own/assigned work only, no dollar values, no
+    // headcounts, no roster PII. CRM + Contracts stay (assigned, masked
+    // views); Proposals/Reports/Employees/Team/Inbox/Billing/Payments/
+    // Email Log/Audit are not in employee nav — assigned proposals are
+    // reached from the dashboard. Dashboard/contracts gate on
+    // viewDashboard/viewContracts; nav + RLS/views are the real boundary.
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
-      { label: "CRM", href: "/crm", group: "CRM & Requests" },
-      { label: "Proposals", href: "/proposals", group: "Operations" },
-      { label: "Employees", href: "/employees", group: "People" },
-      { label: "My Timesheet", href: "/my-work", group: "Finance" },
+      { label: "My Work", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
-      { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
+      { label: "CRM", href: "/crm", group: "CRM & Requests" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
-      { label: "Team", href: "/team", group: "People" },
+      { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -215,13 +237,14 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       viewReports: false,
       readOnly: false,
       viewDashboard: false,
-      viewContracts: false,
-      submitCompletion: false,
+      viewContracts: true, // own contracts only (RLS client_id/vendor_id = me)
+      submitCompletion: true, // own contract only (RLS)
       uploadDocuments: false,
-      viewPayments: false,
+      viewPayments: true, // own payouts/invoices only (RLS own-id)
     },
     sidebar: [
       { label: "Client Portal", href: "/client", group: "My Portal" },
+      { label: "My Invoices", href: "/client/invoices", group: "My Portal" },
       { label: "My Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
@@ -234,9 +257,10 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       inviteUsers: false,
       approveRequests: false,
       manageOrganization: false,
-      viewReports: true,
+      viewReports: false, // Reports page/API are owner/admin/manager
       readOnly: true,
-      viewDashboard: false,
+      viewDashboard: true,
+      viewAudit: true,
       viewContracts: false,
       submitCompletion: false,
       uploadDocuments: false,
@@ -244,12 +268,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
     },
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
-      { label: "Members", href: "/dashboard/members", group: "People" },
-      { label: "Contracts", href: "/contracts", group: "Operations" },
-      { label: "Reports", href: "/reports", group: "Finance" },
       { label: "Audit Logs", href: "/audit", group: "System" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -261,7 +280,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       inviteUsers: false,
       approveRequests: false,
       manageOrganization: false,
-      viewReports: true,
+      viewReports: false,
       readOnly: true,
       viewDashboard: true,
       viewContracts: false,
@@ -271,9 +290,6 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
     },
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
-      { label: "Reports", href: "/reports", group: "Finance" },
-      { label: "Profiles", href: "/settings/users", group: "People" },
-      { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -287,7 +303,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       manageOrganization: false,
       viewReports: false,
       readOnly: false,
-      viewDashboard: true,
+      viewDashboard: false, // lands on /contractor, not the staff dashboard
       viewContracts: true,
       submitCompletion: true,
       uploadDocuments: true,
@@ -295,10 +311,11 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
     },
     sidebar: [
       { label: "Contractor Portal", href: "/contractor", group: "My Portal" },
-      { label: "My Dashboard", href: "/vendor/dashboard", group: "Operations" },
-      { label: "My Contracts", href: "/vendor/contracts", group: "Operations" },
-      { label: "My Payments", href: "/vendor/payments", group: "Finance" },
+      { label: "My Contracts", href: "/vendor/contracts", group: "My Portal" },
+      { label: "My Payouts", href: "/vendor/payments", group: "My Portal" },
       { label: "My Requests", href: "/requests", group: "My Portal" },
+      { label: "Client Portal", href: "/client", group: "My Portal" },
+      { label: "My Invoices", href: "/client/invoices", group: "My Portal" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -317,6 +334,6 @@ export function getSidebarLinks(role: Role | null): SidebarItem[] {
 /** Where each role lands after login. */
 export function landingForRole(role: Role | string | null | undefined): string {
   if (role === "client") return "/client";
-  if (role === "vendor") return "/contractor";
+  if (role === "vendor" || role === "contractor") return "/contractor";
   return "/dashboard";
 }

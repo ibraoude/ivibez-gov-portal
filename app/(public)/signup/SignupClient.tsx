@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { setOptions, importLibrary } from "@googlemaps/js-api-loader";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
+import { safeRelativePath } from "@/lib/security/safe-redirect";
 import { createClient } from "@/lib/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
@@ -66,6 +67,30 @@ export default function Signup() {
 const router = useRouter();
 const searchParams = useSearchParams();
 const supabase = createClient();
+
+// Invitation flow: an invited user arrives as /signup?inviteToken=...
+// The token must survive signup, email verification, and login, or the
+// invitation stays pending and they land in a portal with no record.
+const inviteToken = searchParams.get("inviteToken")?.trim() || null;
+const explicitReturnTo = safeRelativePath(searchParams.get("returnTo"));
+const inviteAcceptPath = inviteToken
+  ? `/invite/accept?token=${encodeURIComponent(inviteToken)}`
+  : null;
+// Verification email lands back on the accept page (via returnTo),
+// unless the caller explicitly asked for a different returnTo.
+const effectiveReturnTo = explicitReturnTo || inviteAcceptPath || undefined;
+const loginHref = inviteToken
+  ? `/login?inviteToken=${encodeURIComponent(inviteToken)}`
+  : "/login";
+
+// Backup copy of the token: if the verification/login round-trip drops
+// the query string, LoginForm can still recover it from localStorage.
+useEffect(() => {
+  if (!inviteToken) return;
+  try {
+    window.localStorage.setItem("ivibez_invite_token", inviteToken);
+  } catch { /* storage unavailable (private mode etc.) — query string still carries it */ }
+}, [inviteToken]);
 
 const address1Ref = useRef<HTMLInputElement | null>(null);
 
@@ -245,10 +270,16 @@ try {
   return;
 }
 
+if (inviteToken) {
+  try {
+    window.localStorage.setItem("ivibez_invite_token", inviteToken);
+  } catch { /* ignore — returnTo below is the primary carrier */ }
+}
+
 const res = await fetch("/api/signup",{
 method:"POST",
 headers:{ "Content-Type":"application/json" },
-body:JSON.stringify({ recaptchaToken,...formData, returnTo: searchParams.get("returnTo") || undefined })
+body:JSON.stringify({ recaptchaToken,...formData, returnTo: effectiveReturnTo })
 });
 
 const data = await res.json().catch(()=>({}));
@@ -269,7 +300,10 @@ return;
 // is clicked; Supabase blocks sign-in until then, so do not attempt
 // an immediate login — tell the user to verify first.
 if(data?.verification_required){
-setNotice(data?.message || "Account created. Check your email and click the verification link to confirm your address before signing in.");
+const baseNotice = data?.message || "Account created. Check your email and click the verification link to confirm your address before signing in.";
+setNotice(inviteToken
+  ? `${baseNotice} Your invitation will be completed after you verify your email and log in — use the same email address the invitation was sent to.`
+  : baseNotice);
 return;
 }
 
@@ -281,14 +315,24 @@ password:formData.password
 
 if(loginError || !loginData?.session){
 
-const next = searchParams.get("returnTo");
-router.push(next || "/login");
+// Keep the invitation attached to the login step instead of dropping it.
+if (inviteToken) {
+  router.push(`/login?inviteToken=${encodeURIComponent(inviteToken)}`);
+  return;
+}
+router.push(explicitReturnTo || "/login");
 return;
 
 }
 
-const next = searchParams.get("returnTo");
-router.push(next || "/dashboard");
+// Signed in right away: finish accepting the invitation first, so the
+// profile/org/role (and contractor/client record) are set up before
+// landing in a portal.
+if (inviteAcceptPath) {
+  router.push(inviteAcceptPath);
+  return;
+}
+router.push(explicitReturnTo || "/dashboard");
 
 }
 catch(err){
@@ -314,7 +358,7 @@ return (
 {/* Big iVibeZ Solutions logo only (mini wordmark image removed) */}
 <Link href="/" aria-label="iVIbeZ Solutions — Back to website" className="flex flex-wrap items-baseline justify-center">
 <span className="text-4xl font-black text-green-700 tracking-tight dark:text-green-400">iVibeZ</span>
-<span className="ml-2 text-xl font-bold text-blue-700 tracking-tight dark:text-blue-400">Solutions</span>
+<span className="ml-2 text-xl font-bold text-emerald-700 tracking-tight dark:text-emerald-300">Solutions</span>
 </Link>
 </div>
 
@@ -322,8 +366,13 @@ return (
 Create Your Account
 </h1>
 <p className="text-center text-sm text-gray-600 mb-8">Fields marked <span aria-hidden="true">*</span> are required.</p>
+{inviteToken && (
+<p role="status" className="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+You are creating an account to accept an invitation. Use the same email address the invitation was sent to, then verify your email and log in — your invitation will be completed automatically.
+</p>
+)}
 
-{notice && (<div role="status" className="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{notice} <Link href="/login" className="font-semibold underline">Go to login</Link></div>)}
+{notice && (<div role="status" className="mb-6 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{notice} <Link href={loginHref} className="font-semibold underline">Go to login</Link></div>)}
 {formError && (<div role="alert" className="mb-6 rounded-xl border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{formError}</div>)}
 <form
 onSubmit={(e)=>{
@@ -487,14 +536,14 @@ className="md:col-span-2 w-full py-4 bg-green-700 hover:bg-green-800 text-white 
 
 <p className="text-center text-sm text-gray-600 mt-6">
 Already have an account?{" "}
-<Link href="/login" className="text-blue-600 font-semibold hover:underline">
+<Link href={loginHref} className="text-emerald-700 font-semibold hover:underline">
 Log in
 </Link>
 </p>
 
 <p className="text-center text-sm text-gray-600 mt-3">
-Need help? Call <a href="tel:+13024687119" className="font-semibold text-blue-700 underline">302-468-7119</a>{" "}
-or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-blue-700 underline">Contact@ivibezsolutions.com</a>
+Need help? Call <a href="tel:+13024687119" className="font-semibold text-emerald-700 underline">302-468-7119</a>{" "}
+or email <a href="mailto:Contact@ivibezsolutions.com" className="font-semibold text-emerald-700 underline">Contact@ivibezsolutions.com</a>
 </p>
 
 </div>

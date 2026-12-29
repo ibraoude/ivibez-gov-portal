@@ -31,10 +31,12 @@ export async function POST(
     {
       requireCaptcha: false,
       requireOrg: true,
+      // Admin approves any org report; manager only reports they
+      // generated (checked below + reports RLS). Member: none.
       requiredRoles: ["owner", "admin", "manager"],
       logCaptcha: false,
     },
-    async ({ user, profile, supabase }) => {
+    async ({ user, profile, supabase, isPlatformAdmin }) => {
       const reportId = extractId(req, params);
 
       if (!reportId) {
@@ -62,6 +64,14 @@ export async function POST(
       }
 
       if (!report) {
+        return NextResponse.json({ error: "Report not found" }, { status: 404 });
+      }
+
+      // Manager: own-generated only (RLS already scopes the fetch; this
+      // keeps the rule explicit if policies ever widen).
+      const isAdmin =
+        isPlatformAdmin || ["owner", "admin"].includes(profile.role ?? "");
+      if (!isAdmin && report.generated_by !== user.id) {
         return NextResponse.json({ error: "Report not found" }, { status: 404 });
       }
 

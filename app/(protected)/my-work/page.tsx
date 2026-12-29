@@ -6,8 +6,11 @@
 // Daily entries save as drafts; the
 // week can only be submitted on Saturday ET (by 11:59 PM ET), approval is
 // due the following Tuesday by 12:00 PM ET. Submitted entries lock.
-// No approval controls here — another admin/manager approves on /employees
-// (no self-approval). Own pay rate is shown ONLY to owner/admin: it lives
+// Approval: admins approve on /employees; managers (who cannot open the
+// admin-only roster) get a submitted-timesheets queue at the bottom of
+// this page — names/hours only, no pay rates or roster PII, and never
+// their own entries (no self-approval; DB guard enforces it too).
+// Own pay rate is shown ONLY to owner/admin: it lives
 // in employee_pay, whose RLS blocks managers and employees, so it is not
 // even queried for them.
 
@@ -22,6 +25,7 @@ import TimesheetCalendar, {
   ENTRY_TYPES, ENTRY_TYPE_META, FUTURE_ENTRY_TYPES, entryTypeOf, futureEntryError,
 } from "@/app/components/backoffice/TimesheetCalendar";
 import { ProfilePhotoUpload } from "@/app/components/backoffice/profile-photo";
+import { displayName } from "@/lib/display-name";
 
 type Employee = {
   id: string; org_id: string | null; full_name: string; email: string | null;
@@ -101,6 +105,10 @@ export default function MyWorkPage() {
   const nextSaturday = isSaturdayET ? today : addDays(today, 6 - dowOf(today));
 
   const [form, setForm] = useState({ hours: "", description: "", entry_type: "work" });
+  // Manager approval queue (manager-only; admins use /employees).
+  const [approvalQueue, setApprovalQueue] = useState<Timesheet[]>([]);
+  const [queueNames, setQueueNames] = useState<Record<string, string>>({});
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -138,6 +146,43 @@ export default function MyWorkPage() {
     } else {
       setPayments([]);
     }
+
+    // Manager timesheet approval queue: org submitted entries (timesheets
+    // RLS allows manager org-wide approval), excluding the manager's own
+    // (no self-approval). Names via profiles_directory — no roster, pay
+    // rates, email or phone. Admins keep using /employees.
+    if (profile.isManagerOnly && profile.org_id) {
+      const { data: submitted } = await supabase
+        .from("timesheets")
+        .select("id, employee_id, profile_id, work_date, hours, description, status, entry_type, submitted_at, week_start, approval_due_at")
+        .eq("org_id", profile.org_id)
+        .eq("status", "submitted")
+        .order("work_date", { ascending: true })
+        .limit(200);
+      const queue = (submitted ?? []).filter(
+        (x: Timesheet) => x.profile_id !== profile.id && x.employee_id !== emp?.id
+      );
+      setApprovalQueue(queue);
+      const ids = Array.from(new Set(
+        queue.map((x: Timesheet) => x.profile_id).filter(Boolean)
+      )) as string[];
+      if (ids.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id, full_name, first_name, last_name")
+          .in("id", ids);
+        const map: Record<string, string> = {};
+        (people ?? []).forEach((person) => {
+          map[person.id] = displayName(person, "Employee");
+        });
+        setQueueNames(map);
+      } else {
+        setQueueNames({});
+      }
+    } else {
+      setApprovalQueue([]);
+      setQueueNames({});
+    }
   }, [profile, range]);
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
@@ -152,7 +197,10 @@ export default function MyWorkPage() {
         : "Employee";
     const { error: err } = await supabase.from("employees").insert({
       org_id: profile.org_id, profile_id: profile.id, full_name: name,
-      email: profile.email, employment_type: "1099", role: "admin",
+      email: profile.email, employment_type: "1099",
+      // Mirror the profile role (was always "admin", even for a member).
+      role: profile.role === "manager" ? "manager"
+        : ["owner", "admin"].includes(profile.role ?? "") ? "admin" : "employee",
       created_by: profile.id,
     });
     setEnabling(false);
@@ -228,6 +276,35 @@ export default function MyWorkPage() {
     submittable.every((t) => (FUTURE_ENTRY_TYPES as string[]).includes(entryTypeOf(t)));
   const canSubmit = submittable.length > 0 && (isSaturdayET || leaveOnly);
 
+  async function reviewQueueEntry(entry: Timesheet, status: "approved" | "rejected") {
+    if (!profile || reviewingId) return;
+    if (entry.profile_id === profile.id || (employee && entry.employee_id === employee.id)) {
+      setError("You cannot approve or reject your own timesheet — another admin/manager must.");
+      return;
+    }
+    setReviewingId(entry.id);
+    setError("");
+    const { data: updatedRows, error: err } = await supabase
+      .from("timesheets")
+      .update({
+        status,
+        approved_by: profile.id,
+        approved_at: new Date().toISOString(),
+      })
+      .eq("id", entry.id)
+      .eq("status", "submitted")
+      .select("id");
+    setReviewingId(null);
+    if (err) { setError(err.message); return; }
+    if (!updatedRows?.length) {
+      setError("That entry was already reviewed or is not yours to approve.");
+      load();
+      return;
+    }
+    setNotice(status === "approved" ? "Timesheet entry approved." : "Timesheet entry rejected.");
+    load();
+  }
+
   async function submitWeek() {
     if (!canSubmit) return;
     setError("");
@@ -275,7 +352,7 @@ export default function MyWorkPage() {
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
+    <div className="w-full min-w-0">
       <PageHeader
         title="My Work"
         sub="Your employee profile, weekly timesheet and payments. Entries save as drafts; submit the week on Saturday (ET)."
@@ -500,7 +577,7 @@ export default function MyWorkPage() {
               Entries on {fmtDay(selectedDate)}
             </h2>
             {selectedEntries.length === 0 ? (
-              <p className="mt-2 text-sm text-slate-400">No entry yet for this day.</p>
+              <p className="mt-2 text-sm text-slate-600">No entry yet for this day.</p>
             ) : (
               <ul className="mt-3 space-y-3">
                 {selectedEntries.map((t) => {
@@ -513,7 +590,7 @@ export default function MyWorkPage() {
                           {ENTRY_TYPE_META[entryTypeOf(t)].symbol} {ENTRY_TYPE_META[entryTypeOf(t)].label}
                         </span>
                         <Badge text={t.status} />
-                        {locked && <span className="text-xs text-slate-400">Locked after submission</span>}
+                        {locked && <span className="text-xs text-slate-600">Locked after submission</span>}
                       </p>
                       <p className="mt-1 break-words text-slate-500">{t.description ?? "—"}</p>
                       {t.status === "rejected" && t.rejection_reason && (
@@ -547,6 +624,57 @@ export default function MyWorkPage() {
           </div>
         </div>
       </div>
+
+      {profile?.isManagerOnly && (
+        <section id="timesheet-approvals" className={`${card} mt-6 overflow-x-auto p-0`}>
+          <h2 className="px-5 pt-5 font-bold text-[#0a1f44]">Timesheet approvals</h2>
+          <p className="px-5 pt-1 text-sm text-slate-500">
+            Submitted entries from your organization. Your own entries never
+            appear here — another admin/manager approves yours.
+          </p>
+          {approvalQueue.length === 0 ? (
+            <Empty text="Nothing waiting for approval." />
+          ) : (
+            <table className="mt-3 w-full text-left text-sm">
+              <caption className="sr-only">Submitted timesheets awaiting approval</caption>
+              <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <th scope="col" className="px-4 py-3">Employee</th>
+                <th scope="col" className="px-4 py-3">Date</th>
+                <th scope="col" className="px-4 py-3">Type</th>
+                <th scope="col" className="px-4 py-3">Hours</th>
+                <th scope="col" className="px-4 py-3">Notes</th>
+                <th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+              </tr></thead>
+              <tbody>
+                {approvalQueue.map((entry) => {
+                  const who = (entry.profile_id && queueNames[entry.profile_id]) || "Employee";
+                  return (
+                    <tr key={entry.id} className="border-b">
+                      <td className="px-4 py-3 font-semibold text-[#0a1f44]">{who}</td>
+                      <td className="px-4 py-3">{fmtDay(entry.work_date)}</td>
+                      <td className="px-4 py-3">{ENTRY_TYPE_META[entryTypeOf(entry)].label}</td>
+                      <td className="px-4 py-3">{entry.hours}</td>
+                      <td className="px-4 py-3 text-slate-500">{entry.description ?? "—"}</td>
+                      <td className="px-4 py-3 text-right">
+                        <span className="flex justify-end gap-2">
+                          <button type="button" className={btnGhost}
+                            disabled={reviewingId === entry.id}
+                            aria-label={`Approve ${entry.hours} hours from ${who} on ${fmtDay(entry.work_date)}`}
+                            onClick={() => reviewQueueEntry(entry, "approved")}>Approve</button>
+                          <button type="button" className={btnGhost}
+                            disabled={reviewingId === entry.id}
+                            aria-label={`Reject ${entry.hours} hours from ${who} on ${fmtDay(entry.work_date)}`}
+                            onClick={() => reviewQueueEntry(entry, "rejected")}>Reject</button>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </section>
+      )}
     </div>
   );
 }

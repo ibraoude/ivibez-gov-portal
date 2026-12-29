@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { safeRelativePathOr } from '@/lib/security/safe-redirect';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import type { Database } from '@/types/database';
 import {
@@ -311,13 +312,13 @@ export default function NewOrganizationPage() {
     }
 
     setMsg({ type: 'success', text: 'Organization created. Redirecting…' });
-    router.replace(returnTo.startsWith('/') ? returnTo : '/dashboard');
+    router.replace(safeRelativePathOr(returnTo, '/dashboard'));
   }
 
   if (isPlatformAdmin === null) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8">
+      <div className="w-full min-w-0">
+        <div className="w-full bg-white shadow-xl rounded-2xl p-8">
           <p className="text-sm text-gray-600">Checking access…</p>
         </div>
       </div>
@@ -326,9 +327,9 @@ export default function NewOrganizationPage() {
 
   if (!isPlatformAdmin) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8 space-y-4">
-          <h1 className="text-2xl font-semibold">Create Organization</h1>
+      <div className="w-full min-w-0">
+        <div className="w-full bg-white shadow-xl rounded-2xl p-8 space-y-4">
+          <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Create Organization</h1>
           <p className="text-sm text-gray-600">
             Only the platform admin can create organizations. If you need a
             new organization, contact the platform admin to set it up.
@@ -348,9 +349,9 @@ export default function NewOrganizationPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-      <div className="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-8 space-y-6">
-        <h1 className="text-2xl font-semibold">Create Organization</h1>
+    <div className="w-full min-w-0">
+      <div className="w-full bg-white shadow-xl rounded-2xl p-8 space-y-6">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Create Organization</h1>
 
         {msg && (
           <div
@@ -504,7 +505,7 @@ export default function NewOrganizationPage() {
           <button
             onClick={createOrg}
             disabled={!canSubmit || loading}
-            className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60"
+            className="px-4 py-2 rounded-lg bg-[#0a1f44] text-white hover:bg-[#12306b] disabled:opacity-60"
             type="button"
           >
             {loading ? 'Creating…' : 'Create Organization'}
@@ -538,7 +539,7 @@ function Field({
         onChange={(e) => onChange?.(e.target.value)}
         placeholder={placeholder}
         autoComplete="off"
-        className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600"
+        className="w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-emerald-700"
       />
     </label>
   );

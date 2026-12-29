@@ -36,7 +36,7 @@
 
   /* Smooth selection color (optional) */
   ::selection {
-    @apply bg-blue-600 text-white;
+    @apply bg-[#0a1f44] text-white;
   }
 
   /* -------- Scrollbar styling (optional) -------- */
@@ -112,7 +112,7 @@
   margin-bottom: 20px;
 }
 .logo-green { color: #0c7c30; }
-.logo-blue { color: #2563eb; }
+.logo-blue { color: #0a1f44; }
 
 /* Title */
 .auth-card h2 {
@@ -173,7 +173,7 @@
   font-size: 14px;
 }
 .auth-footer a {
-  color: #2563eb;
+  color: #047857;
   text-decoration: none;
   font-weight: 500;
 }
@@ -317,7 +317,7 @@ input[type="radio"] {
   --theme-muted: #475569; /* 7.6:1 on white, 7.2:1 on --theme-bg */
   --theme-border: #cbd5e1;
   --theme-border-strong: #64748b;
-  --theme-link: #1d4ed8;
+  --theme-link: #047857;
   --theme-focus: #15803d;
   color-scheme: light;
 }
@@ -330,7 +330,7 @@ html.dark {
   --theme-muted: #a8b8cf;
   --theme-border: #2b3d5c;
   --theme-border-strong: #7d93b5;
-  --theme-link: #93c5fd;
+  --theme-link: #6ee7a8;
   --theme-focus: #7ee2a8;
   color-scheme: dark;
 }
@@ -430,8 +430,7 @@ html.dark .bg-red-50, html.dark .bg-rose-50 { background-color: #3a1620; }
 html.dark .bg-red-100, html.dark .bg-rose-100 { background-color: #4a1d2a; }
 html.dark .bg-green-50, html.dark .bg-emerald-50 { background-color: #0f2e1f; }
 html.dark .bg-green-100, html.dark .bg-emerald-100 { background-color: #143d29; }
-html.dark .bg-blue-50 { background-color: #16294d; }
-html.dark .bg-blue-100 { background-color: #1d3560; }
+html.dark .bg-blue-200 { background-color: #1d3560; } /* timesheet Work category */
 html.dark .bg-amber-50, html.dark .bg-yellow-50 { background-color: #33270e; }
 html.dark .bg-amber-100, html.dark .bg-yellow-100 { background-color: #42320f; }
 html.dark .bg-indigo-50 { background-color: #1e1b4b; }
@@ -463,12 +462,7 @@ html.dark .text-zinc-600, html.dark .text-zinc-500,
 html.dark .text-\[\#5b6a84\] {
   color: var(--theme-muted);
 }
-html.dark .text-blue-800, html.dark .text-blue-700, html.dark .text-blue-600 {
-  color: var(--theme-link);
-}
-html.dark .hover\:text-blue-700:hover, html.dark .hover\:text-blue-800:hover {
-  color: #bfdbfe;
-}
+html.dark .text-blue-900 { color: #bfdbfe; } /* timesheet Work category */
 html.dark .text-green-800, html.dark .text-green-700,
 html.dark .text-emerald-800, html.dark .text-emerald-700,
 html.dark .text-emerald-900 { color: #6ee7a8; }
@@ -485,7 +479,7 @@ html.dark .border-slate-100, html.dark .border-slate-200, html.dark .border-slat
 html.dark .border-zinc-200,
 html.dark .border-red-200, html.dark .border-rose-200,
 html.dark .border-green-200, html.dark .border-emerald-200, html.dark .border-emerald-300,
-html.dark .border-blue-200, html.dark .border-amber-200, html.dark .border-amber-300 {
+html.dark .border-amber-200, html.dark .border-amber-300 {
   border-color: var(--theme-border);
 }
 html.dark .border-gray-400, html.dark .border-gray-500,

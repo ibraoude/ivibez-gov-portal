@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
 import { isEmail, capString, escapeFilterValue } from "@/lib/security/validate";
 import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 
@@ -8,7 +9,7 @@ import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 // + dashboard Inbox/CRM + email to Contact@ivibezsolutions.com and a
 // confirmation to the applicant, via lib/inbox/record-website-lead (same
 // pattern as /api/contact). Service-role insert after rate-limit +
-// honeypot + validation; the table itself should have no anon insert
+// honeypot + reCAPTCHA + validation; the table itself should have no anon insert
 // policy in 0006. Admin review lives at /(protected)/contractor-applications.
 
 export const runtime = "nodejs";
@@ -30,6 +31,16 @@ export async function POST(req: Request) {
     // (Named "hp" because "website" is a real field on this form.)
     if (typeof body.hp === "string" && body.hp.trim()) {
       return NextResponse.json({ ok: true });
+    }
+
+    // reCAPTCHA v3 (action "contractor_apply"); see /api/contact.
+    const captcha = await verifyPublicCaptcha({
+      token: body.recaptchaToken ?? body.captchaToken,
+      expectedAction: "contractor_apply",
+      remoteip: getClientIp(req),
+    });
+    if (!captcha.ok) {
+      return NextResponse.json({ error: captcha.error }, { status: captcha.status });
     }
 
     const companyName = capString(body.company_name, 200);
@@ -154,6 +165,7 @@ export async function POST(req: Request) {
       sourcePage: "/contractor-apply",
       crmSource: "contractor-application",
       serviceInterest: trade,
+      relatedType: "contractor_application", relatedId: saved.id,
     });
 
     return NextResponse.json({ ok: true, id: saved.id });

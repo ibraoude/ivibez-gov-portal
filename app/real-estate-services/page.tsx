@@ -92,7 +92,7 @@ export default function Page() {
           <div className="prop-referral">
             <div>
               <h2>Know someone thinking of selling?</h2>
-              <p>Refer a seller and receive <strong>$500</strong> when the deal is closed.</p>
+              <p>Refer a seller and receive <strong>$500</strong> when the deal is closed. <Link href="/referral-terms" className="text-link on-dark">Referral terms</Link></p>
             </div>
             <Link href="/referral-form" className="btn btn-primary">Refer Someone Today!</Link>
           </div>
@@ -111,7 +111,7 @@ export default function Page() {
             ))}
           </div>
           <p className="prop-note">
-            Have questions? Let&apos;s talk. <Link href="/contact-us">Contact us today</Link> to discuss your next steps.
+            Have questions? Let&apos;s talk. <Link href="/contact">Contact us today</Link> to discuss your next steps.
           </p>
         </div>
       </section>
@@ -146,7 +146,7 @@ export default function Page() {
             opportunity&apos;s documentation carefully before investing.
           </p>
           <div className="hero-buttons prop-cta">
-            <Link href="/contact-us" className="btn btn-primary">Have Questions?</Link>
+            <Link href="/contact" className="btn btn-primary">Have Questions?</Link>
           </div>
         </div>
       </section>

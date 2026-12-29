@@ -6,6 +6,7 @@ import { createUserClient } from "@/lib/supabase/user";
 import { createServiceClient } from "@/lib/supabase/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { isUuid } from "@/lib/security/validate";
+import { createNotifications } from "@/lib/notifications/create";
 
 // Root cause of "no email, no Resend log": owner lookup ran as the
 // requester. RLS hides other orgs' profiles from a non-member, so owner
@@ -56,15 +57,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, emailStatus: "sent", duplicate: true });
     }
 
-    const [{ data: org }, { data: leaders }, { data: platformAdmins }, { data: requester }] = await Promise.all([
+    const [{ data: org }, { data: leaders }, { data: platformAdmins }, { data: appAdmins }, { data: adminUsers }, { data: requester }] = await Promise.all([
       svc.from("organizations").select("id,name").eq("id", org_id).maybeSingle(),
       svc.from("profiles").select("id,email,first_name,last_name,role").eq("org_id", org_id).in("role", ["owner","admin"]),
       svc.from("platform_admins").select("user_id"),
+      svc.from("app_admins").select("user_id"),
+      svc.from("admin_users").select("user_id"),
       svc.from("profiles").select("email,first_name,last_name,full_name").eq("id", user_id).maybeSingle(),
     ]);
 
     const recipientIds = new Set<string>((leaders ?? []).map((p:any)=>p.id));
-    for (const a of platformAdmins ?? []) recipientIds.add(a.user_id);
+    for (const a of [...(platformAdmins ?? []), ...(appAdmins ?? []), ...(adminUsers ?? [])]) recipientIds.add(a.user_id);
     let adminProfiles: any[] = [];
     const extraIds = [...recipientIds].filter(id => !(leaders ?? []).some((p:any)=>p.id===id));
     if (extraIds.length) {
@@ -83,16 +86,18 @@ export async function POST(req: NextRequest) {
 
     // In-app notifications (best effort, logged)
     if (recipientIds.size) {
-      const rows = [...recipientIds].filter(id=>id!==user_id).map(id=>({
-        user_id: id, org_id,
+      await createNotifications(svc, {
+        orgId: org_id,
+        userIds: [...recipientIds],
+        excludeUserId: user_id,
         title: "New membership request",
         body: `${requesterName} requested to join ${org?.name ?? "your organization"}.`,
         link: "/dashboard/membership-requests",
-      }));
-      if (rows.length) {
-        const { error: nErr } = await svc.from("notifications").insert(rows);
-        if (nErr) console.error("[membership-request/notify] notifications insert:", nErr.message);
-      }
+        type: "membership_request",
+        relatedType: "membership_request",
+        relatedId: pending.id,
+        actorId: user_id,
+      });
     }
 
     const email = membershipRequestAdminEmail({ requesterName, requesterEmail, orgName: org?.name ?? null });
@@ -100,6 +105,7 @@ export async function POST(req: NextRequest) {
       to, email, replyTo: requesterEmail ?? undefined,
       template: "membership_request_admin", organizationId: org_id,
       sentBy: user_id, sentByEmail: requesterEmail,
+      relatedType: "membership_request", relatedId: pending.id,
     })));
     const sent = results.filter(r=>r==="sent").length;
     const status = sent ? "sent" : (results.includes("not_configured") ? "not_configured" : "failed");

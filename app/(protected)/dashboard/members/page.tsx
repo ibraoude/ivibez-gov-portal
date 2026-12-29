@@ -457,12 +457,12 @@ function MembersPageContent() {
   if (loading) return null;
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="w-full min-w-0">
       {/* Header */}
-      <header className="sticky top-0 z-20 border-b bg-white/80 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+      <header className="border-b-2 border-[#0a1f44]">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 pb-4">
           <div>
-            <h1 className="text-lg font-semibold text-gray-900">Organization Members</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Organization Members</h1>
             <p className="text-xs text-gray-500">Manage roles and remove members. RLS enforced.</p>
           </div>
           <div className="flex items-center gap-2">
@@ -482,8 +482,8 @@ function MembersPageContent() {
               Export CSV
             </button>
             <a
-              href="/admin/invitations"
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              href="/invitations"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0a1f44] px-3 py-2 text-sm font-medium text-white hover:bg-[#12306b]"
             >
               <Plus className="h-4 w-4" />
               Invite Members
@@ -493,7 +493,7 @@ function MembersPageContent() {
       </header>
 
       {/* Filters */}
-      <div className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+      <div className="w-full min-w-0 space-y-6 py-6">
         <section className="rounded-xl border bg-white p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center gap-3 text-sm font-medium text-gray-700">
             <span className="inline-flex items-center gap-2">
@@ -644,7 +644,7 @@ function MembersPageContent() {
                         <Td>
                           <span className="inline-flex items-center gap-2">
                             {(r.role === 'owner' || r.role === 'admin' || r.role === 'manager') ? (
-                              <Shield className="h-3.5 w-3.5 text-blue-600" />
+                              <Shield className="h-3.5 w-3.5 text-emerald-700" />
                             ) : (
                               <ShieldOff className="h-3.5 w-3.5 text-gray-500" />
                             )}

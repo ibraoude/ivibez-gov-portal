@@ -17,3 +17,31 @@ shows instead. Do not point it at app. (that subdomain is being retired).
 - `password-changed.html` — Subject: Your iVIbeZ Solutions password was changed
 - `email-changed.html` — Subject: Your iVIbeZ Solutions email address was changed
 - `phone-changed.html` — Subject: Your iVIbeZ Solutions phone number was changed
+
+## REQUIRED: URL Configuration (both ivibez-test and production)
+
+Authentication → URL Configuration. If a redirect URL below is missing,
+Supabase silently ignores the app's redirect and sends confirm links to
+the Site URL (the homepage) — this is exactly how contractor confirm
+emails landed on the website. The app now sends a BARE
+`/auth/verified` (no query string) because allowlist matching fails on
+query strings unless the `?**` wildcard entry exists.
+
+- **Site URL:** `https://www.ivibezsolutions.com`
+- **Redirect URLs** (add every line):
+  - `https://www.ivibezsolutions.com/auth/verified`
+  - `https://www.ivibezsolutions.com/auth/verified?**`
+  - `https://www.ivibezsolutions.com/auth/callback`
+  - `https://www.ivibezsolutions.com/auth/reset`
+  - `https://www.ivibezsolutions.com/login?verified=1`
+  - Preview: `https://*-ibrahim-edous-projects.vercel.app/**`
+  - Local: `http://localhost:3000/**`
+
+Templates: keep `{{ .ConfirmationURL }}` as the button link in
+confirm-signup / invite-user / magic-link / change-email — never
+hardcode a site URL. Supabase builds ConfirmationURL from the redirect
+the app requested (bare `/auth/verified` for signup/resend), which is
+what lands contractor/client/employee confirms on the confirmation
+page. After verifying, the page completes any pending invitation by
+email and routes: contractor → `/contractor`, client → `/client`,
+staff → `/dashboard`.

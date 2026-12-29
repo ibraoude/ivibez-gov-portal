@@ -2,8 +2,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 import { createServiceClient } from "@/lib/supabase/service";
-import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { verifyPublicCaptcha } from "@/lib/security/recaptcha";
+import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 import { isEmail, capString } from "@/lib/security/validate";
 import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
 
@@ -32,18 +32,20 @@ export async function POST(req: Request) {
     if (!body || typeof body !== "object") {
       return Response.json({ success: false, error: "invalid_body" }, { status: 400 });
     }
-    const { captchaToken } = body as Record<string, unknown>;
-    if (process.env.RECAPTCHA_SECRET_KEY) {
-      if (typeof captchaToken !== "string" || !captchaToken) {
-        return Response.json({ success: false, error: "captcha_failed" }, { status: 400 });
-      }
-      const captcha = await verifyRecaptchaV3({ token: captchaToken, expectedAction: "seller_lead" });
-      if (!captcha.ok || (captcha.score ?? 0) < 0.5) {
-        return Response.json({ success: false, error: "captcha_failed" }, { status: 403 });
-      }
-    } else {
-      // Captcha not configured: rate limit + allowlist validation above/below still apply.
-      console.warn("[seller-lead] RECAPTCHA_SECRET_KEY unset; captcha check skipped");
+    const { captchaToken, recaptchaToken } = body as Record<string, unknown>;
+    // Same gate as the other public forms: skipped only when keys are
+    // unset outside production; FAILS CLOSED in production (previously
+    // this route skipped captcha whenever the secret was missing).
+    const captcha = await verifyPublicCaptcha({
+      token: captchaToken ?? recaptchaToken,
+      expectedAction: "seller_lead",
+      remoteip: getClientIp(req),
+    });
+    if (!captcha.ok) {
+      return Response.json(
+        { success: false, error: captcha.status === 503 ? "captcha_unavailable" : "captcha_failed" },
+        { status: captcha.status }
+      );
     }
 
     const lead: Record<string, unknown> = {};
@@ -71,7 +73,8 @@ export async function POST(req: Request) {
     }
 
     const supabase = createServiceClient();
-    const { error } = await supabase.from("seller_leads").insert([lead as any]);
+    const { data: savedLead, error } = await supabase
+      .from("seller_leads").insert([lead as any]).select("id").single();
     if (error) {
       console.error("[seller-lead] insert failed:", error.message);
       return Response.json({ success: false, error: "insert_failed" }, { status: 500 });
@@ -102,6 +105,8 @@ export async function POST(req: Request) {
       sourcePage: "/seller-lead-sheet",
       crmSource: "seller-lead-sheet",
       serviceInterest: propertyLine ? `Sell property: ${propertyLine}` : "Sell property",
+      // Link inbox/CRM back onto the seller_leads row itself (0031).
+      relatedType: "seller_lead", relatedId: savedLead?.id ?? null,
     });
 
     return Response.json({ success: true });

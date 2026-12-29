@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { Role } from "@/lib/permissions/roles";
 import { jsPDF } from "jspdf";
+import BusinessReports from "./BusinessReports";
 import autoTable from "jspdf-autotable";
 
 import {
@@ -18,6 +19,12 @@ import {
   Loader2,
 } from "lucide-react";
 
+/* Visibility (0016): reports are owner/admin (all org reports) and manager
+   (only reports they generated — RLS scopes the rows). Members/employees
+   have no report access: they get an access message and no report data is
+   queried for them. Generator/approver names come from profiles_directory
+   (no email/phone). Platform admins count as owner, matching useProfile. */
+
 /* ===================== TYPES ===================== */
 
 interface Report {
@@ -28,8 +35,8 @@ interface Report {
   checksum?: string | null;
   approved_at?: string | null;
   approved_by?: string | null;
+  generated_by?: string | null;
   created_at: string;
-  approver?: { email?: string } | null;
 }
 
 /* ===================== COMPONENT ===================== */
@@ -42,6 +49,8 @@ export default function ReportsPage() {
   /* ===================== STATE ===================== */
 
   const [role, setRole] = useState<Role | null>(null);
+  const [userId, setUserId] = useState("");
+  const [tab, setTab] = useState<"business" | "compliance">("business");
 
   const [reports, setReports] = useState<Report[]>([]);
   const [loading, setLoading] = useState(true);
@@ -59,6 +68,7 @@ export default function ReportsPage() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const [includeSnapshot, setIncludeSnapshot] = useState(true);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [draftCount, setDraftCount] = useState(0);
   const [lockedCount, setLockedCount] = useState(0);
   const [contractsCovered, setContractsCovered] = useState(0);
@@ -75,15 +85,24 @@ export default function ReportsPage() {
         return;
       }
 
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("role")
-        .eq("id", auth.user.id)
-        .single();
+      const [{ data: profile }, ...adminChecks] = await Promise.all([
+        supabase.from("profiles").select("role").eq("id", auth.user.id).single(),
+        supabase.from("admin_users").select("user_id").eq("user_id", auth.user.id).limit(1).maybeSingle(),
+        supabase.from("platform_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", auth.user.id).maybeSingle(),
+      ]);
 
-      setRole((profile?.role ?? "client") as Role);
+      const effectiveRole = (
+        adminChecks.some((r) => r.data) ? "owner" : profile?.role ?? "client"
+      ) as Role;
+      setRole(effectiveRole);
+      setUserId(auth.user.id);
 
-      await fetchReports(true);
+      // Employees (member) and other non-staff roles: no report access,
+      // and no report query is made for them.
+      if (["owner", "admin", "manager"].includes(effectiveRole)) {
+        await fetchReports(true);
+      }
 
       setLoading(false);
 
@@ -126,7 +145,7 @@ export default function ReportsPage() {
       let query = supabase
         .from("reports")
         .select(
-          "id,report_type,contract_count,status,checksum,approved_at,approved_by,created_at",
+          "id,report_type,contract_count,status,checksum,approved_at,approved_by,generated_by,created_at",
           { count: "exact" }
         );
 
@@ -149,6 +168,30 @@ export default function ReportsPage() {
 
       setReports(list);
       setTotal(count ?? 0);
+
+      // Generator/approver display names via the directory (no email).
+      const personIds = Array.from(
+        new Set(
+          list.flatMap((r) => [r.generated_by, r.approved_by]).filter(Boolean)
+        )
+      ) as string[];
+      if (personIds.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id,full_name,first_name,last_name")
+          .in("id", personIds);
+        const map: Record<string, string> = {};
+        (people ?? []).forEach((person: {
+          id: string; full_name: string | null;
+          first_name: string | null; last_name: string | null;
+        }) => {
+          map[person.id] =
+            [person.first_name, person.last_name].filter(Boolean).join(" ") ||
+            person.full_name ||
+            "Team member";
+        });
+        setNames(map);
+      }
 
       const drafts = list.filter((r) => r.status === "draft").length;
       const locked = list.filter((r) => r.status === "locked").length;
@@ -556,8 +599,29 @@ export default function ReportsPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-7xl px-6 py-10">
+      <div className="w-full min-w-0 py-6">
         <div className="h-10 w-64 animate-pulse rounded bg-gray-200" />
+      </div>
+    );
+  }
+
+  if (!role || !["owner", "admin", "manager"].includes(role)) {
+    return (
+      <div className="w-full min-w-0 py-6">
+        <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Reports</h1>
+        <div className="mt-4 rounded-xl border bg-white p-5">
+          <p className="text-sm text-gray-600">
+            Reports are available to owner, admin, and manager accounts only.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-3 text-sm">
+            <Link href="/my-work" className="font-semibold text-emerald-700 underline">
+              My Work
+            </Link>
+            <Link href="/settings/profile" className="font-semibold text-emerald-700 underline">
+              My Profile
+            </Link>
+          </p>
+        </div>
       </div>
     );
   }
@@ -565,24 +629,28 @@ export default function ReportsPage() {
   /* ===================== UI ===================== */
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="w-full min-w-0">
 
       {/* HEADER */}
 
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+      <header className="border-b-2 border-[#0a1f44]">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 pb-4">
 
           <div className="flex items-center gap-3">
-            <FileText className="h-6 w-6 text-blue-600" />
+            <FileText className="h-6 w-6 text-emerald-700" />
             <div>
-              <h1 className="text-lg font-semibold">Compliance Reports</h1>
+              <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Reports</h1>
               <p className="text-xs text-gray-500">
-                Create and approve compliance snapshots
+                {tab === "business"
+                  ? "Labor, revenue, cost, profit, pipeline and exports"
+                  : role === "manager"
+                    ? "Showing reports you generated. Create and approve compliance snapshots."
+                    : "Create and approve compliance snapshots"}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          {tab === "compliance" && (<div className="flex items-center gap-2">
 
           {/* Create Report */}
 
@@ -602,7 +670,7 @@ export default function ReportsPage() {
             <button
               onClick={handleGenerate}
               disabled={generating}
-              className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white"
+              className="flex items-center gap-2 rounded-lg bg-[#0a1f44] px-3 py-2 text-sm text-white"
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -643,14 +711,29 @@ export default function ReportsPage() {
             PDF
           </button>
 
-        </div>
+        </div>)}
 
         </div>
       </header>
 
+      <div className="w-full min-w-0 pt-6">
+        <div role="tablist" aria-label="Report type" className="flex flex-wrap gap-2">
+          {([["business", "Business Reports"], ["compliance", "Compliance"]] as const).map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold ${tab === k ? "bg-[#0a1f44] text-white" : "border border-gray-400"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === "business" && role && (
+          <div className="py-6"><BusinessReports role={role} userId={userId} /></div>
+        )}
+      </div>
+
       {/* REPORT LIST */}
 
-      <div className="mx-auto max-w-7xl space-y-6 px-6 py-8">
+      {tab === "compliance" && (
+      <div className="w-full min-w-0 space-y-6 py-6">
       
       <div className="grid grid-cols-4 gap-4">
 
@@ -714,6 +797,12 @@ export default function ReportsPage() {
 
                     <div className="text-xs text-gray-500">
                       {new Date(r.created_at).toLocaleString()}
+                      {r.generated_by && (
+                        <> • Generated by {names[r.generated_by] ?? "team member"}</>
+                      )}
+                      {r.approved_by && (
+                        <> • Approved by {names[r.approved_by] ?? "team member"}</>
+                      )}
                     </div>
 
                   </div>
@@ -767,6 +856,7 @@ export default function ReportsPage() {
         )}
 
       </div>
+      )}
     </div>
   );
 }

@@ -15,13 +15,20 @@ async function handle(req: NextRequest) {
     {
       requireCaptcha: false,     // internal admin tool — no captcha
       requireOrg: false,         // platform-level
-      requiredRoles: [],         // gate with isPlatformAdmin only
+      requiredRoles: [],         // gated below (platform or org audit roles)
       logCaptcha: false,
     },
-    async ({ supabase, isPlatformAdmin }) => {
-      if (!isPlatformAdmin) {
+    async ({ supabase, isPlatformAdmin, profile }) => {
+      // Nav promises Audit Logs to owner/admin/auditor, but this route
+      // was platform-admin only (and audit_logs RLS was manager-wide).
+      // Now: platform admin sees all; owner/admin/auditor see only
+      // their own org (query scoped below + RLS in migration 0030).
+      const orgAuditRole =
+        profile?.org_id &&
+        ["owner", "admin", "auditor"].includes(profile?.role ?? "");
+      if (!isPlatformAdmin && !orgAuditRole) {
         return NextResponse.json(
-          { error: "Platform admin access required" },
+          { error: "Audit log access required" },
           { status: 403 }
         );
       }
@@ -42,6 +49,7 @@ async function handle(req: NextRequest) {
         .from("audit_logs")
         .select("*", { count: "exact" })
         .order("created_at", { ascending: false });
+      if (!isPlatformAdmin) query = query.eq("org_id", profile.org_id as string);
 
       if (actor) {
         // Never interpolate raw input into a PostgREST or() filter string.
@@ -59,12 +67,33 @@ async function handle(req: NextRequest) {
         return NextResponse.json({ error: "Request failed" }, { status: 400 });
       }
 
+      // 0034: auditor sees actions, not dollars — strip amount-bearing
+      // keys from metadata/old/new data (admins keep full rows).
+      const redact = (v: unknown): unknown => {
+        if (Array.isArray(v)) return v.map(redact);
+        if (v && typeof v === "object") {
+          return Object.fromEntries(
+            Object.entries(v as Record<string, unknown>)
+              .filter(([k]) => !/amount|price|total|budget|cost|payout|profit|value_cents|balance/i.test(k))
+              .map(([k, val]) => [k, redact(val)])
+          );
+        }
+        return v;
+      };
+      const logs = (!isPlatformAdmin && profile?.role === "auditor")
+        ? (data ?? []).map((row: Record<string, unknown>) => ({
+            ...row,
+            metadata: redact(row.metadata),
+            old_data: redact(row.old_data),
+            new_data: redact(row.new_data),
+          }))
+        : (data ?? []);
       return NextResponse.json({
         ok: true,
         total: count ?? 0,
         limit,
         offset,
-        logs: data ?? [],
+        logs,
       });
     }
   );

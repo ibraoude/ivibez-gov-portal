@@ -80,6 +80,11 @@ export async function POST(
       organizationId: row.organization_id ?? null,
       sentBy: user.id,
       sentByEmail: user.email ?? null,
+      // Carry the original record link (0029) onto the re-send row.
+      relatedType: row.related_type ?? null,
+      relatedId: row.related_id ?? null,
+      crmContactId: row.crm_contact_id ?? null,
+      recipientProfileId: row.recipient_profile_id ?? null,
     });
 
     console.log(

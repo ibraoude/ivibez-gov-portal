@@ -75,7 +75,7 @@ export default function ContractTimeline({
                     completed
                       ? "bg-green-700 border-green-700 text-white"
                       : current
-                      ? "bg-blue-600 border-blue-600 text-white"
+                      ? "bg-[#0a1f44] border-emerald-700 text-white"
                       : "bg-gray-200 border-gray-500 text-gray-500 dark:bg-white/10 dark:border-white/20"
                   }`}
                 >
@@ -88,7 +88,7 @@ export default function ContractTimeline({
                     completed
                       ? "text-green-700 dark:text-green-400"
                       : current
-                      ? "text-blue-700 dark:text-blue-400"
+                      ? "text-emerald-700 dark:text-emerald-300"
                       : "text-gray-500"
                   }`}
                 >

@@ -58,10 +58,13 @@ export async function GET(
     {
       requireCaptcha: false,
       requireOrg: true,
-      requiredRoles: ["owner", "admin", "manager", "auditor"], // was []: any org member could download full snapshot
+      // Admin: any org report. Manager/auditor: own-generated only
+      // (checked below + reports RLS). Member/viewer: none — snapshots
+      // carry contract amounts.
+      requiredRoles: ["owner", "admin", "manager", "auditor"],
       logCaptcha: false,
     },
-    async ({ supabase, profile, user }) => {
+    async ({ supabase, profile, user, isPlatformAdmin }) => {
 
       const reportId = id;
 
@@ -87,12 +90,18 @@ export async function GET(
       // Fetch the report with org isolation
       const { data: report, error: fetchErr } = await supabase
         .from("reports")
-        .select("id, report_type, contract_count, status, checksum, approved_at, approved_by, created_at, snapshot, org_id")
+        .select("id, report_type, contract_count, status, checksum, approved_at, approved_by, created_at, snapshot, org_id, generated_by")
         .eq("id", reportId)
         .eq("org_id", orgId)
         .single();
 
       if (fetchErr || !report) {
+        return NextResponse.json({ error: "Report not found" }, { status: 404 });
+      }
+
+      const isAdmin =
+        isPlatformAdmin || ["owner", "admin"].includes(profile.role ?? "");
+      if (!isAdmin && report.generated_by !== user.id) {
         return NextResponse.json({ error: "Report not found" }, { status: 404 });
       }
 

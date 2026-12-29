@@ -84,7 +84,7 @@ export default function VendorSubmissions({
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`View file for ${s.description ?? "completion submission"} (opens in new tab)`}
-              className="inline-flex min-h-6 items-center text-blue-700 text-sm underline"
+              className="inline-flex min-h-6 items-center text-emerald-700 text-sm underline"
             >
               View File
             </a>

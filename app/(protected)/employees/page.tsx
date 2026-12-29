@@ -3,11 +3,15 @@
 // Employees: admin create, role, 1099/W2 toggle, timesheets, pay runs.
 // Timesheet entry uses the shared calendar (month + week views, no future
 // dates); the approval table below keeps the no-self-approval rule.
-// Pay rates live in employee_pay — RLS owner/admin ONLY. Managers see the
-// roster without rates; employees see only their own record/timesheets.
+// Visibility (0016): the roster is owner/admin ONLY — manager/member get an
+// access message (no roster, no employee count, no other people's PII/pay)
+// and no roster data is queried for them. Pay rates live in employee_pay —
+// RLS owner/admin ONLY. Linked profile names/photos come from
+// profiles_directory (no email/phone).
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGreen, btnGhost, card,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
@@ -18,6 +22,7 @@ import TimesheetCalendar, {
 } from "@/app/components/backoffice/TimesheetCalendar";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
 import { displayName, hasRealName, type NameLike } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 type Employee = {
   id: string; full_name: string; email: string | null; phone: string | null;
@@ -37,7 +42,10 @@ type Payment = {
 };
 
 export default function EmployeesPage() {
+  const router = useRouter();
   const { profile, loading } = useProfile();
+  const [openTsId, setOpenTsId] = useState<string | null>(null);
+  const [openPayId, setOpenPayId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   // profile_id -> profiles.avatar_url (storage path or legacy http link)
   const [photos, setPhotos] = useState<Record<string, string | null>>({});
@@ -55,55 +63,92 @@ export default function EmployeesPage() {
   const [tsStatusFilter, setTsStatusFilter] = useState("");
   const [payForm, setPayForm] = useState({ employee_id: "", period_start: "", period_end: "", hours: "", gross_amount: "", method: "" });
 
-  const load = useCallback(async () => {
-    const [e, t, p] = await Promise.all([
-      supabase.from("employees").select("*").order("full_name"),
-      supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
-      supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
-    ]);
-    if (e.error) setError(e.error.message); else { setEmployees(e.data ?? []); setError(""); }
-    // Profile photos, fetched separately: before migration 0008 the
-    // avatar_url column may not exist — then initials avatars show.
-    const profileIds = (e.data ?? [])
-      .map((r: Employee) => r.profile_id)
-      .filter((id: string | null): id is string => Boolean(id));
-    if (profileIds.length > 0) {
-      const [{ data: profs }, { data: nameRows }] = await Promise.all([
-        supabase.from("profiles").select("id, avatar_url").in("id", profileIds),
-        supabase.from("profiles")
-          .select("id, first_name, last_name, full_name, email")
-          .in("id", profileIds),
+  const isAdmin = Boolean(profile?.isAdmin);
+  const profileId = profile?.id ?? null;
+  const loadingRef = useRef(false);
+  const load = useCallback(async (attempt = 0): Promise<void> => {
+    if (!isAdmin || loadingRef.current) return; // roster admin-only; no overlap
+    loadingRef.current = true;
+    try {
+      const [e, t, p] = await Promise.all([
+        supabase.from("employees").select("*").order("full_name"),
+        supabase.from("timesheets").select("*").order("work_date", { ascending: false }).limit(100),
+        supabase.from("employee_payments").select("*").order("created_at", { ascending: false }).limit(50),
       ]);
-      const map: Record<string, string | null> = {};
-      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
-        map[p.id] = p.avatar_url;
-      });
-      setPhotos(map);
-      const names: Record<string, NameLike> = {};
-      (nameRows ?? []).forEach((p: { id: string } & NonNullable<NameLike>) => {
-        names[p.id] = p;
-      });
-      setProfileNames(names);
-    } else {
-      setPhotos({});
-      setProfileNames({});
+      const firstError = e.error ?? t.error ?? p.error;
+      if (firstError) throw firstError;
+      setEmployees(e.data ?? []);
+      setTimesheets(t.data ?? []);
+      setPayments(p.data ?? []);
+      setError("");
+      // Linked profile names/photos. profiles_directory (0016) first;
+      // fall back to profiles so names still show pre-0016.
+      const profileIds = (e.data ?? [])
+        .map((r: Employee) => r.profile_id)
+        .filter((id: string | null): id is string => Boolean(id));
+      if (profileIds.length > 0) {
+        let { data: nameRows, error: nameErr } = await supabase
+          .from("profiles_directory")
+          .select("id, first_name, last_name, full_name, avatar_url")
+          .in("id", profileIds);
+        if (nameErr || !nameRows?.length) {
+          const fb = await supabase
+            .from("profiles")
+            .select("id, first_name, last_name, full_name, avatar_url")
+            .in("id", profileIds);
+          if (!fb.error && fb.data?.length) nameRows = fb.data;
+        }
+        const map: Record<string, string | null> = {};
+        const names: Record<string, NameLike> = {};
+        (nameRows ?? []).forEach(
+          (r: { id: string; avatar_url: string | null } & NonNullable<NameLike>) => {
+            map[r.id] = r.avatar_url;
+            names[r.id] = r;
+          }
+        );
+        setPhotos(map);
+        setProfileNames(names);
+      } else {
+        setPhotos({});
+        setProfileNames({});
+      }
+      const { data: payRows } = await supabase.from("employee_pay").select("*");
+      const payMap: Record<string, Pay> = {};
+      (payRows ?? []).forEach((r: Pay) => { payMap[r.employee_id] = r; });
+      setPay(payMap);
+    } catch (err) {
+      // Network hiccup ("TypeError: Failed to fetch"): retry with backoff,
+      // keep showing last good data, never raw-error banner / flicker.
+      const msg = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
+      const isNetwork = /failed to fetch|network|fetch/i.test(msg);
+      loadingRef.current = false;
+      if (isNetwork && attempt < 2) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2000));
+        return load(attempt + 1);
+      }
+      setError(isNetwork
+        ? "Connection hiccup — showing last loaded data. Check your connection and refresh."
+        : msg);
+      return;
+    } finally {
+      loadingRef.current = false;
     }
-    if (!t.error) setTimesheets(t.data ?? []);
-    if (!p.error) setPayments(p.data ?? []);
-    if (profile?.isAdmin) {
-      const { data } = await supabase.from("employee_pay").select("*");
-      const map: Record<string, Pay> = {};
-      (data ?? []).forEach((r: Pay) => { map[r.employee_id] = r; });
-      setPay(map);
-    }
-  }, [profile?.isAdmin]);
+  }, [isAdmin]);
 
-  useEffect(() => { if (profile) load(); }, [profile, load]);
+  // Depend on stable primitives only — never the profile object identity.
+  useEffect(() => { if (profileId && isAdmin) load(); }, [profileId, isAdmin, load]);
 
   // Actual full name from the linked profile when known.
   const empName = (e: Employee) => {
     const linked = e.profile_id ? profileNames[e.profile_id] : null;
-    return hasRealName(linked) ? displayName(linked) : displayName(e, "—");
+    if (hasRealName(linked)) return displayName(linked);
+    // Own employee record: use my profile name even if the employee row
+    // was created with the email prefix ("iedou") as its name.
+    const isSelf =
+      (e.profile_id && e.profile_id === profile?.id) ||
+      (e.email && profile?.email && e.email.toLowerCase() === profile.email.toLowerCase());
+    if (isSelf && profile && hasRealName(profile)) return profile.displayName;
+    return displayName(e, "—");
   };
   const nameOf = (id: string | null) => {
     const e = employees.find((x) => x.id === id);
@@ -113,8 +158,28 @@ export default function EmployeesPage() {
   async function addEmployee(ev: React.FormEvent) {
     ev.preventDefault();
     if (!profile?.org_id) { setError("Your account has no organization yet."); return; }
+    // Identity link: an invited member already has a login; adding the
+    // roster row without profile_id left two unlinked halves (My Work
+    // found nothing). Link by exact same-org profile email, and refuse
+    // a duplicate roster row for the same email/profile.
+    const email = form.email.trim().toLowerCase();
+    let profileId: string | null = null;
+    if (email) {
+      const esc = email.replace(/[%_\\]/g, "\\$&");
+      const { data: dup } = await supabase.from("employees").select("id, full_name")
+        .eq("org_id", profile.org_id).ilike("email", esc).limit(1).maybeSingle();
+      if (dup) { setError(`An employee record already exists for ${email} (${dup.full_name}). Link or edit that record instead.`); return; }
+      const { data: match } = await supabase.from("profiles").select("id")
+        .eq("org_id", profile.org_id).ilike("email", esc).limit(1).maybeSingle();
+      if (match?.id) {
+        const { data: linked } = await supabase.from("employees").select("id")
+          .eq("profile_id", match.id).limit(1).maybeSingle();
+        if (linked) { setError("That login already has an employee record."); return; }
+        profileId = match.id;
+      }
+    }
     const { data, error: err } = await supabase.from("employees").insert({
-      org_id: profile.org_id, full_name: form.full_name.trim(), email: form.email || null,
+      org_id: profile.org_id, profile_id: profileId, full_name: form.full_name.trim(), email: form.email || null,
       phone: form.phone || null, job_title: form.job_title || null, role: form.role,
       employment_type: form.employment_type, start_date: form.start_date || null,
       created_by: profile.id,
@@ -131,23 +196,6 @@ export default function EmployeesPage() {
     load();
   }
 
-  async function toggleType(e: Employee) {
-    const next = e.employment_type === "1099" ? "W2" : "1099";
-    const { error: err } = await supabase.from("employees").update({ employment_type: next }).eq("id", e.id);
-    if (err) setError(err.message); else load();
-  }
-
-  async function setPayRate(e: Employee) {
-    const current = pay[e.id]?.pay_rate ?? "";
-    const value = window.prompt(`Pay rate for ${empName(e)} (admin-only, $/hour unless changed in DB pay_type)`, String(current));
-    if (value === null || !profile) return;
-    const { error: err } = await supabase.from("employee_pay").upsert({
-      employee_id: e.id, org_id: profile.org_id,
-      pay_rate: value ? Number(value) : null, pay_type: pay[e.id]?.pay_type ?? "hourly",
-      updated_by: profile.id,
-    });
-    if (err) setError(err.message); else load();
-  }
 
   async function addTimesheet(ev: React.FormEvent) {
     ev.preventDefault();
@@ -185,7 +233,12 @@ export default function EmployeesPage() {
     const { error: err } = await supabase.from("timesheets").update({
       status, approved_by: profile.id, approved_at: new Date().toISOString(),
     }).eq("id", t.id);
-    if (err) setError(err.message); else load();
+    if (err) setError(err.message);
+    else {
+      // Email the employee the decision (hours only, never pay).
+      notifyStatusEmail("timesheet", t.id);
+      load();
+    }
   }
 
   async function addPayment(ev: React.FormEvent) {
@@ -210,6 +263,29 @@ export default function EmployeesPage() {
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
+
+  if (!profile?.isAdmin) {
+    return (
+      <div className="w-full min-w-0">
+        <PageHeader title="Employees" />
+        <div className={card}>
+          <p className="text-sm text-slate-600">
+            The employee roster is available to owner/admin accounts only.
+            Your own profile, timesheet, and payments are in My Work.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-2">
+            <Link href="/settings/profile" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+              My Profile
+            </Link>
+            <Link href="/my-work" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+              My Work
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const active = employees.filter((e) => e.status === "active");
   // Approval queue excludes your own entries (no self-approval).
   const isOwnTs = (t: Timesheet) =>
@@ -255,8 +331,8 @@ export default function EmployeesPage() {
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-7xl">
-      <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Pay rates are visible to owner/admin only." />
+    <div className="w-full min-w-0">
+      <PageHeader title="Employees" sub="Roster, 1099/W2, timesheets and pay. Owner/admin only." />
       <p className="mb-6 flex flex-wrap gap-2">
         <Link href="/my-work" className={btnGhost}>My Work (my timesheet)</Link>
         <Link href="/expenses" className={btnGhost}>Expenses</Link>
@@ -279,11 +355,12 @@ export default function EmployeesPage() {
                   <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Role</th>
                   <th scope="col" className="px-4 py-3">Type</th>
                   {profile?.isAdmin && <th scope="col" className="px-4 py-3">Pay rate (admin only)</th>}
-                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                  <th scope="col" className="px-4 py-3">Status</th>
                 </tr></thead>
                 <tbody>
                   {employees.map((e) => (
-                    <tr key={e.id} className="border-b">
+                    <tr key={e.id} onClick={() => router.push(`/employees/${e.id}`)}
+                      className="cursor-pointer border-b hover:bg-emerald-50/50">
                       <td className="px-4 py-3">
                         <Link
                           href={`/employees/${e.id}`}
@@ -308,26 +385,6 @@ export default function EmployeesPage() {
                         </td>
                       )}
                       <td className="px-4 py-3"><Badge text={e.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        <span className="flex flex-wrap justify-end gap-2">
-                          <Link
-                            href={`/employees/${e.id}`}
-                            className={`${btnGhost} inline-flex min-h-11 items-center`}
-                            aria-label={`View profile for ${empName(e)}`}
-                          >
-                            View profile
-                          </Link>
-                          {profile?.isAdmin && (
-                            <>
-                            
-                            <button className={btnGhost} aria-label={`Switch ${empName(e)} to ${e.employment_type === "1099" ? "W2" : "1099"}`} onClick={() => toggleType(e)}>
-                              Switch to {e.employment_type === "1099" ? "W2" : "1099"}
-                            </button>
-                            <button className={btnGhost} aria-label={`Set pay rate for ${empName(e)}`} onClick={() => setPayRate(e)}>Pay rate</button>
-                            </>
-                          )}
-                        </span>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -376,12 +433,19 @@ export default function EmployeesPage() {
                   <th scope="col" className="px-4 py-3">Date</th><th scope="col" className="px-4 py-3">Employee</th>
                   <th scope="col" className="px-4 py-3">Type</th>
                   <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Notes</th>
-                  <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                  <th scope="col" className="px-4 py-3">Status</th>
                 </tr></thead>
                 <tbody>
                   {shownTimesheets.map((t) => (
-                    <tr key={t.id} className="border-b">
-                      <td className="px-4 py-3">{fmtDate(t.work_date)}{t.work_date > today && (
+                    <Fragment key={t.id}>
+                    <tr onClick={() => setOpenTsId(openTsId === t.id ? null : t.id)}
+                      className={`cursor-pointer border-b hover:bg-emerald-50/50 ${openTsId === t.id ? "bg-emerald-50" : ""}`}>
+                      <td className="px-4 py-3">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenTsId(openTsId === t.id ? null : t.id); }}
+                          aria-expanded={openTsId === t.id}
+                          aria-label={`Open timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`}
+                          className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">{fmtDate(t.work_date)}</button>
+                        {t.work_date > today && (
                         <span className="block text-xs font-semibold text-cyan-800">Ahead (PTO/Holiday)</span>
                       )}</td>
                       <td className="px-4 py-3">{nameOf(t.employee_id)}</td>
@@ -393,19 +457,28 @@ export default function EmployeesPage() {
                       <td className="px-4 py-3">{t.hours}</td>
                       <td className="px-4 py-3 text-slate-500">{t.description ?? "—"}</td>
                       <td className="px-4 py-3"><Badge text={t.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        {profile?.isManager && t.status === "submitted" && (
-                          isOwnTs(t) ? (
-                            <span className="text-xs text-slate-500">Yours — another admin must approve</span>
-                          ) : (
-                            <span className="flex justify-end gap-2">
-                              <button className={`${btnGhost} min-h-11`} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
-                              <button className={`${btnGhost} min-h-11`} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
-                            </span>
-                          )
-                        )}
-                      </td>
                     </tr>
+                    {openTsId === t.id && (
+                      <tr key={`${t.id}-detail`} className="border-b bg-slate-50">
+                        <td colSpan={6} className="px-4 py-3">
+                          <p className="text-sm text-slate-600">
+                            {nameOf(t.employee_id)} · {fmtDate(t.work_date)} · {t.hours} hrs · {ENTRY_TYPE_META[entryTypeOf(t)].label}
+                            {t.description ? ` · ${t.description}` : ""}
+                          </p>
+                          {profile?.isManager && t.status === "submitted" && (
+                            isOwnTs(t) ? (
+                              <p className="mt-2 text-xs text-slate-500">Yours — another admin must approve</p>
+                            ) : (
+                              <p className="mt-2 flex flex-wrap gap-2">
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Approve timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "approved")}>Approve</button>
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Reject timesheet for ${nameOf(t.employee_id)} on ${fmtDate(t.work_date)}`} onClick={() => reviewTimesheet(t, "rejected")}>Reject</button>
+                              </p>
+                            )
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -420,20 +493,39 @@ export default function EmployeesPage() {
                   <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <th scope="col" className="px-4 py-3">Employee</th><th scope="col" className="px-4 py-3">Period</th>
                     <th scope="col" className="px-4 py-3">Hours</th><th scope="col" className="px-4 py-3">Gross</th>
-                    <th scope="col" className="px-4 py-3">Status</th><th scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
+                    <th scope="col" className="px-4 py-3">Status</th>
                   </tr></thead>
                   <tbody>
                     {payments.map((p) => (
-                      <tr key={p.id} className="border-b">
-                        <td className="px-4 py-3">{nameOf(p.employee_id)}</td>
+                      <Fragment key={p.id}>
+                      <tr onClick={() => setOpenPayId(openPayId === p.id ? null : p.id)}
+                        className={`cursor-pointer border-b hover:bg-emerald-50/50 ${openPayId === p.id ? "bg-emerald-50" : ""}`}>
+                        <td className="px-4 py-3">
+                          <button type="button" onClick={(e) => { e.stopPropagation(); setOpenPayId(openPayId === p.id ? null : p.id); }}
+                            aria-expanded={openPayId === p.id}
+                            aria-label={`Open pay run for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`}
+                            className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">{nameOf(p.employee_id)}</button>
+                        </td>
                         <td className="px-4 py-3">{fmtDate(p.period_start)} – {fmtDate(p.period_end)}</td>
                         <td className="px-4 py-3">{p.hours ?? "—"}</td>
                         <td className="px-4 py-3">{money(p.gross_amount)}</td>
                         <td className="px-4 py-3"><Badge text={p.status} /></td>
-                        <td className="px-4 py-3 text-right">
-                          {p.status === "pending" && <button className={btnGhost} aria-label={`Mark pay run paid for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`} onClick={() => markPaid(p)}>Mark paid</button>}
-                        </td>
                       </tr>
+                      {openPayId === p.id && (
+                        <tr key={`${p.id}-detail`} className="border-b bg-slate-50">
+                          <td colSpan={5} className="px-4 py-3">
+                            <p className="text-sm text-slate-600">
+                              {nameOf(p.employee_id)} · {fmtDate(p.period_start)} – {fmtDate(p.period_end)} · {money(p.gross_amount)} gross
+                            </p>
+                            {p.status === "pending" && (
+                              <p className="mt-2">
+                                <button className={`${btnGhost} min-h-11`} aria-label={`Mark pay run paid for ${nameOf(p.employee_id)}, ${fmtDate(p.period_start)} to ${fmtDate(p.period_end)}`} onClick={() => markPaid(p)}>Mark paid</button>
+                              </p>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>

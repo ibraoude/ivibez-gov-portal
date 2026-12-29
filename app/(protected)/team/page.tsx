@@ -1,11 +1,16 @@
 "use client";
 
 // Team: org members + pending invitations.
-// Owner/admin only can invite (direct invitations insert) and revoke (0015);
-// everyone else in the org gets a read-only list. RLS enforces the same.
+// Visibility (0016): owner/admin see the full list (incl. email) and can
+// invite/revoke. Manager/member get a directory-only list from
+// profiles_directory — names, roles, avatars; no email/phone/address, no
+// member count, and only their own profile is linked (detail is
+// self/admin-only). Invitations (which carry email addresses) are queried
+// for admin only. RLS enforces the same server-side.
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   supabase, useProfile, input, label, btnPrimary, btnGhost, card,
   PageHeader, Badge, Empty, ErrorNote, fmtDate,
@@ -39,7 +44,9 @@ function inviteStatus(r: Invite) {
 }
 
 export default function TeamPage() {
+  const router = useRouter();
   const { profile, loading } = useProfile();
+  const [openInviteId, setOpenInviteId] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [email, setEmail] = useState("");
@@ -55,28 +62,32 @@ export default function TeamPage() {
 
   const load = useCallback(async () => {
     if (!profile?.org_id) { setLoaded(true); return; }
-    const { data, error: err } = await supabase
-      .from("profiles")
-      .select("id,full_name,first_name,last_name,email,role")
-      .eq("org_id", profile.org_id)
-      .order("full_name", { ascending: true });
-    if (err) setError(err.message);
-    else {
-      // Photos fetched separately: before migration 0008 avatar_url may
-      // not exist — then initials avatars show.
-      const rows = (data ?? []) as Member[];
-      const { data: profs } = await supabase
+    if (profile.isAdmin) {
+      const { data, error: err } = await supabase
         .from("profiles")
-        .select("id, avatar_url")
-        .eq("org_id", profile.org_id);
-      const photos: Record<string, string | null> = {};
-      (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
-        photos[p.id] = p.avatar_url;
-      });
-      setMembers(rows.map((m) => ({ ...m, avatar_url: photos[m.id] ?? null })));
+        .select("id,full_name,first_name,last_name,email,role")
+        .eq("org_id", profile.org_id)
+        .order("full_name", { ascending: true });
+      if (err) setError(err.message);
+      else {
+        const rows = (data ?? []) as Member[];
+        const { data: profs } = await supabase
+          .from("profiles_directory")
+          .select("id, avatar_url")
+          .eq("org_id", profile.org_id);
+        const photos: Record<string, string | null> = {};
+        (profs ?? []).forEach((p: { id: string; avatar_url: string | null }) => {
+          photos[p.id] = p.avatar_url;
+        });
+        setMembers(rows.map((m) => ({ ...m, avatar_url: photos[m.id] ?? null })));
+      }
     }
+    // Non-admins get no roster at all: nav is owner/admin only, and
+    // employees must not see other people's PII or the headcount,
+    // clients/vendors only their own records. (profiles_directory
+    // itself is staff-scoped in migration 0030.)
 
-    if (profile.isManager) {
+    if (profile.isAdmin) {
       const { data: inv, error: invErr } = await supabase
         .from("invitations")
         .select("id,email,role,created_at,expires_at,accepted_at,revoked_at")
@@ -166,9 +177,22 @@ export default function TeamPage() {
 
   if (loading || !loaded) return <p className="p-8 text-slate-500">Loading…</p>;
 
+  if (profile && !canManage) {
+    return (
+      <div className="w-full min-w-0">
+        <PageHeader title="Team" />
+        <div className={card}>
+          <p className="text-sm text-slate-600">
+            The team roster is owner/admin only. Your own profile is under My Profile.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!profile?.org_id) {
     return (
-      <div className="mx-auto max-w-4xl">
+      <div className="w-full min-w-0">
         <PageHeader title="Team" />
         <div className={card}>
           <p className="text-sm text-slate-600">
@@ -181,11 +205,24 @@ export default function TeamPage() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="w-full min-w-0">
       <PageHeader
         title="Team"
-        sub={canManage ? "Invite people and manage pending invitations." : "People in your organization."}
+        sub="People in your organization. Select a person to open their profile; invite people and manage pending invitations below."
       />
+      {canManage && (
+        <p className="mb-6 flex flex-wrap gap-2">
+          <Link href="/dashboard/members" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+            Roles &amp; member removal
+          </Link>
+          <Link href="/settings/users" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+            Edit user profiles
+          </Link>
+          <Link href="/invitations" className={`${btnGhost} inline-flex min-h-11 items-center`}>
+            Invitation management (resend / export)
+          </Link>
+        </p>
+      )}
       <ErrorNote error={error} />
       {notice && (
         <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
@@ -232,31 +269,47 @@ export default function TeamPage() {
 
       <section aria-labelledby="team-members" className={`${card} mb-6 p-0`}>
         <h2 id="team-members" className="px-5 pt-5 text-lg font-bold text-[#0a1f44]">
-          Members ({members.length})
+          Members{canManage ? ` (${members.length})` : ""}
         </h2>
         {members.length === 0 ? (
           <Empty text="No members found in your organization." />
         ) : (
           <ul className="mt-3 divide-y">
-            {members.map((m) => (
-              <li key={m.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
-                <Link
-                  href={`/team/${m.id}`}
-                  className="flex min-h-11 items-center gap-3"
-                  aria-label={`Open profile for ${displayName(m, "team member")}`}
-                >
+            {members.map((m) => {
+              // Detail pages are self/admin-only; other people's names are
+              // plain text for manager/member.
+              const canOpen = canManage || m.id === profile.id;
+              const identity = (
+                <>
                   <Avatar name={displayName(m)} photo={m.avatar_url} />
-                  <span className="font-semibold text-[#0a1f44] underline">
+                  <span className={`font-semibold text-[#0a1f44] ${canOpen ? "underline" : ""}`}>
                     {displayName(m, "Unnamed member")}
                   </span>
-                </Link>
-                {m.role && <Badge text={m.role} />}
-                {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
-                {hasRealName(m) && m.email && (
-                  <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
-                )}
-              </li>
-            ))}
+                </>
+              );
+              return (
+                <li key={m.id}
+                  onClick={canOpen ? () => router.push(`/team/${m.id}`) : undefined}
+                  className={`flex flex-wrap items-center gap-3 px-5 py-4 ${canOpen ? "cursor-pointer hover:bg-emerald-50/50" : ""}`}>
+                  {canOpen ? (
+                    <Link
+                      href={`/team/${m.id}`}
+                      className="flex min-h-11 items-center gap-3"
+                      aria-label={`Open profile for ${displayName(m, "team member")}`}
+                    >
+                      {identity}
+                    </Link>
+                  ) : (
+                    <span className="flex min-h-11 items-center gap-3">{identity}</span>
+                  )}
+                  {m.role && <Badge text={m.role} />}
+                  {m.id === profile.id && <span className="text-xs text-slate-500">(you)</span>}
+                  {canManage && hasRealName(m) && m.email && (
+                    <span className="ml-auto truncate text-sm text-slate-500">{m.email}</span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -272,24 +325,47 @@ export default function TeamPage() {
             <ul className="mt-3 divide-y">
               {invites.map((inv) => {
                 const status = inviteStatus(inv);
+                const open = openInviteId === inv.id;
                 return (
-                  <li key={inv.id} className="flex flex-wrap items-center gap-2 px-5 py-4">
-                    <span className="font-semibold text-[#0a1f44]">{inv.email}</span>
-                    <Badge text={inv.role} />
-                    <Badge text={status} />
-                    <span className="text-xs text-slate-500">
-                      {fmtDate(inv.created_at)}
-                      {inv.expires_at ? ` · expires ${fmtDate(inv.expires_at)}` : ""}
-                    </span>
-                    {status === "pending" && (
-                      <button
-                        type="button"
-                        onClick={() => revoke(inv)}
-                        disabled={revokingId === inv.id}
-                        className={`${btnGhost} ml-auto min-h-11`}
-                      >
-                        {revokingId === inv.id ? "Revoking…" : "Revoke"}
+                  <li key={inv.id}>
+                    <div
+                      onClick={() => setOpenInviteId(open ? null : inv.id)}
+                      className={`flex cursor-pointer flex-wrap items-center gap-2 px-5 py-4 hover:bg-emerald-50/50 ${open ? "bg-emerald-50" : ""}`}
+                    >
+                      <button type="button"
+                        onClick={(e) => { e.stopPropagation(); setOpenInviteId(open ? null : inv.id); }}
+                        aria-expanded={open}
+                        aria-label={`Open invitation for ${inv.email}`}
+                        className="min-h-6 text-left font-semibold text-[#0a1f44] hover:underline">
+                        {inv.email}
                       </button>
+                      <Badge text={inv.role} />
+                      <Badge text={status} />
+                      <span className="text-xs text-slate-500">
+                        {fmtDate(inv.created_at)}
+                        {inv.expires_at ? ` · expires ${fmtDate(inv.expires_at)}` : ""}
+                      </span>
+                    </div>
+                    {open && (
+                      <div className="border-t border-slate-100 bg-slate-50 px-5 py-3">
+                        <p className="text-sm text-slate-600">
+                          Invitation for {inv.email} as {inv.role} — {status}
+                          {inv.expires_at ? `, expires ${fmtDate(inv.expires_at)}` : ""}.
+                          Resend and export are in Invitation management.
+                        </p>
+                        {status === "pending" && (
+                          <p className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() => revoke(inv)}
+                              disabled={revokingId === inv.id}
+                              className={`${btnGhost} min-h-11`}
+                            >
+                              {revokingId === inv.id ? "Revoking…" : "Revoke invitation"}
+                            </button>
+                          </p>
+                        )}
+                      </div>
                     )}
                   </li>
                 );

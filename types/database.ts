@@ -751,6 +751,13 @@ export type Database = {
           tracking_id: string
           updated_at: string | null
           vendor_id: string | null
+          contractor_id: string | null
+          entity_name: string | null
+          entity_type: string | null
+          location: string | null
+          payment_terms: string | null
+          source_crm_contact_id: string | null
+          source_proposal_id: string | null
         }
         Insert: {
           admin_reviewed_at?: string | null
@@ -763,7 +770,7 @@ export type Database = {
           client_id?: string | null
           completion_status?: string | null
           contract_description?: string | null
-          contract_number: string
+          contract_number?: string | null
           created_at?: string | null
           deliverables_submitted?: boolean | null
           description?: string | null
@@ -792,6 +799,13 @@ export type Database = {
           tracking_id: string
           updated_at?: string | null
           vendor_id?: string | null
+          contractor_id?: string | null
+          entity_name?: string | null
+          entity_type?: string | null
+          location?: string | null
+          payment_terms?: string | null
+          source_crm_contact_id?: string | null
+          source_proposal_id?: string | null
         }
         Update: {
           admin_reviewed_at?: string | null
@@ -833,6 +847,13 @@ export type Database = {
           tracking_id?: string
           updated_at?: string | null
           vendor_id?: string | null
+          contractor_id?: string | null
+          entity_name?: string | null
+          entity_type?: string | null
+          location?: string | null
+          payment_terms?: string | null
+          source_crm_contact_id?: string | null
+          source_proposal_id?: string | null
         }
         Relationships: [
           {
@@ -1651,7 +1672,52 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      // 0016 visibility views (hand-added; regenerate types after applying
+      // 0016 in Supabase). contracts_visible carries every contracts column
+      // (final_amount masked to null for member/auditor/viewer) and is
+      // write-through via INSTEAD OF triggers, so Insert/Update mirror the
+      // base table. profiles_directory is read-only name/role/avatar.
+      contracts_visible: {
+        Row: Database["public"]["Tables"]["contracts"]["Row"]
+        Insert: Database["public"]["Tables"]["contracts"]["Insert"]
+        Update: Database["public"]["Tables"]["contracts"]["Update"]
+        Relationships: []
+      }
+      service_requests_visible: {
+        Row: Database["public"]["Tables"]["service_requests"]["Row"] & {
+          assigned_to: string | null
+          gov_entity_type: string | null
+          gov_entity_name: string | null
+          solicitation_number: string | null
+        }
+        Insert: Database["public"]["Tables"]["service_requests"]["Insert"] & {
+          assigned_to?: string | null
+          gov_entity_type?: string | null
+          gov_entity_name?: string | null
+          solicitation_number?: string | null
+        }
+        Update: Database["public"]["Tables"]["service_requests"]["Update"] & {
+          assigned_to?: string | null
+          gov_entity_type?: string | null
+          gov_entity_name?: string | null
+          solicitation_number?: string | null
+        }
+        Relationships: []
+      }
+      profiles_directory: {
+        Row: {
+          id: string
+          org_id: string | null
+          full_name: string | null
+          first_name: string | null
+          last_name: string | null
+          role: string | null
+          avatar_url: string | null
+        }
+        Insert: never
+        Update: never
+        Relationships: []
+      }
     }
     Functions: {
       current_org_id: { Args: never; Returns: string }

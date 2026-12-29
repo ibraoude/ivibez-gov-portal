@@ -20,6 +20,7 @@ import { Resend } from "resend";
 import type { RenderedEmail } from "./templates";
 import { escapeHtml } from "./templates";
 import { createServiceClient } from "@/lib/supabase/service";
+import { captureError } from "@/lib/monitoring";
 
 export type EmailSendStatus = "sent" | "failed" | "not_configured";
 
@@ -93,11 +94,15 @@ async function logEmailAttempt(row: {
   sentBy: string | null;
   sentByEmail: string | null;
   organizationId: string | null;
+  relatedType: string | null;
+  relatedId: string | null;
+  crmContactId: string | null;
+  recipientProfileId: string | null;
 }): Promise<void> {
   try {
     // email_logs is not in the generated Database types yet (0011).
     const svc: any = createServiceClient();
-    const { error } = await svc.from("email_logs").insert({
+    const baseRow = {
       recipient: row.recipient,
       subject: row.subject,
       template: row.template,
@@ -110,7 +115,19 @@ async function logEmailAttempt(row: {
       sent_by: row.sentBy,
       sent_by_email: row.sentByEmail,
       organization_id: row.organizationId,
+    };
+    // 0029 record links; retry without them pre-migration so the log
+    // row itself is never lost because the link columns are absent.
+    let { error } = await svc.from("email_logs").insert({
+      ...baseRow,
+      related_type: row.relatedType,
+      related_id: row.relatedId,
+      crm_contact_id: row.crmContactId,
+      recipient_profile_id: row.recipientProfileId,
     });
+    if (error) {
+      ({ error } = await svc.from("email_logs").insert(baseRow));
+    }
     if (error) {
       // Name only — never log bodies, recipients' content, or keys.
       console.error("[email-log] insert failed:", error.message);
@@ -137,6 +154,16 @@ export async function sendRenderedEmail(params: {
   /** Secret values (invite token, temp password) to mask in the
    *  stored log copy. The sent email is not altered. */
   redactValues?: string[];
+  /** File attachments (e.g. signed agreement PDF). Not stored in Email Log. */
+  attachments?: { filename: string; content: Buffer }[];
+  /** Record this email is about (0029): contract | proposal | invoice |
+   *  service_request | client_document | crm_contact | inbox_message |
+   *  contractor | timesheet | expense. Lets the Email Log / CRM link
+   *  back to the record instead of matching on subject text. */
+  relatedType?: string | null;
+  relatedId?: string | null;
+  crmContactId?: string | null;
+  recipientProfileId?: string | null;
 }): Promise<EmailSendStatus> {
   const to = (params.to ?? "").trim();
   const template = (params.template ?? "unknown").slice(0, 120) || "unknown";
@@ -151,6 +178,10 @@ export async function sendRenderedEmail(params: {
     sentBy: params.sentBy ?? null,
     sentByEmail: params.sentByEmail ?? null,
     organizationId: params.organizationId ?? null,
+    relatedType: params.relatedType ?? null,
+    relatedId: params.relatedId ?? null,
+    crmContactId: params.crmContactId ?? null,
+    recipientProfileId: params.recipientProfileId ?? null,
   };
 
   if (!to) {
@@ -183,13 +214,14 @@ export async function sendRenderedEmail(params: {
       subject: params.email.subject,
       ...(params.email.html ? { html: params.email.html } : {}),
       ...(params.email.text ? { text: params.email.text } : {}),
+      ...(params.attachments?.length ? { attachments: params.attachments } : {}),
     } as any);
     if (error) {
       const message = scrubSecrets(
         `${error.name ? `${error.name}: ` : ""}${error.message ?? "Resend error"}`,
         params.redactValues ?? []
       ).slice(0, 1000);
-      console.error(`[email] failed (${template}): ${message}`);
+      captureError(new Error(message), { route: "lib/email/send", template });
       await logEmailAttempt({
         ...base,
         status: "failed",
@@ -210,7 +242,7 @@ export async function sendRenderedEmail(params: {
       e instanceof Error ? e.message : String(e),
       params.redactValues ?? []
     ).slice(0, 1000);
-    console.error(`[email] failed (${template}): ${message}`);
+    captureError(new Error(message), { route: "lib/email/send", template });
     await logEmailAttempt({
       ...base,
       status: "failed",

@@ -86,7 +86,7 @@ export default function OrganizationsDirectoryPage() {
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [profile, setProfile] = useState<ProfileLite | null>(null);
 
-  // Global admin flag (from admin_users table)
+  // Global admin flag (any of the three admin tables, as in DB is_platform_admin())
   const [isGlobalAdmin, setIsGlobalAdmin] = useState<boolean>(false);
 
   // Organizations list (left table)
@@ -189,14 +189,13 @@ export default function OrganizationsDirectoryPage() {
         }
         setCurrentUserId(user.id);
 
-        // Global admin check
-        const { data } = await supabase
-          .from('admin_users')
-          .select('user_id')
-          .eq('user_id', user.id)
-          .maybeSingle();
-
-        const adminRow = data as AdminUser | null;
+        // Global admin check: all three admin tables.
+        const adminChecks = await Promise.all([
+          supabase.from('admin_users').select('user_id').eq('user_id', user.id).limit(1).maybeSingle(),
+          supabase.from('platform_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
+          supabase.from('app_admins').select('user_id').eq('user_id', user.id).maybeSingle(),
+        ]);
+        const adminRow = (adminChecks.find((r) => r.data)?.data ?? null) as AdminUser | null;
         setIsGlobalAdmin(!!adminRow);
 
         // Profile (org & role)
@@ -630,7 +629,7 @@ export default function OrganizationsDirectoryPage() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Building2 className="h-6 w-6 text-slate-700" />
-          <h1 className="text-3xl font-bold tracking-tight">Organizations</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">Organizations</h1>
         </div>
         {!canEdit && (
           <div className="inline-flex items-center gap-2 rounded-lg border bg-white px-3 py-1.5 text-xs text-gray-700">
@@ -707,7 +706,7 @@ export default function OrganizationsDirectoryPage() {
                   return (
                     <tr
                       key={o.id}
-                      className={`${isActive ? 'bg-blue-50/60' : 'hover:bg-gray-50 cursor-pointer'}`}
+                      className={`${isActive ? 'bg-emerald-50' : 'hover:bg-gray-50 cursor-pointer'}`}
                       onClick={() => {
                         setCreating(false);
                         setSelectedOrgId(o.id);
@@ -750,7 +749,7 @@ export default function OrganizationsDirectoryPage() {
                   {' '}
                   or{' '}
                   <button
-                    className="text-blue-600 hover:underline"
+                    className="text-emerald-700 hover:underline"
                     onClick={() => {
                       setCreating(true);
                       setSelectedOrgId(null);
@@ -795,7 +794,7 @@ export default function OrganizationsDirectoryPage() {
               <div className="mt-4 flex items-center gap-2">
                 <button
                   onClick={createOrganization}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-white shadow hover:bg-blue-700"
+                  className="rounded-lg bg-[#0a1f44] px-4 py-2 text-white shadow hover:bg-[#12306b]"
                 >
                   Create
                 </button>
@@ -1014,7 +1013,7 @@ export default function OrganizationsDirectoryPage() {
                   <button
                     onClick={saveOrganization}
                     disabled={!canEdit || saving}
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-white shadow hover:bg-blue-700 disabled:opacity-60"
+                    className="rounded-lg bg-[#0a1f44] px-4 py-2 text-white shadow hover:bg-[#12306b] disabled:opacity-60"
                   >
                     {saving ? 'Saving…' : 'Save changes'}
                   </button>
@@ -1088,7 +1087,7 @@ function Field({
         placeholder={placeholder}
         readOnly={readOnly}
         autoComplete="off"
-        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-blue-600 ${
+        className={`w-full rounded-lg border border-gray-500 px-3 py-2 shadow-sm focus:focus:ring-2 focus:ring-emerald-700 ${
           readOnly ? 'bg-gray-50 text-gray-500' : ''
         }`}
       />
@@ -1118,12 +1117,13 @@ function Toggle({
       <label className={`relative inline-flex cursor-pointer items-center ${disabled ? 'opacity-60' : ''}`}>
         <input
           type="checkbox"
+          aria-label={label}
           className="peer sr-only"
           checked={checked}
           onChange={(e) => !disabled && onChange(e.target.checked)}
           disabled={disabled}
         />
-        <div className="peer h-6 w-11 rounded-full bg-gray-200 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-blue-600 peer-checked:after:translate-x-5" />
+        <div className="peer h-6 w-11 rounded-full bg-gray-200 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:bg-emerald-700 peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-emerald-700" />
       </label>
     </div>
   );

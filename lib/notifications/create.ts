@@ -1,0 +1,105 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- notifications 0029 columns are not in generated types yet. */
+// lib/notifications/create.ts — server-only in-app notifications.
+// One place creates public.notifications rows so every emailed/status
+// event also lands in the recipient's Notifications page (which reads
+// this table). Best-effort: never throws into the caller, and retries
+// without the 0029 columns (type/related_*/actor_id) so it works
+// before migration 0029 runs.
+export interface NotificationInput {
+  orgId?: string | null;
+  userIds: (string | null | undefined)[];
+  title: string;
+  body?: string | null;
+  link?: string | null;
+  type?: string | null;
+  relatedType?: string | null;
+  relatedId?: string | null;
+  actorId?: string | null;
+  /** Skip this user (the actor does not notify themselves). */
+  excludeUserId?: string | null;
+}
+
+export async function createNotifications(
+  svc: any,
+  input: NotificationInput
+): Promise<number> {
+  try {
+    const userIds = [...new Set(input.userIds.filter(Boolean) as string[])]
+      .filter((id) => id !== input.excludeUserId);
+    if (!userIds.length || !input.title.trim()) return 0;
+    const base = userIds.map((user_id) => ({
+      user_id,
+      org_id: input.orgId ?? null,
+      title: input.title.slice(0, 300),
+      body: input.body ? input.body.slice(0, 2000) : null,
+      link: input.link ?? null,
+      is_read: false,
+    }));
+    const full = base.map((row) => ({
+      ...row,
+      type: input.type ?? null,
+      related_type: input.relatedType ?? null,
+      related_id: input.relatedId ?? null,
+      actor_id: input.actorId ?? null,
+    }));
+    let { error } = await svc.from("notifications").insert(full);
+    if (error) {
+      // Pre-0029 database: retry with the original 0006 columns only.
+      ({ error } = await svc.from("notifications").insert(base));
+    }
+    if (error) {
+      console.error("[notifications] insert failed:", error.message);
+      return 0;
+    }
+    return userIds.length;
+  } catch (e) {
+    console.error("[notifications] insert failed:", (e as Error).message);
+    return 0;
+  }
+}
+
+/** Owner/admin profile ids for an org (empty when org unknown). */
+export async function orgAdminIds(svc: any, orgId: string | null | undefined): Promise<string[]> {
+  if (!orgId) return [];
+  try {
+    const { data } = await svc
+      .from("profiles")
+      .select("id")
+      .eq("org_id", orgId)
+      .in("role", ["owner", "admin", "super_admin"]);
+    return (data ?? []).map((p: any) => p.id).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Notify org owner/admins plus any extra user ids (owner/assignee). */
+export async function notifyOrgAdmins(
+  svc: any,
+  input: Omit<NotificationInput, "userIds"> & { extraUserIds?: (string | null | undefined)[] }
+): Promise<number> {
+  const admins = await orgAdminIds(svc, input.orgId);
+  return createNotifications(svc, {
+    ...input,
+    userIds: [...admins, ...(input.extraUserIds ?? [])],
+  });
+}
+
+/** Profile id for an email, or null (no account yet — claim creates it later). */
+export async function profileIdForEmail(
+  svc: any,
+  email: string | null | undefined
+): Promise<string | null> {
+  if (!email) return null;
+  try {
+    const { data } = await svc
+      .from("profiles")
+      .select("id")
+      .ilike("email", email.trim().toLowerCase().replaceAll("%", "\\%").replaceAll("_", "\\_"))
+      .limit(1)
+      .maybeSingle();
+    return data?.id ?? null;
+  } catch {
+    return null;
+  }
+}

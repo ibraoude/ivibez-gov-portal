@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import ProtectedPage from "@/components/auth/ProtectedPage";
+import { useProfile } from "@/app/components/backoffice/shared";
+import { displayName } from "@/lib/display-name";
+import { notifyStatusEmail } from "@/lib/email/notify-client";
 
 const supabase = createClient();
 
@@ -12,9 +15,12 @@ type Payment = {
   payment_status: string | null;
   paid_at: string | null;
   vendor_id: string | null;
+  contract_id: string | null;
   contracts: {
     contract_number: string | null;
   } | null;
+  // Vendor name from profiles_directory; email/company only for admin
+  // or the vendor themselves (0016: base profiles self/admin-only).
   profiles: {
     full_name: string | null;
     email: string | null;
@@ -32,6 +38,7 @@ function money(n: number | null) {
 }
 
 function PaymentsPage() {
+  const { profile, loading: profileLoading } = useProfile();
 
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,8 +49,9 @@ function PaymentsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
 
   useEffect(() => {
-    loadPayments();
-  }, []);
+    if (!profileLoading && profile) loadPayments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileLoading, profile?.id]);
 
   async function loadPayments() {
 
@@ -52,6 +60,8 @@ function PaymentsPage() {
       setLoading(true);
       setError(null);
 
+      // contract_payments RLS: admin org-wide, manager assigned-contract
+      // only, member/vendor none (page gates viewPayouts; vendors use /vendor/payments).
       const { data, error } = await supabase
         .from("contract_payments")
         .select(`
@@ -60,21 +70,49 @@ function PaymentsPage() {
           payment_status,
           paid_at,
           vendor_id,
+          contract_id,
           contracts (
             contract_number
-          ),
-          profiles:vendor_id (
-            full_name,
-            email,
-            company
           )
         `)
-        .order("created_at", { ascending: false })
-        .returns<Payment[]>();
+        .order("created_at", { ascending: false });
 
       if (error) throw error;
 
-      setPayments(data || []);
+      const rows = data || [];
+      const vendorIds = Array.from(new Set(rows.map((r) => r.vendor_id).filter(Boolean))) as string[];
+      const vendorInfo = new Map<string, NonNullable<Payment["profiles"]>>();
+      if (vendorIds.length) {
+        const { data: people } = await supabase
+          .from("profiles_directory")
+          .select("id, full_name, first_name, last_name")
+          .in("id", vendorIds);
+        (people ?? []).forEach((person) => vendorInfo.set(person.id, {
+          full_name: displayName(person, "Unknown Vendor"),
+          email: null,
+          company: null,
+        }));
+        // Email/company: admin (any vendor) or vendor viewing their own.
+        const emailIds = profile?.isAdmin
+          ? vendorIds
+          : vendorIds.filter((id) => id === profile?.id);
+        if (emailIds.length) {
+          const { data: details } = await supabase
+            .from("profiles")
+            .select("id, email, company")
+            .in("id", emailIds);
+          (details ?? []).forEach((row) => {
+            const info = vendorInfo.get(row.id) ?? { full_name: null, email: null, company: null };
+            info.email = row.email;
+            info.company = row.company;
+            vendorInfo.set(row.id, info);
+          });
+        }
+      }
+      setPayments(rows.map((r) => ({
+        ...r,
+        profiles: r.vendor_id ? vendorInfo.get(r.vendor_id) ?? null : null,
+      })) as unknown as Payment[]);
 
     } catch (err: any) {
 
@@ -111,6 +149,21 @@ function PaymentsPage() {
 
       if (error) throw error;
 
+      // Keep the contract's own payment_status in sync — the Approve
+      // Contractor Payouts queue reads contracts, this page reads
+      // contract_payments; updating only one left the other pending.
+      const row = payments.find((p) => p.id === paymentId);
+      if (row?.contract_id) {
+        await supabase.from("contracts_visible").update({
+          payment_status: "paid",
+          paid_at: new Date().toISOString(),
+          paid_by: user.id,
+        }).eq("id", row.contract_id);
+      }
+
+      // Email the vendor their contract was paid (no amount; this is
+      // a payout TO the vendor, not a client payment receipt).
+      notifyStatusEmail("vendor_payment", paymentId);
       await loadPayments();
 
     } catch (err: any) {
@@ -175,11 +228,12 @@ function PaymentsPage() {
   });
 
   return (
-    <div className="p-6 space-y-10">
+    <div className="w-full min-w-0 space-y-10">
 
-      <h1 className="text-2xl font-semibold">
-        Payments Management
+      <h1 className="text-2xl font-bold tracking-tight text-[#0a1f44]">
+        Contractor Payouts
       </h1>
+      <p className="text-sm text-slate-600">Money OUT — what iVIbeZ pays contractors/vendors for completed contracts. Client money IN is under Billing — Client Invoices. Approve pending payouts under Approve Contractor Payouts.</p>
       {/* FINANCE OVERVIEW */}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -390,7 +444,7 @@ function PaymentsPage() {
 
 export default function Page() {
   return (
-    <ProtectedPage permission="viewPayments">
+    <ProtectedPage permission="viewPayouts">
       <PaymentsPage />
     </ProtectedPage>
   );

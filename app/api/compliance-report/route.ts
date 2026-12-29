@@ -12,7 +12,11 @@ export async function POST(req: NextRequest) {
     {
       requireCaptcha: false,                            // captcha disabled
       requireOrg: true,                                 // user must belong to an org
-      requiredRoles: ["owner", "admin", "manager", "auditor"],   // adjust if needed
+      // Reports (0016): admin generates org-wide; manager generates from
+      // assigned contracts only and can later read/approve/download only
+      // reports they generated. Member/auditor/viewer: no generation
+      // (reports INSERT policy is owner/admin/manager, generated_by=self).
+      requiredRoles: ["owner", "admin", "manager"],
       logCaptcha: false,
     },
     async ({ supabase, profile, user, body }) => {
@@ -30,8 +34,11 @@ export async function POST(req: NextRequest) {
         typeof body?.includeSnapshot === "boolean" ? body.includeSnapshot : true;
 
       // ---- 1) Count contracts (HEAD + count) ----
+      // contracts_visible scopes the snapshot: admin = org, manager =
+      // assigned-only (final_amount present for both; member is gated out
+      // above and would see it masked to null regardless).
       const { count, error: countErr } = await supabase
-        .from("contracts")
+        .from("contracts_visible")
         .select("*", { count: "exact", head: true })
         .eq("org_id", orgId);
 
@@ -43,7 +50,7 @@ export async function POST(req: NextRequest) {
       let snapshot: unknown = [];
       if (includeSnapshot) {
         const { data: contracts, error: contractsErr } = await supabase
-          .from("contracts")
+          .from("contracts_visible")
           .select("*")
           .eq("org_id", orgId)
           .order("created_at", { ascending: false })

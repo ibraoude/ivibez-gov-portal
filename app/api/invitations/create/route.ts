@@ -63,12 +63,12 @@ export async function POST(req: NextRequest) {
          🔐 CHECK IF PLATFORM ADMIN
       =============================== */
 
-      const [{ data: platformAdmin }, { data: adminUser }] = await Promise.all([
+      const adminChecks = await Promise.all([
         supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
-        supabase.from("admin_users").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+        supabase.from("admin_users").select("user_id").eq("user_id", user.id).limit(1).maybeSingle(),
       ]);
-
-      const isSuperAdmin = !!platformAdmin || !!adminUser;
+      const isSuperAdmin = adminChecks.some((r) => r.data);
 
       /* ===============================
          🔐 ORG RESOLUTION LOGIC
@@ -202,6 +202,10 @@ export async function POST(req: NextRequest) {
         template: "team_invite",
         organizationId: orgId,
         sentBy: user.id,
+        // Email Log record link (0029 related_*): open the invitation
+        // from the log row instead of matching on recipient/subject.
+        relatedType: "invitation",
+        relatedId: invite.id,
         // Invite token must never land in email_logs (0011).
         redactValues: [token, inviteUrl],
       });

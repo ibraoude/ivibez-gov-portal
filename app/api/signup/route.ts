@@ -6,6 +6,7 @@ import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { logAudit } from "@/lib/audit/log-audit";
 import { verifyEmailEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
+import { captureError } from "@/lib/monitoring";
 
 function fail(error: string, status: number, field?: string, code?: string) {
   return NextResponse.json({ error, field, code }, { status });
@@ -186,17 +187,19 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
       process.env.NEXT_PUBLIC_SITE_URL ||
       "https://www.ivibezsolutions.com"
     ).replace(/\/+$/, "");
-    // Only internal paths may ride along to the post-verify login.
-    const safeReturnTo =
-      typeof returnTo === "string" &&
-      returnTo.startsWith("/") &&
-      !returnTo.startsWith("//") &&
-      returnTo.length <= 500
-        ? returnTo
-        : null;
-    const redirectTo =
-      `${appUrl}/login?verified=1` +
-      (safeReturnTo ? `&returnTo=${encodeURIComponent(safeReturnTo)}` : "");
+    // Land on the dedicated confirmation page, not /login: if this
+    // URL is missing from the Supabase redirect allowlist, Supabase
+    // silently falls back to the Site URL (homepage).
+    // CRITICAL: keep redirectTo BARE — no query string. Contractor /
+    // invited signups used to append ?returnTo=/invite/accept?token=…
+    // and Supabase's allowlist exact-match failed on the query, so
+    // contractor confirm links landed on the homepage while plain
+    // signups worked. The invite is completed server-side by email
+    // (repair-pending on /auth/verified and on login), so no token
+    // needs to ride in this URL. `returnTo` is accepted for API
+    // compatibility but deliberately not forwarded to Supabase.
+    void returnTo;
+    const redirectTo = `${appUrl}/auth/verified`;
 
     let verifyUrl: string | null = null;
     const link = await supabase.auth.admin.generateLink({
@@ -236,7 +239,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
           name: capString(first_name, 100),
         }),
         template: "verify_email",
-        sentBy: userId,
+        sentBy: userId, relatedType: "auth", recipientProfileId: userId,
         // The action link is a bearer secret: scrub it (and its token
         // params, handled generically) from the stored Email Log copy.
         redactValues: [verifyUrl],
@@ -278,7 +281,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
     );
 
   } catch (err: any) {
-    console.error("signup route error", err);
+    captureError(err, { route: "api/signup" });
 return fail("Signup server error. Please try again in a few minutes.", 500, undefined, "server_error");
   }
 }

@@ -28,14 +28,14 @@ const COMPANY_LINKS = [
 
 const GOVERNMENT_LINKS = [
   { href: "/government-contracting", label: "Government Contracting" },
-  { href: "/gov-home", label: "Government Services" },
-  { href: "/facility-services", label: "Facility Services by NAICS" },
+  { href: "/facility-solutions", label: "Facility Solutions" },
   { href: "/contact-us-gov", label: "Contracting Inquiries" },
 ] as const;
 
 const LEGAL_LINKS = [
   { href: "/privacy", label: "Privacy" },
   { href: "/terms-of-use", label: "Terms of Use" },
+  { href: "/referral-terms", label: "Referral Terms" },
   { href: "/pi-information-request-self", label: "Privacy Information Request" },
   { href: "/faq", label: "Resources / FAQ" },
 ] as const;
