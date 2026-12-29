@@ -369,51 +369,65 @@ export function contractUpdateEmail(p: {
 
 export function invoiceSentEmail(p: {
   name?: string | null; invoiceNumber: string; amount?: number | null; dueDate?: string | null;
+  /** Signed pay link (migration 0017). Bearer secret: callers must pass
+   *  the raw token in redactValues so the Email Log copy is scrubbed.
+   *  Without it the CTA falls back to the client-portal login. */
+  payUrl?: string | null;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
     heading: `Invoice ${p.invoiceNumber}`,
     paragraphs: [
       greeting(p.name),
-      `Your invoice ${p.invoiceNumber} from ${EMAIL_BRAND.name} is ready${p.dueDate ? ` and due ${p.dueDate}` : ""}. Sign in to view and pay it in your portal.`,
+      `Your invoice ${p.invoiceNumber} from ${EMAIL_BRAND.name} is ready${p.dueDate ? ` and due ${p.dueDate}` : ""}. ${p.payUrl ? "Use the secure link below to view and pay it — no account needed. The link expires, so please use the most recent email from us." : "Sign in to view and pay it in your portal."}`,
       `Questions about this invoice? Email ${EMAIL_BRAND.email} or call ${EMAIL_BRAND.phone}.`,
     ],
     details: detailRows([
       ["Invoice", p.invoiceNumber], ["Amount due", money(p.amount)], ["Due date", p.dueDate],
     ]),
-    cta: { label: "View and pay invoice", path: "/login?returnTo=/client" },
+    cta: { label: "View and pay invoice", path: p.payUrl ?? "/login?returnTo=/client" },
   });
   return { subject: `Invoice ${p.invoiceNumber} from ${EMAIL_BRAND.name}`, html, text };
 }
 
 export function invoiceReminderEmail(p: {
   name?: string | null; invoiceNumber: string; amount?: number | null; dueDate?: string | null;
+  /** Signed pay link; see invoiceSentEmail. Rotated on every reminder. */
+  payUrl?: string | null;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
     heading: `Reminder: invoice ${p.invoiceNumber}`,
     paragraphs: [
       greeting(p.name),
       `A friendly reminder that invoice ${p.invoiceNumber}${p.dueDate ? ` was due ${p.dueDate}` : " is outstanding"}. If you have already paid, thank you — please disregard this note.`,
+      ...(p.payUrl ? ["Use the secure link below to view and pay it — no account needed. This link replaces any earlier one."] : []),
       `Need help or a copy? Email ${EMAIL_BRAND.email} or call ${EMAIL_BRAND.phone}.`,
     ],
     details: detailRows([
       ["Invoice", p.invoiceNumber], ["Amount due", money(p.amount)], ["Due date", p.dueDate],
     ]),
-    cta: { label: "View invoice", path: "/login?returnTo=/client" },
+    cta: { label: "View and pay invoice", path: p.payUrl ?? "/login?returnTo=/client" },
   });
   return { subject: `Reminder: invoice ${p.invoiceNumber} — ${EMAIL_BRAND.name}`, html, text };
 }
 
 export function paymentReceivedEmail(p: {
   name?: string | null; invoiceNumber?: string | null; amount?: number | null;
+  /** Remaining balance after this payment (0 = paid in full). */
+  balanceDue?: number | null;
 }): RenderedEmail {
   const { html, text } = renderEmailLayout({
     heading: "Payment received — thank you",
     paragraphs: [
       greeting(p.name),
       `We received your payment${p.invoiceNumber ? ` for invoice ${p.invoiceNumber}` : ""}. Thank you for your business.`,
-      "A receipt is available in your portal. Keep this email for your records.",
+      p.balanceDue != null && p.balanceDue > 0
+        ? `A balance of ${money(p.balanceDue)} remains on this invoice.`
+        : "This invoice is now paid in full. Keep this email for your records.",
     ],
-    details: detailRows([["Invoice", p.invoiceNumber], ["Amount paid", money(p.amount)]]),
+    details: detailRows([
+      ["Invoice", p.invoiceNumber], ["Amount paid", money(p.amount)],
+      ["Balance remaining", p.balanceDue != null ? money(p.balanceDue) : null],
+    ]),
     cta: { label: "View billing", path: "/login?returnTo=/client" },
   });
   return { subject: `Payment received${p.invoiceNumber ? ` — invoice ${p.invoiceNumber}` : ""} — ${EMAIL_BRAND.name}`, html, text };

@@ -11,6 +11,7 @@
 // see those two sections empty until migration 0006 widens those policies.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   supabase, useProfile, input, btnGreen, card, Field,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
@@ -275,7 +276,7 @@ export default function ClientPortalPage() {
           </section>
 
           <section className={card} aria-labelledby="client-billing">
-            <h2 id="client-billing" className="font-bold text-[#0a1f44]">Invoices &amp; payments</h2>
+            <div className="flex flex-wrap items-center gap-2"><h2 id="client-billing" className="font-bold text-[#0a1f44]">Invoices &amp; payments</h2><Link href="/client/invoices" className="ml-auto text-sm text-emerald-700 underline">View &amp; pay invoices</Link></div>
             {contracts.length === 0 && payments.length === 0
               ? <Empty text="No billing yet. Contract amounts and payment status will appear here." />
               : <>

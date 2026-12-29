@@ -13,14 +13,21 @@ const PROTECTED_PREFIXES = [
   "/settings", "/audit", "/invitations", "/payments", "/billing",
   "/vendor", "/whoami", "/crm", "/proposals", "/employees", "/contractors", "/inbox",
   "/my-work", "/expenses", "/client", "/contractor", "/contractor-applications",
-  "/team", "/notifications",
+  "/team", "/notifications", "/invoices",
 ] as const;
 
 export async function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
-  const isProtected = PROTECTED_PREFIXES.some(
-    (p) => pathname === p || pathname.startsWith(p + "/")
-  );
+  // Signed invoice pay links (migration 0017) are public by design: the
+  // hashed token + expiry check in the API is the auth, no account
+  // needed. Everything else under /invoices stays protected.
+  if (pathname.startsWith("/invoices/pay/")) return NextResponse.next();
+  const isProtected =
+    // Signed-link invoice payment (/invoices/pay/[id]?token=…) is public.
+    !pathname.startsWith("/invoices/pay/") &&
+    PROTECTED_PREFIXES.some(
+      (p) => pathname === p || pathname.startsWith(p + "/")
+    );
   if (!isProtected) return NextResponse.next();
 
   let res = NextResponse.next({ request: req });
@@ -79,6 +86,6 @@ export const config = {
     "/crm/:path*", "/proposals/:path*", "/employees/:path*",
     "/contractors/:path*", "/inbox/:path*", "/my-work/:path*", "/expenses/:path*",
     "/client/:path*", "/contractor/:path*", "/contractor-applications/:path*",
-    "/team/:path*", "/notifications/:path*",
+    "/team/:path*", "/notifications/:path*", "/invoices/:path*",
   ],
 };
