@@ -205,13 +205,17 @@ export function ContractorDocumentsPanel({
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-bold text-[#0a1f44]">Documents &amp; certifications</h3>
+        <h3 className="font-bold text-[#0a1f44]">Uploaded Documents</h3>
         {pending > 0 && (
           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">
             {pending} pending review
           </span>
         )}
       </div>
+      <p className="mt-1 text-sm text-slate-500">
+        Every document uploaded in the portal is listed here with its
+        status — Preview or Download any file.
+      </p>
       <p className="mt-1 text-sm text-slate-500">
         W-9 {contractor.w9_on_file ? "on file ✓" : "not on file ✗"} · Agreement{" "}
         {contractor.agreement_signed ? "signed ✓" : "not signed ✗"} · Insurance exp.{" "}
@@ -259,8 +263,8 @@ export function ContractorDocumentsPanel({
         <p className="py-3 text-sm text-slate-500">Loading documents…</p>
       ) : docs.length === 0 ? (
         <Empty text={isAdmin
-          ? "No documents yet. Upload on the contractor's behalf below, or ask them to upload from their portal."
-          : "No documents uploaded yet. Add your W-9, insurance and license below."} />
+          ? "No uploaded documents yet. Upload on the contractor's behalf below, or ask them to upload from their portal."
+          : "No uploaded documents yet. Add your W-9, insurance and license below."} />
       ) : (
         <ul className="mt-3 space-y-3 text-sm">
           {docs.map((d) => (

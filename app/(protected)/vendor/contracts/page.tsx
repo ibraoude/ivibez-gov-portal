@@ -70,12 +70,14 @@ function VendorContractsPage() {
       return;
     }
 
+    const { data: own } = await supabase
+      .from("contractors").select("id").eq("profile_id", user.id).maybeSingle();
     const { data, error } = await supabase
-      .from("contracts")
+      .from("contracts_visible")
       .select(
         "id, contract_number, title, contract_description, final_amount, status, completion_status, payment_status, created_at, vendor_id"
       )
-      .eq("vendor_id", user.id)
+      .or(own ? `vendor_id.eq.${user.id},contractor_id.eq.${own.id}` : `vendor_id.eq.${user.id}`)
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -124,8 +126,8 @@ function VendorContractsPage() {
               <tr>
                 <th scope="col" className="px-4 py-3">Contract</th>
                 <th scope="col" className="px-4 py-3">Amount</th>
-                <th scope="col" className="px-4 py-3">Created</th>
                 <th scope="col" className="px-4 py-3">Contract Status</th>
+                <th scope="col" className="px-4 py-3">Created</th>
                 <th scope="col" className="px-4 py-3">Completion</th>
                 <th scope="col" className="px-4 py-3">Payment</th>
                 <th scope="col" className="px-4 py-3 text-right">Action</th>

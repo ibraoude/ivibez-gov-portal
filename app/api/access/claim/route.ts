@@ -28,6 +28,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createUserClient } from "@/lib/supabase/user";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { escapeFilterValue } from "@/lib/security/validate";
+import { linkContractorByEmail } from "@/lib/contractors/link-login";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -149,12 +150,15 @@ export async function POST(req: NextRequest) {
     const counts = await Promise.all(
       CLAIMS.map((spec) => claimTable(svc, spec, user.id, email))
     );
+    // Contractor record created before signup: link profile_id by
+    // verified email so admin stops showing "Not linked yet".
+    const contractorLinked = await linkContractorByEmail(svc, user.id, email);
     const claimed: Record<string, number> = {};
     CLAIMS.forEach((spec, i) => {
       claimed[spec.key] = counts[i];
     });
 
-    return NextResponse.json({ claimed });
+    return NextResponse.json({ claimed: { ...claimed, contractors: contractorLinked } });
   } catch (e) {
     console.error("[access/claim] error:", (e as Error).message);
     return NextResponse.json({ error: "Failed to claim records" }, { status: 500 });

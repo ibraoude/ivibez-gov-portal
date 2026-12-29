@@ -751,6 +751,13 @@ export type Database = {
           tracking_id: string
           updated_at: string | null
           vendor_id: string | null
+          contractor_id: string | null
+          entity_name: string | null
+          entity_type: string | null
+          location: string | null
+          payment_terms: string | null
+          source_crm_contact_id: string | null
+          source_proposal_id: string | null
         }
         Insert: {
           admin_reviewed_at?: string | null
@@ -763,7 +770,7 @@ export type Database = {
           client_id?: string | null
           completion_status?: string | null
           contract_description?: string | null
-          contract_number: string
+          contract_number?: string | null
           created_at?: string | null
           deliverables_submitted?: boolean | null
           description?: string | null
@@ -792,6 +799,13 @@ export type Database = {
           tracking_id: string
           updated_at?: string | null
           vendor_id?: string | null
+          contractor_id?: string | null
+          entity_name?: string | null
+          entity_type?: string | null
+          location?: string | null
+          payment_terms?: string | null
+          source_crm_contact_id?: string | null
+          source_proposal_id?: string | null
         }
         Update: {
           admin_reviewed_at?: string | null
@@ -833,6 +847,13 @@ export type Database = {
           tracking_id?: string
           updated_at?: string | null
           vendor_id?: string | null
+          contractor_id?: string | null
+          entity_name?: string | null
+          entity_type?: string | null
+          location?: string | null
+          payment_terms?: string | null
+          source_crm_contact_id?: string | null
+          source_proposal_id?: string | null
         }
         Relationships: [
           {

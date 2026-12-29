@@ -4,6 +4,7 @@ import type { Database } from "@/types/database";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { rateLimiter, redis, getClientIp } from "@/lib/security/rate-limit";
 import { captureError } from "@/lib/monitoring";
+import { createClient as createCookieClient } from "@/lib/supabase/server";
 
 /** Throw this for user-facing errors; any other throw becomes a generic 500. */
 export class RouteError extends Error {
@@ -204,35 +205,36 @@ export async function secureRoute(
       await redis.set(replayKey, "1", { ex: 60 });
     }
 
-    // 4) Auth
+    // 4) Auth: Bearer token first; if missing/expired, fall back to the
+    // SSR cookie session (proxy refreshes it every request). The browser
+    // client can hand back a stale access_token from getSession() while
+    // the cookie session is still valid — that mismatch caused
+    // "Invalid session" on Create Contract for a logged-in user.
     const accessToken = parseAuthHeader(req);
-
-    if (!accessToken) {
-      return NextResponse.json({ error: "Missing token" }, { status: 401 });
+    let supabase: SupabaseClient<Database> | null = null;
+    let user: any = null;
+    if (accessToken) {
+      const bearerClient = createClient<Database>(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+        { global: { headers: { Authorization: `Bearer ${accessToken}`, apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY! } } }
+      );
+      const { data, error } = await bearerClient.auth.getUser();
+      if (!error && data?.user) { supabase = bearerClient; user = data.user; }
     }
-
-    // 5) User-scoped client (RLS)
-    const supabase = createClient<Database>(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        global: {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-          },
-        },
-      }
-    );
-
-    // 6) Current user
-    const { data: userData, error: userErr } = await supabase.auth.getUser();
-
-    if (userErr || !userData?.user) {
-      return NextResponse.json({ error: "Invalid session" }, { status: 401 });
+    if (!user) {
+      try {
+        const cookieClient = (await createCookieClient()) as unknown as SupabaseClient<Database>;
+        const { data, error } = await cookieClient.auth.getUser();
+        if (!error && data?.user) { supabase = cookieClient; user = data.user; }
+      } catch { /* no cookie session */ }
     }
-
-    const user = userData.user;
+    if (!user || !supabase) {
+      return NextResponse.json(
+        { error: "Your session expired. Sign in again — your entries are saved.", code: "session_expired" },
+        { status: 401 }
+      );
+    }
 
     // 7) Profile
     const { data: profile, error: profileErr } = await supabase

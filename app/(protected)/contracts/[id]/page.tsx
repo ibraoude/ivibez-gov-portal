@@ -1,650 +1,1090 @@
-
-// app/(protected)/contracts/[id]/page.tsx
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
-import { motion } from "framer-motion";
-import { createClient } from "@/lib/supabase/client"; // browser client factory
+// Edit Contract — same form as Create New Contract (0024), auto-populated
+// from contracts_visible, plus the retained lifecycle / deliverables /
+// vendor submissions / activity sections and Status.
+//
+// Visibility (0016): admin edits any org contract; manager/member only
+// contracts assigned to them (owner_id). Financial fields render only
+// for owner/admin/manager; client + assigned-manager pickers are
+// admin-only; contractor picker is admin/manager. Masked/admin-only
+// keys are omitted from the save payload for non-admins so stored
+// values are never blanked. Contract number is locked and never sent.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  CalendarRange, DollarSign, FileSignature, Link2, Lock, Upload, Users,
+} from "lucide-react";
 import { getRecaptchaToken } from "@/lib/security/recaptcha-client";
-import { FileSignature, DollarSign, CalendarRange, Users, Upload } from "lucide-react";
+import { displayName } from "@/lib/display-name";
+import {
+  supabase, useProfile, input, label, btnPrimary, btnGhost, card,
+  PageHeader, ErrorNote,
+} from "@/app/components/backoffice/shared";
+import {
+  SOURCE_OPTIONS, ENTITY_OPTIONS, ENTITY_FROM_REQUEST, PAYMENT_TERMS,
+  normalizeEntityType, normalizeSourceType, sourceOptionLabel, sourceNoun,
+  type ContractSourceType as SourceType,
+  type ServiceRequestRow, type CrmRow, type ProposalRow, type SourceRow,
+} from "@/lib/contracts/contract-form";
 import ContractTimeline from "@/components/contracts/ContractTimeline";
 import DeliverablesSection from "@/components/contracts/DeliverablesSection";
-import AssignVendor from "@/components/contracts/AssignVendor";
 import VendorSubmissions from "@/components/contracts/VendorSubmissions";
+import ContractActivityTimeline from "@/components/contracts/ContractActivityTimeline";
 import { logContractActivity } from "@/lib/contracts/log-contract-activity";
 import { CONTRACT_ACTIVITY_TYPES } from "@/lib/contracts/activity-types";
-import ContractActivityTimeline from "@/components/contracts/ContractActivityTimeline";
-import { useProfile } from "@/app/components/backoffice/shared";
-import { displayName } from "@/lib/display-name";
 
-// Visibility (0016): reads go through contracts_visible — admin sees all,
-// manager/member only contracts assigned to them (owner_id), and
-// final_amount is null for members. The Financial Details section is not
-// rendered for anyone who is not owner/admin/manager, and final_amount /
-// client_id / admin_status are omitted from the update payload for
-// non-admins so masked values cannot overwrite stored ones. Owner/vendor
-// names come from profiles_directory (no email/phone); vendor assignment
-// is admin-only.
+const control = `${input} min-h-11`;
+
+type DirectoryPerson = {
+  id: string; full_name: string | null; first_name: string | null;
+  last_name: string | null; role: string | null;
+};
+type ContractorRow = {
+  id: string; company_name: string | null; contact_name: string | null;
+  status: string | null;
+};
+type PickerState<T> = { rows: T[]; loading: boolean; error: string; loaded: boolean };
+const emptyPicker = <T,>(): PickerState<T> => ({ rows: [], loading: false, error: "", loaded: false });
+
+type Attachment = { name: string; path: string; size: number | null; updatedAt: string | null };
 
 type FormState = {
-  contract_number: string;
-  source_type: string;
-  gov_type: string;
+  source_type: SourceType;
+  source_id: string;
+  entity_type: string;
+  entity_name: string;
   title: string;
   description: string;
-  final_amount: string;   // keep as string for the input; server will coerce
+  location: string;
+  final_amount: string;
+  payment_terms: string;
   period_start: string;
   period_end: string;
   client_id: string;
+  contractor_id: string;
+  owner_id: string;
   status: string;
   admin_status: string;
 };
 
-type ContractRow = {
-  tracking_id: string | null;
-  contract_number: string | null;
-  source_type: string | null;
-  gov_type: string | null;
-  title: string | null;
-  description: string | null;
-  final_amount: number | null;
-  period_start: string | null;
-  period_end: string | null;
-  client_id: string | null;
-  status: string | null;
-  admin_status: string | null;
-  vendor_id: string | null;
-  owner_id: string | null;
+const emptyForm: FormState = {
+  source_type: "manual", source_id: "", entity_type: "", entity_name: "",
+  title: "", description: "", location: "", final_amount: "",
+  payment_terms: "", period_start: "", period_end: "", client_id: "",
+  contractor_id: "", owner_id: "", status: "", admin_status: "",
 };
 
 export default function EditContractPage() {
-  const router = useRouter();
-  const supabase = createClient();
-  const { profile } = useProfile();
-  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
-  const isAdmin = Boolean(profile?.isAdmin);
-  const [ownerName, setOwnerName] = useState<string | null>(null);
-
-  // In the App Router, useParams() returns a record of route params (string | string[]).
   const params = useParams() as { id: string };
   const id = params.id;
+  const { profile, loading: profileLoading } = useProfile();
+  const isAdmin = Boolean(profile?.isAdmin);
+  const canSeeValues = Boolean(profile?.isManager); // owner/admin/manager
+  const canAssignContractor = canSeeValues;
 
-  // ✅ Hooks declared at the top level (unconditional)
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [savedNote, setSavedNote] = useState("");
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const errorRef = useRef<HTMLDivElement | null>(null);
 
+  const [form, setForm] = useState<FormState>(emptyForm);
+  const [contractNumber, setContractNumber] = useState("");
   const [trackingId, setTrackingId] = useState<string | null>(null);
+  const [orgId, setOrgId] = useState<string | null>(null);
   const [vendorName, setVendorName] = useState<string | null>(null);
-  const [hasSubmission, setHasSubmission] = useState(false);
+  const [ownerName, setOwnerName] = useState<string | null>(null);
   const [submissionStatus, setSubmissionStatus] = useState<string | null>(null);
   const [originalStatus, setOriginalStatus] = useState<string | null>(null);
-
-  const [form, setForm] = useState<FormState>({
-    contract_number: "",
-    source_type: "manual",
-    gov_type: "",
-    title: "",
-    description: "",
-    final_amount: "",
-    period_start: "",
-    period_end: "",
-    client_id: "",
-    status: "",
-    admin_status: "",
-  });
-  
+  const [prefillNote, setPrefillNote] = useState("");
+  const [sourceSearch, setSourceSearch] = useState("");
 
   const [files, setFiles] = useState<File[]>([]);
-  const fileRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachmentsError, setAttachmentsError] = useState("");
+  const [attachmentBusy, setAttachmentBusy] = useState<string | null>(null);
 
+  const [sourceRows, setSourceRows] = useState<Partial<Record<Exclude<SourceType, "manual">, PickerState<SourceRow>>>>({});
+  const [clients, setClients] = useState<PickerState<DirectoryPerson>>(emptyPicker());
+  const [managers, setManagers] = useState<PickerState<DirectoryPerson>>(emptyPicker());
+  const [contractors, setContractors] = useState<PickerState<ContractorRow>>(emptyPicker());
+
+  const set = (patch: Partial<FormState>) => setForm((f) => ({ ...f, ...patch }));
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
-  ) => setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
+  ) => set({ [e.target.name]: e.target.value } as Partial<FormState>);
 
-  const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const list = e.target.files ? Array.from(e.target.files) : [];
-    setFiles(list);
-  };
+  const draftKey = `ivibez-contract-edit-draft-${id}`;
 
-  // Prefill from Supabase (client-side read)
+  // ---- Load + auto-populate -------------------------------------------------
   useEffect(() => {
     let cancelled = false;
-
     (async () => {
       try {
         setLoading(true);
-
-        const { data, error } = await supabase
+        const { data, error: loadErr } = await supabase
           .from("contracts_visible")
-          .select(`
-            tracking_id,
-            contract_number,
-            source_type,
-            gov_type,
-            title,
-            description,
-            final_amount,
-            period_start,
-            period_end,
-            client_id,
-            status,
-            admin_status,
-            vendor_id,
-            owner_id
-          `)
+          .select(
+            "id,org_id,tracking_id,contract_number,source_type,source_request_id," +
+            "service_request_id,source_crm_contact_id,source_proposal_id,contractor_id," +
+            "entity_type,entity_name,gov_type,title,description,location,final_amount," +
+            "payment_terms,period_start,period_end,client_id,owner_id,vendor_id," +
+            "status,admin_status"
+          )
           .eq("id", id)
-          .single<ContractRow>();
+          .maybeSingle();
+        if (loadErr) throw new Error(loadErr.message);
+        if (!data) throw new Error("Contract not found, or it is not assigned to you.");
+        const c = data as Record<string, any>;
 
-        if (error) throw new Error(error.message);
-        if (!data) throw new Error("Contract not found");
-
-        const contract = data as ContractRow;
-
-        // check if vendor submitted completion work
         const { data: submission } = await supabase
           .from("contract_completion_submissions")
           .select("completion_status")
           .eq("contract_id", id)
           .maybeSingle();
 
-        if (submission) {
-          setHasSubmission(true);
-          setSubmissionStatus(submission.completion_status);
-        }
-
-        // Owner/vendor names via the directory view (names only — base
-        // profiles are self/admin-only under 0016).
-        const nameIds = [data.owner_id, data.vendor_id].filter(Boolean) as string[];
+        const nameIds = [c.owner_id, c.vendor_id].filter(Boolean) as string[];
         const names: Record<string, string> = {};
         if (nameIds.length) {
           const { data: people } = await supabase
             .from("profiles_directory")
             .select("id,full_name,first_name,last_name")
             .in("id", nameIds);
-          (people ?? []).forEach((person: {
-            id: string; full_name: string | null;
-            first_name: string | null; last_name: string | null;
-          }) => {
-            names[person.id] = displayName(person, "Team member");
+          (people ?? []).forEach((p: any) => {
+            names[p.id] = displayName(p, "Team member");
           });
         }
+        if (cancelled) return;
 
-        if (!cancelled) {
-          setTrackingId(data.tracking_id ?? null);
-          setOwnerName(
-            data.owner_id ? names[data.owner_id] ?? "Team member" : null
-          );
-          setVendorName(
-            data.vendor_id ? names[data.vendor_id] ?? "Assigned vendor" : null
-          );
+        const sourceType = normalizeSourceType(c.source_type);
+        const sourceId =
+          sourceType === "service_request"
+            ? (c.source_request_id ?? c.service_request_id ?? "")
+            : sourceType === "crm"
+              ? (c.source_crm_contact_id ?? "")
+              : sourceType === "proposal"
+                ? (c.source_proposal_id ?? "")
+                : "";
 
-          setOriginalStatus(contract.status ?? null);
+        let loaded: FormState = {
+          source_type: sourceType,
+          source_id: sourceId ?? "",
+          entity_type: normalizeEntityType(c.entity_type, c.gov_type),
+          entity_name: c.entity_name ?? "",
+          title: c.title ?? "",
+          description: c.description ?? "",
+          location: c.location ?? "",
+          final_amount: c.final_amount != null ? String(c.final_amount) : "",
+          payment_terms: c.payment_terms ?? "",
+          period_start: c.period_start ? String(c.period_start).slice(0, 10) : "",
+          period_end: c.period_end ? String(c.period_end).slice(0, 10) : "",
+          client_id: c.client_id ?? "",
+          contractor_id: c.contractor_id ?? "",
+          owner_id: c.owner_id ?? "",
+          status: c.status ?? "",
+          admin_status: c.admin_status ?? "",
+        };
 
-          setForm({
-            contract_number: data.contract_number ?? "",
-            source_type: data.source_type ?? "manual",
-            gov_type: data.gov_type ?? "",
-            title: data.title ?? "",
-            description: data.description ?? "",
-            final_amount: data.final_amount != null ? String(data.final_amount) : "",
-            period_start: data.period_start ?? "",
-            period_end: data.period_end ?? "",
-            client_id: data.client_id ?? "",
-            status: data.status ?? "",
-            admin_status: data.admin_status ?? "",
-          });
-        }
+        // Unsaved draft from a session-expired save wins over stored data.
+        try {
+          const raw = window.sessionStorage.getItem(draftKey);
+          if (raw) {
+            loaded = { ...loaded, ...JSON.parse(raw) };
+            setPrefillNote("Restored your unsaved entries from before sign-in — review, then Save Changes.");
+          }
+        } catch {}
+
+        setForm(loaded);
+        setContractNumber(c.contract_number ?? "");
+        setTrackingId(c.tracking_id ?? null);
+        setOrgId(c.org_id ?? null);
+        setOriginalStatus(c.status ?? null);
+        setSubmissionStatus(submission?.completion_status ?? null);
+        setOwnerName(c.owner_id ? names[c.owner_id] ?? "Team member" : null);
+        setVendorName(c.vendor_id ? names[c.vendor_id] ?? "Assigned vendor" : null);
       } catch (err: any) {
-        if (!cancelled) setErrorMsg(err?.message || "Failed to load contract");
+        if (!cancelled) setError(err?.message || "Failed to load contract");
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
-    return () => {
-      cancelled = true;
+  // ---- Existing attachments (contracts bucket: <org>/<contract>/…) ---------
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    (async () => {
+      const prefix = `${orgId}/${id}`;
+      const { data, error: listErr } = await supabase.storage
+        .from("contracts")
+        .list(prefix, { limit: 100, sortBy: { column: "created_at", order: "desc" } });
+      if (cancelled) return;
+      if (listErr) {
+        setAttachmentsError(`Could not list existing attachments: ${listErr.message}`);
+        return;
+      }
+      setAttachments(
+        (data ?? [])
+          .filter((f) => f.name && f.id) // folders have no id
+          .map((f) => ({
+            name: f.name.replace(/^\d+_/, ""),
+            path: `${prefix}/${f.name}`,
+            size: (f.metadata as any)?.size ?? null,
+            updatedAt: f.updated_at ?? f.created_at ?? null,
+          }))
+      );
+    })();
+    return () => { cancelled = true; };
+  }, [orgId, id, savedNote]);
+
+  async function openAttachment(att: Attachment) {
+    setAttachmentBusy(att.path);
+    try {
+      const { data, error: signErr } = await supabase.storage
+        .from("contracts")
+        .createSignedUrl(att.path, 300);
+      if (signErr || !data?.signedUrl) throw new Error(signErr?.message || "No link returned");
+      window.open(data.signedUrl, "_blank", "noopener");
+    } catch (err: any) {
+      showError(`Could not open ${att.name}: ${err?.message || "unknown error"}`);
+    } finally {
+      setAttachmentBusy(null);
+    }
+  }
+
+  async function removeAttachment(att: Attachment) {
+    if (!window.confirm(`Remove attachment “${att.name}”? This cannot be undone.`)) return;
+    setAttachmentBusy(att.path);
+    try {
+      const { error: rmErr } = await supabase.storage.from("contracts").remove([att.path]);
+      if (rmErr) throw new Error(rmErr.message);
+      setAttachments((prev) => prev.filter((a) => a.path !== att.path));
+    } catch (err: any) {
+      showError(`Could not remove ${att.name}: ${err?.message || "unknown error"}`);
+    } finally {
+      setAttachmentBusy(null);
+    }
+  }
+
+  // ---- Pickers (same sources as the New Contract form) ----------------------
+  useEffect(() => {
+    if (!profile || loading) return;
+    let cancelled = false;
+    const directory = () => {
+      let q = supabase.from("profiles_directory")
+        .select("id,full_name,first_name,last_name,role");
+      if (orgId) q = q.eq("org_id", orgId);
+      return q.order("full_name");
     };
-  }, [id, supabase]);
+    if (canAssignContractor) {
+      (async () => {
+        setContractors((s) => ({ ...s, loading: true }));
+        const { data, error: err } = await supabase.from("contractors")
+          .select("id,company_name,contact_name,status")
+          .in("status", ["active", "onboarding", "inactive"])
+          .order("company_name");
+        if (cancelled) return;
+        setContractors({
+          rows: (data ?? []) as ContractorRow[], loading: false,
+          error: err?.message ?? "", loaded: true,
+        });
+      })();
+    }
+    if (isAdmin) {
+      (async () => {
+        setClients((s) => ({ ...s, loading: true }));
+        setManagers((s) => ({ ...s, loading: true }));
+        const [{ data: clientRows, error: cErr }, { data: managerRows, error: mErr }] =
+          await Promise.all([
+            directory().eq("role", "client"),
+            directory().in("role", ["owner", "admin", "manager"]),
+          ]);
+        if (cancelled) return;
+        setClients({
+          rows: (clientRows ?? []) as DirectoryPerson[], loading: false,
+          error: cErr?.message ?? "", loaded: true,
+        });
+        setManagers({
+          rows: (managerRows ?? []) as DirectoryPerson[], loading: false,
+          error: mErr?.message ?? "", loaded: true,
+        });
+      })();
+    }
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.id, loading, isAdmin, canAssignContractor, orgId]);
 
+  useEffect(() => {
+    const source = form.source_type;
+    if (source === "manual" || !canSeeValues) return;
+    if (sourceRows[source]?.loaded || sourceRows[source]?.loading) return;
+    let cancelled = false;
+    setSourceRows((s) => ({ ...s, [source]: { ...emptyPicker<SourceRow>(), loading: true } }));
+    (async () => {
+      const query =
+        source === "service_request"
+          ? supabase.from("service_requests_visible")
+              .select("id,title,tracking_id,requester_email,gov_entity_type,gov_entity_name,description,client_id")
+              .order("created_at", { ascending: false })
+          : source === "crm"
+            ? supabase.from("crm_contacts_visible")
+                .select("id,name,company,email,service_interest,estimated_value")
+                .order("created_at", { ascending: false })
+            : supabase.from("proposals_visible")
+                .select("id,title,agency,estimated_value,awarded_value,solicitation_number")
+                .order("created_at", { ascending: false });
+      const { data, error: err } = await query;
+      if (cancelled) return;
+      setSourceRows((s) => ({
+        ...s,
+        [source]: {
+          rows: (data ?? []) as SourceRow[], loading: false,
+          error: err?.message ?? "", loaded: true,
+        },
+      }));
+    })();
+    return () => { cancelled = true; };
+  }, [form.source_type, canSeeValues, sourceRows]);
+
+  const activeSource = form.source_type === "manual" ? null : sourceRows[form.source_type];
+  const filteredSourceRows = useMemo(() => {
+    if (!activeSource || form.source_type === "manual") return [];
+    const q = sourceSearch.trim().toLowerCase();
+    const rows = q
+      ? activeSource.rows.filter((r) =>
+          sourceOptionLabel(form.source_type, r).toLowerCase().includes(q))
+      : activeSource.rows;
+    // Always keep the currently linked record selectable.
+    if (form.source_id && !rows.some((r) => r.id === form.source_id)) {
+      const linked = activeSource.rows.find((r) => r.id === form.source_id);
+      if (linked) return [linked, ...rows];
+    }
+    return rows;
+  }, [activeSource, form.source_type, form.source_id, sourceSearch]);
+
+  function changeSource(source_type: SourceType) {
+    set({ source_type, source_id: "" });
+    setSourceSearch("");
+    setPrefillNote("");
+  }
+
+  function selectSourceRecord(sourceId: string) {
+    set({ source_id: sourceId });
+    if (!sourceId || form.source_type === "manual") { setPrefillNote(""); return; }
+    const row = activeSource?.rows.find((r) => r.id === sourceId);
+    if (!row) return;
+    const patch: Partial<FormState> = {};
+    if (form.source_type === "service_request") {
+      const r = row as ServiceRequestRow;
+      if (r.title) patch.title = r.title;
+      if (r.description) patch.description = r.description;
+      const entity = ENTITY_FROM_REQUEST[(r.gov_entity_type ?? "").trim().toLowerCase()];
+      if (entity) patch.entity_type = entity;
+      if (r.gov_entity_name) patch.entity_name = r.gov_entity_name;
+      if (isAdmin && r.client_id) patch.client_id = r.client_id;
+    } else if (form.source_type === "crm") {
+      const r = row as CrmRow;
+      const who = r.company || r.name || "";
+      patch.title = r.service_interest
+        ? (who ? `${r.service_interest} — ${who}` : r.service_interest)
+        : (who ? `Contract — ${who}` : "");
+      if (r.service_interest) patch.description = `Service interest: ${r.service_interest}`;
+      if (who) patch.entity_name = who;
+      if (r.estimated_value != null) patch.final_amount = String(r.estimated_value);
+    } else {
+      const r = row as ProposalRow;
+      if (r.title) patch.title = r.title;
+      if (r.solicitation_number) patch.description = `Solicitation: ${r.solicitation_number}`;
+      if (r.agency) patch.entity_name = r.agency;
+      const amount = r.awarded_value ?? r.estimated_value;
+      if (amount != null) patch.final_amount = String(amount);
+    }
+    set(patch);
+    setPrefillNote("Prefilled from the linked record — review and edit anything before saving.");
+  }
+
+  function showError(message: string) {
+    setError(message);
+    requestAnimationFrame(() => errorRef.current?.focus());
+  }
+
+  // ---- Save (session-refresh + one 401 retry, like Create) ------------------
   async function handleSubmit(e: React.FormEvent) {
-  e.preventDefault();
-
-  // Prevent double submission
-  if (saving) return;
-
-  try {
+    e.preventDefault();
+    if (saving) return;
+    setError("");
+    setSavedNote("");
+    if (!form.title.trim()) { showError("Contract title is required."); return; }
+    if (canSeeValues && form.source_type !== "manual" && !form.source_id) {
+      showError("Select the linked record for this source, or switch the source to Manual.");
+      return;
+    }
+    if (form.period_start && form.period_end && form.period_end < form.period_start) {
+      showError("End date must be on or after the start date.");
+      return;
+    }
+    if (form.final_amount && Number(form.final_amount) < 0) {
+      showError("Contract amount cannot be negative.");
+      return;
+    }
+    try {
       setSaving(true);
-
-      // 0) Ensure user session and get access token (for secure-route / RLS)
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token;
-      if (!accessToken) {
-        router.push("/login");
-        return;
+      setSessionExpired(false);
+      const submitOnce = async () => {
+        let { data: sessionData } = await supabase.auth.getSession();
+        const expiresAt = sessionData.session?.expires_at ?? 0;
+        if (!sessionData.session || expiresAt * 1000 < Date.now() + 60_000) {
+          const refreshed = await supabase.auth.refreshSession();
+          if (refreshed.data.session) sessionData = { session: refreshed.data.session };
+        }
+        const accessToken = sessionData.session?.access_token;
+        const captchaToken = await getRecaptchaToken("contract_update");
+        const body = new FormData();
+        body.set("captchaToken", captchaToken);
+        // contract_number is locked — never sent.
+        body.set("source_type", form.source_type);
+        if (canSeeValues) body.set("source_id", form.source_type === "manual" ? "" : form.source_id);
+        body.set("entity_type", form.entity_type);
+        body.set("entity_name", form.entity_name.trim());
+        body.set("title", form.title.trim());
+        body.set("description", form.description.trim());
+        body.set("location", form.location.trim());
+        if (canSeeValues) {
+          body.set("final_amount", form.final_amount);
+          body.set("payment_terms", form.payment_terms);
+          body.set("contractor_id", form.contractor_id);
+        }
+        body.set("period_start", form.period_start);
+        body.set("period_end", form.period_end);
+        body.set("status", form.status);
+        if (isAdmin) {
+          body.set("client_id", form.client_id);
+          body.set("owner_id", form.owner_id);
+          body.set("admin_status", form.admin_status);
+        }
+        files.forEach((f) => body.append("files", f));
+        const res = await fetch(`/api/contracts/${id}`, {
+          method: "PUT",
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+          body,
+        });
+        const json = await res.json().catch(() => ({}));
+        return { res, json };
+      };
+      let { res, json } = await submitOnce();
+      if (res.status === 401) {
+        await supabase.auth.refreshSession().catch(() => null);
+        ({ res, json } = await submitOnce());
       }
-
-      // 1) Captcha v3
-      const captchaToken = await getRecaptchaToken("contract_update");
-
-      // 2) Build multipart body for your /api/contracts/[id] PUT handler
-      const body = new FormData();
-      body.set("captchaToken", captchaToken); // server may accept "captchaToken" or "recaptchaToken"
-
-      body.set("contract_number", form.contract_number ?? "");
-      body.set("source_type", form.source_type ?? "manual");
-      body.set("gov_type", form.gov_type ?? "");
-      body.set("title", form.title ?? "");
-      body.set("description", form.description ?? "");
-      // Omit masked/admin-only fields for non-admins so an employee save
-      // cannot blank the stored amount, client, or admin stage. (API must
-      // treat a missing field as "unchanged" — see report caveat.)
-      if (canSeeValues) body.set("final_amount", form.final_amount ?? "");
-      body.set("period_start", form.period_start ?? "");
-      body.set("period_end", form.period_end ?? "");
-      if (isAdmin) body.set("client_id", form.client_id ?? "");
-      body.set("status", form.status ?? "");
-      if (isAdmin) body.set("admin_status", form.admin_status ?? "");
-
-      files.forEach((f) => body.append("files", f));
-
-      // 3) PUT to API (user-scoped via Authorization header)
-      const res = await fetch(`/api/contracts/${id}`, {
-        method: "PUT",
-        headers: { Authorization: `Bearer ${accessToken}` },
-        body,
-      });
-
-      const text = await res.text();
-      const json = safeParseJSON(text);
-
       if (!res.ok) {
-        const message =
-          json?.error ||
-          json?.message ||
-          text ||
-          "Update failed";
-
-        console.error("UPDATE ERROR:", message);
-        alert(message);
-
+        if (res.status === 401) {
+          try { window.sessionStorage.setItem(draftKey, JSON.stringify(form)); } catch {}
+          setSessionExpired(true);
+        }
+        showError(json.error || "Update failed — nothing was saved.");
         return;
       }
-
-      // log contract update
+      try { window.sessionStorage.removeItem(draftKey); } catch {}
+      setFiles([]);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       if (originalStatus && originalStatus !== form.status) {
         await logContractActivity({
           supabase,
           contractId: id,
           activityType: CONTRACT_ACTIVITY_TYPES.STATUS_CHANGED,
           note: `Status changed from ${originalStatus} to ${form.status}`,
-          metadata: {
-            previous_status: originalStatus,
-            new_status: form.status,
-          },
-        });
+          metadata: { previous_status: originalStatus, new_status: form.status },
+        }).catch(() => null);
+        setOriginalStatus(form.status);
       }
-
-      router.push(`/requests`);
+      setSavedNote(
+        `Saved${json.uploaded ? ` — ${json.uploaded} attachment(s) uploaded` : ""}.`
+      );
     } catch (err) {
       console.error(err);
-      alert("Unexpected error");
+      showError("Unexpected error — nothing was saved. Please try again.");
     } finally {
       setSaving(false);
     }
   }
 
-  // ✅ Early returns happen AFTER hooks—this is valid
-  if (loading) {
+  if (loading || profileLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 px-6 py-12 dark:bg-black">
-        <div className="mx-auto max-w-3xl rounded-2xl border border-gray-200 bg-white/90 p-10 shadow-xl dark:border-white/10 dark:bg-white/5">
-          <div className="mb-6 h-8 w-48 animate-pulse rounded bg-gray-200 dark:bg-white/10" />
-          <div className="space-y-3">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="h-10 w-full animate-pulse rounded bg-gray-100 dark:bg-white/10" />
-            ))}
-          </div>
+      <div className="mx-auto max-w-3xl p-4 sm:p-6" aria-busy="true">
+        <PageHeader title="Edit Contract" sub="Loading contract…" />
+        <div className={`${card} space-y-3`}>
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="h-11 w-full animate-pulse rounded bg-slate-100" />
+          ))}
         </div>
       </div>
     );
   }
 
-  if (errorMsg) {
+  if (error && !contractNumber && !form.title) {
     return (
-      <div className="min-h-screen bg-gray-50 px-6 py-12 dark:bg-black">
-        <div className="mx-auto max-w-3xl rounded-2xl border border-rose-200 bg-rose-50 p-10 text-rose-800 dark:border-rose-400/20 dark:bg-rose-500/10 dark:text-rose-300">
-          {errorMsg}
+      <div className="mx-auto max-w-3xl p-4 sm:p-6">
+        <PageHeader title="Edit Contract" />
+        <div ref={errorRef} tabIndex={-1} className="outline-none">
+          <ErrorNote error={error} />
         </div>
+        <Link href="/contracts" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+          Back to contracts
+        </Link>
       </div>
     );
   }
+
+  const noun = sourceNoun(form.source_type);
+  const linkedClientMissing = Boolean(
+    form.client_id && clients.loaded && !clients.rows.some((c) => c.id === form.client_id)
+  );
+  const ownerMissing = Boolean(
+    form.owner_id && managers.loaded && !managers.rows.some((m) => m.id === form.owner_id)
+  );
+  const contractorMissing = Boolean(
+    form.contractor_id && contractors.loaded &&
+    !contractors.rows.some((c) => c.id === form.contractor_id)
+  );
+  const linkedSourceMissing = Boolean(
+    form.source_id && activeSource?.loaded &&
+    !activeSource.rows.some((r) => r.id === form.source_id)
+  );
+  const paymentTermsCustom = Boolean(
+    form.payment_terms && !PAYMENT_TERMS.includes(form.payment_terms)
+  );
 
   return (
-    <div className="min-h-screen bg-gray-50 py-12 px-6 dark:bg-black">
-      <div className="mx-auto max-w-3xl rounded-2xl border border-gray-200 bg-white/90 p-10 shadow-xl backdrop-blur dark:border-white/10 dark:bg-white/5">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
-            Edit Contract
-          </h1>
-          {trackingId && (
-            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-              <span className="font-medium">Tracking ID:</span> {trackingId}
-            </p>
-          )}
-        </div>
+    <div className="mx-auto max-w-3xl p-4 sm:p-6">
+      <PageHeader
+        title="Edit Contract"
+        sub={trackingId ? `Tracking ID: ${trackingId}` : undefined}
+      />
 
-        {/* Contract Timeline */}
-        <div className="mb-10">
+      <div ref={errorRef} tabIndex={-1} className="outline-none">
+        <ErrorNote error={error} />
+      </div>
+      {savedNote && (
+        <p role="status" className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          {savedNote}
+        </p>
+      )}
+      {sessionExpired && (
+        <p role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Your entries are saved on this device.{" "}
+          <Link href={`/login?returnTo=/contracts/${id}`} className="font-semibold underline">
+            Sign in again
+          </Link>{" "}
+          and you will come back to this form filled in (re-select any new attachments).
+        </p>
+      )}
+
+      {/* Lifecycle / deliverables / vendor submissions / activity (retained) */}
+      <div className="mb-6 space-y-6">
+        <section className={card} aria-label="Contract lifecycle">
+          <h2 className="mb-2 border-b border-slate-200 pb-3 text-lg font-semibold text-[#0a1f44]">
+            Contract Lifecycle
+          </h2>
           <ContractTimeline
             status={form.status || "draft"}
-            vendorAssigned={!!vendorName}
+            vendorAssigned={Boolean(vendorName || form.contractor_id)}
             submissionStatus={submissionStatus}
           />
-        </div>
-        {/* Deliverables */}
-        <div className="mt-8">
-          <DeliverablesSection contractId={id} />
-        </div>
-        {/* Vendor Submissions */}
-        <div className="mt-8">
-          <VendorSubmissions contractId={id} />
-        </div>
-        {/* Contract Activity */}
+          {(ownerName || vendorName) && (
+            <p className="mt-3 text-sm text-slate-600">
+              {ownerName && <>Contract owner: <span className="font-medium">{ownerName}</span></>}
+              {ownerName && vendorName && " · "}
+              {vendorName && <>Assigned vendor: <span className="font-medium">{vendorName}</span></>}
+            </p>
+          )}
+        </section>
+        <DeliverablesSection contractId={id} />
+        <VendorSubmissions contractId={id} />
+        <section className={card} aria-label="Contract activity">
+          <h2 className="mb-2 border-b border-slate-200 pb-3 text-lg font-semibold text-[#0a1f44]">
+            Contract Activity
+          </h2>
+          <ContractActivityTimeline contractId={id} />
+        </section>
+      </div>
 
-        <div className="mt-10">
-          <Section
-            title="Contract Activity"
-            icon={<CalendarRange className="h-5 w-5" />}
-          >
-            <ContractActivityTimeline contractId={id} />
-          </Section>
-        </div>
-        {/* Vendor Assignment */}
-        <div className="mt-8 space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-6">
+        <Section title="Contract Information" icon={<FileSignature className="h-5 w-5" aria-hidden="true" />}>
+          <div>
+            <label htmlFor="contract-number" className={label}>Contract number</label>
+            <div className="relative">
+              <input
+                id="contract-number" type="text" readOnly aria-readonly="true"
+                value={contractNumber || "Auto-generated"}
+                className={`${control} bg-slate-50 pr-11 text-slate-500`}
+              />
+              <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Locked — assigned by the system when the contract was created. It cannot be edited.
+            </p>
+          </div>
 
-          {vendorName && (
-            <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 dark:border-green-400/20 dark:bg-green-500/10 dark:text-green-300">
-              <div className="font-semibold">Assigned Vendor</div>
-              <div className="flex items-center gap-2 mt-1">
-                <span className="text-base">👤</span>
-                <span>{vendorName}</span>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="source-type" className={label}>Source</label>
+              <select
+                id="source-type" name="source_type" className={control}
+                value={form.source_type}
+                disabled={!canSeeValues}
+                onChange={(e) => changeSource(e.target.value as SourceType)}
+              >
+                {SOURCE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="entity-type" className={label}>Entity</label>
+              <select
+                id="entity-type" name="entity_type" className={control}
+                value={form.entity_type} onChange={handleChange}
+              >
+                {ENTITY_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {form.source_type !== "manual" && canSeeValues && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#0a1f44]">
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+                Linked {noun}
               </div>
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="source-search" className={label}>Search</label>
+                  <input
+                    id="source-search" type="search" className={control}
+                    placeholder={`Search ${noun}s…`}
+                    value={sourceSearch}
+                    onChange={(e) => setSourceSearch(e.target.value)}
+                    disabled={activeSource?.loading}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="source-id" className={label}>
+                    {SOURCE_OPTIONS.find((o) => o.value === form.source_type)?.label} record *
+                  </label>
+                  <select
+                    id="source-id" name="source_id" className={control}
+                    value={form.source_id}
+                    onChange={(e) => selectSourceRecord(e.target.value)}
+                    disabled={activeSource?.loading}
+                    required
+                  >
+                    <option value="">
+                      {activeSource?.loading ? `Loading ${noun}s…` : `Select a ${noun}`}
+                    </option>
+                    {linkedSourceMissing && (
+                      <option value={form.source_id}>Linked {noun} (current)</option>
+                    )}
+                    {filteredSourceRows.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {sourceOptionLabel(form.source_type, r)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {activeSource?.error && (
+                <p role="alert" className="mt-2 text-sm text-red-700">
+                  Could not load {noun}s: {activeSource.error}
+                </p>
+              )}
+              {prefillNote && (
+                <p role="status" className="mt-2 text-sm text-emerald-800">{prefillNote}</p>
+              )}
             </div>
           )}
-
-          {ownerName && (
-            <p className="text-sm text-gray-600 dark:text-gray-400">
-              <span className="font-medium">Contract owner:</span> {ownerName}
+          {form.source_type !== "manual" && !canSeeValues && (
+            <p className="text-sm text-slate-600">
+              Source: {SOURCE_OPTIONS.find((o) => o.value === form.source_type)?.label}
+              {form.source_id ? " (linked record on file)" : ""}
             </p>
           )}
 
-          {isAdmin && (
-            <AssignVendor
-              contractId={id}
-              mode={vendorName ? "change" : "assign"}
+          <div>
+            <label htmlFor="entity-name" className={label}>Entity name</label>
+            <input
+              id="entity-name" name="entity_name" type="text" className={control}
+              placeholder="e.g. Agency, county, company, or person name"
+              autoComplete="organization"
+              value={form.entity_name} onChange={handleChange}
             />
-          )}
+          </div>
 
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-10">
-          {/* Contract Info */}
-          <Section title="Contract Information" icon={<FileSignature className="h-5 w-5" />}>
-            <Field
-              label="Contract Number"
-              name="contract_number"
-              value={form.contract_number}
-              placeholder="e.g., FED-2026-1123"
-              required
-              onChange={handleChange}
-            />
-            <div className="grid grid-cols-2 gap-4">
-              <Select
-                label="Source Type"
-                name="source_type"
-                value={form.source_type}
-                onChange={handleChange}
-                options={[
-                  { value: "manual", label: "Manual" },
-                  { value: "request", label: "From Request" },
-                ]}
-              />
-              <Select
-                label="Government Type"
-                name="gov_type"
-                value={form.gov_type}
-                onChange={handleChange}
-                options={[
-                  { value: "", label: "Select Type" },
-                  { value: "federal", label: "Federal" },
-                  { value: "state", label: "State" },
-                  { value: "local", label: "Local" },
-                ]}
-              />
-            </div>
-            <Field
-              label="Contract Title"
-              name="title"
-              value={form.title}
+          <div>
+            <label htmlFor="contract-title" className={label}>
+              Contract title <span aria-hidden="true">*</span>
+              <span className="sr-only">(required)</span>
+            </label>
+            <input
+              id="contract-title" name="title" type="text" required className={control}
               placeholder="Short project description"
-              onChange={handleChange}
+              value={form.title} onChange={handleChange}
             />
-            <FieldArea
-              label="Description"
-              name="description"
-              value={form.description}
+          </div>
+
+          <div>
+            <label htmlFor="contract-description" className={label}>Scope of work</label>
+            <textarea
+              id="contract-description" name="description" rows={4}
+              className={`${control} min-h-24`}
               placeholder="Detailed scope of work or notes"
-              rows={4}
-              onChange={handleChange}
+              value={form.description} onChange={handleChange}
             />
-          </Section>
+          </div>
 
-          {/* Financials — owner/admin/manager only; employees never see
-              contract amounts. */}
-          {canSeeValues && (
-            <Section title="Financial Details" icon={<DollarSign className="h-5 w-5" />}>
-              <Field
-                label="Final Amount"
-                name="final_amount"
-                type="number"
-                value={form.final_amount}
-                placeholder="e.g., 250000"
-                onChange={handleChange}
-              />
-            </Section>
-          )}
+          <div>
+            <label htmlFor="contract-location" className={label}>Location</label>
+            <input
+              id="contract-location" name="location" type="text" className={control}
+              placeholder="City, State or site address"
+              value={form.location} onChange={handleChange}
+            />
+          </div>
+        </Section>
 
-          {/* Period */}
-          <Section title="Period of Performance" icon={<CalendarRange className="h-5 w-5" />}>
-            <div className="grid grid-cols-2 gap-4">
-              <Field label="Start Date" name="period_start" type="date" value={form.period_start} onChange={handleChange} />
-              <Field label="End Date" name="period_end" type="date" value={form.period_end} onChange={handleChange} />
-            </div>
-          </Section>
-
-          {/* Ownership — client identifier is admin-only. */}
-          {isAdmin && (
-            <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" />}>
-              <Field
-                label="Client User ID"
-                name="client_id"
-                value={form.client_id}
-                placeholder="UUID (optional)"
-                onChange={handleChange}
-              />
-            </Section>
-          )}
-
-          {/* Status */}
-          <Section title="Status" icon={<FileSignature className="h-5 w-5" />}>
-            <div className="grid grid-cols-2 gap-4">
-              <Select
-                label="Contract Status"
-                name="status"
-                value={form.status}
-                onChange={handleChange}
-                options={[
-                  { value: "", label: "Select" },
-                  { value: "draft", label: "Draft" },
-                  { value: "active", label: "Active" },
-                  { value: "at_risk", label: "At Risk" },
-                  { value: "completed", label: "Completed" },
-                  { value: "closed", label: "Closed" },
-                  { value: "terminated", label: "Terminated" },
-                ]}
-              />
-              {isAdmin && (
-                <Select
-                  label="Admin Stage"
-                  name="admin_status"
-                  value={form.admin_status}
-                  onChange={handleChange}
-                  options={[
-                    { value: "", label: "Select" },
-                    { value: "awarded", label: "Awarded" },
-                    { value: "active", label: "Active" },
-                    { value: "completed", label: "Completed" },
-                    { value: "closed", label: "Closed" },
-                  ]}
+        {canSeeValues && (
+          <Section title="Financial Details" icon={<DollarSign className="h-5 w-5" aria-hidden="true" />}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="final-amount" className={label}>Contract amount ($)</label>
+                <input
+                  id="final-amount" name="final_amount" type="number"
+                  min="0" step="0.01" inputMode="decimal" className={control}
+                  placeholder="e.g. 250000"
+                  value={form.final_amount} onChange={handleChange}
                 />
-              )}
-            </div>
-          </Section>
-
-          {/* Files */}
-          <Section title="Attachments" icon={<Upload className="h-5 w-5" />}>
-            <div className="rounded-lg border border-dashed border-gray-500 p-4 dark:border-white/10">
-              <input ref={fileRef} type="file" multiple onChange={handleFiles} className="hidden" />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="rounded-lg border border-gray-500 bg-white px-3 py-2 text-sm hover:bg-gray-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
-              >
-                Select files
-              </button>
-              {!!files.length && (
-                <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-gray-700 dark:text-gray-300">
-                  {files.map((f, i) => (
-                    <li key={i}>
-                      {f.name} <span className="text-xs text-gray-500">({Math.round(f.size / 1024)} KB)</span>
-                    </li>
+              </div>
+              <div>
+                <label htmlFor="payment-terms" className={label}>Payment terms</label>
+                <select
+                  id="payment-terms" name="payment_terms" className={control}
+                  value={form.payment_terms} onChange={handleChange}
+                >
+                  <option value="">Select payment terms</option>
+                  {paymentTermsCustom && (
+                    <option value={form.payment_terms}>{form.payment_terms}</option>
+                  )}
+                  {PAYMENT_TERMS.map((t) => (
+                    <option key={t} value={t}>{t}</option>
                   ))}
-                </ul>
-              )}
+                </select>
+              </div>
             </div>
           </Section>
+        )}
 
-          {/* Submit */}
-          <motion.button
-            type="submit"
-            disabled={saving}
-            whileTap={{ scale: 0.97 }}
-            className="w-full rounded-xl bg-blue-600 py-3 font-semibold text-white shadow transition hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {saving ? "Saving..." : "Save Changes"}
-          </motion.button>
-        </form>
-      </div>
+        <Section title="Period of Performance" icon={<CalendarRange className="h-5 w-5" aria-hidden="true" />}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="period-start" className={label}>Start date</label>
+              <input
+                id="period-start" name="period_start" type="date" className={control}
+                value={form.period_start} onChange={handleChange}
+              />
+            </div>
+            <div>
+              <label htmlFor="period-end" className={label}>End date</label>
+              <input
+                id="period-end" name="period_end" type="date" className={control}
+                min={form.period_start || undefined}
+                value={form.period_end} onChange={handleChange}
+              />
+            </div>
+          </div>
+        </Section>
+
+        <Section title="Ownership & Assignment" icon={<Users className="h-5 w-5" aria-hidden="true" />}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {isAdmin ? (
+              <div>
+                <label htmlFor="owner-id" className={label}>Assigned manager</label>
+                <select
+                  id="owner-id" name="owner_id" className={control}
+                  value={form.owner_id} onChange={handleChange}
+                  disabled={managers.loading}
+                >
+                  <option value="">No manager assigned</option>
+                  {ownerMissing && (
+                    <option value={form.owner_id}>
+                      {ownerName ? `${ownerName} (current)` : "Current assignee"}
+                    </option>
+                  )}
+                  {managers.rows.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {displayName(m, "Team member")}
+                      {profile && m.id === profile.id ? " (you)" : ""}
+                      {m.role ? ` — ${m.role}` : ""}
+                    </option>
+                  ))}
+                </select>
+                {managers.loading && <p className="mt-1 text-xs text-slate-500">Loading managers…</p>}
+                {managers.error && (
+                  <p role="alert" className="mt-1 text-sm text-red-700">
+                    Could not load managers: {managers.error}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="owner-locked" className={label}>Assigned manager</label>
+                <div className="relative">
+                  <input
+                    id="owner-locked" type="text" readOnly aria-readonly="true"
+                    value={ownerName ?? "Unassigned"}
+                    className={`${control} bg-slate-50 pr-11 text-slate-500`}
+                  />
+                  <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                </div>
+                <p className="mt-1 text-xs text-slate-500">Only an admin can reassign the manager.</p>
+              </div>
+            )}
+
+            {canAssignContractor ? (
+              <div>
+                <label htmlFor="contractor-id" className={label}>Assigned contractor (optional)</label>
+                <select
+                  id="contractor-id" name="contractor_id" className={control}
+                  value={form.contractor_id} onChange={handleChange}
+                  disabled={contractors.loading}
+                >
+                  <option value="">
+                    {contractors.loading ? "Loading contractors…" : "No contractor assigned"}
+                  </option>
+                  {contractorMissing && (
+                    <option value={form.contractor_id}>
+                      {vendorName ? `${vendorName} (current)` : "Current contractor"}
+                    </option>
+                  )}
+                  {contractors.rows.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {[c.company_name, c.contact_name].filter(Boolean).join(" — ") || "Contractor"}
+                      {c.status && c.status !== "active" ? ` (${c.status})` : ""}
+                    </option>
+                  ))}
+                </select>
+                {contractors.error && (
+                  <p role="alert" className="mt-1 text-sm text-red-700">
+                    Could not load contractors: {contractors.error}
+                  </p>
+                )}
+                {!form.contractor_id && vendorName && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Currently assigned vendor: {vendorName}. Selecting a contractor replaces it;
+                    leaving this empty keeps it.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="contractor-locked" className={label}>Assigned contractor</label>
+                <div className="relative">
+                  <input
+                    id="contractor-locked" type="text" readOnly aria-readonly="true"
+                    value={vendorName ?? "None assigned"}
+                    className={`${control} bg-slate-50 pr-11 text-slate-500`}
+                  />
+                  <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                </div>
+              </div>
+            )}
+
+            {isAdmin && (
+              <div>
+                <label htmlFor="client-id" className={label}>Client (optional)</label>
+                <select
+                  id="client-id" name="client_id" className={control}
+                  value={form.client_id} onChange={handleChange}
+                  disabled={clients.loading}
+                >
+                  <option value="">
+                    {clients.loading ? "Loading clients…" : "No client linked"}
+                  </option>
+                  {linkedClientMissing && (
+                    <option value={form.client_id}>Linked client (current)</option>
+                  )}
+                  {clients.rows.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {displayName(c, "Client")}
+                    </option>
+                  ))}
+                </select>
+                {clients.error && (
+                  <p role="alert" className="mt-1 text-sm text-red-700">
+                    Could not load clients: {clients.error}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="Status" icon={<FileSignature className="h-5 w-5" aria-hidden="true" />}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="contract-status" className={label}>Contract status</label>
+              <select
+                id="contract-status" name="status" className={control}
+                value={form.status} onChange={handleChange}
+              >
+                <option value="">Select</option>
+                <option value="draft">Draft</option>
+                <option value="active">Active</option>
+                <option value="at_risk">At Risk</option>
+                <option value="completed">Completed</option>
+                <option value="closed">Closed</option>
+                <option value="terminated">Terminated</option>
+              </select>
+            </div>
+            {isAdmin && (
+              <div>
+                <label htmlFor="admin-status" className={label}>Admin stage</label>
+                <select
+                  id="admin-status" name="admin_status" className={control}
+                  value={form.admin_status} onChange={handleChange}
+                >
+                  <option value="">Select</option>
+                  <option value="awarded">Awarded</option>
+                  <option value="active">Active</option>
+                  <option value="completed">Completed</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="Attachments" icon={<Upload className="h-5 w-5" aria-hidden="true" />}>
+          {attachmentsError && (
+            <p role="alert" className="text-sm text-red-700">{attachmentsError}</p>
+          )}
+          {attachments.length > 0 ? (
+            <ul className="space-y-2">
+              {attachments.map((att) => (
+                <li
+                  key={att.path}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                >
+                  <span className="min-w-0 flex-1 break-all font-medium text-slate-800">{att.name}</span>
+                  {att.size != null && (
+                    <span className="text-xs text-slate-500">({Math.round(att.size / 1024)} KB)</span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={attachmentBusy === att.path}
+                    onClick={() => openAttachment(att)}
+                    className="inline-flex min-h-11 items-center px-2 font-semibold text-emerald-700 underline disabled:opacity-60"
+                  >
+                    Preview
+                  </button>
+                  {canSeeValues && (
+                    <button
+                      type="button"
+                      disabled={attachmentBusy === att.path}
+                      onClick={() => removeAttachment(att)}
+                      className="inline-flex min-h-11 items-center px-2 font-semibold text-red-700 underline disabled:opacity-60"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            !attachmentsError && (
+              <p className="text-sm text-slate-500">No attachments on file yet.</p>
+            )
+          )}
+
+          <div className="rounded-lg border border-dashed border-slate-400 p-4">
+            <label htmlFor="contract-files" className="sr-only">Add contract attachments</label>
+            <input
+              ref={fileInputRef}
+              id="contract-files"
+              type="file"
+              multiple
+              onChange={(e) => setFiles(e.target.files ? Array.from(e.target.files) : [])}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className={`${btnGhost} min-h-11`}
+            >
+              Select files
+            </button>
+            {files.length > 0 ? (
+              <ul className="mt-3 space-y-1 text-sm text-slate-700">
+                {files.map((f, i) => (
+                  <li key={`${f.name}-${i}`} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 break-all">{f.name}</span>
+                    <span className="text-xs text-slate-500">({Math.round(f.size / 1024)} KB)</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                      className="inline-flex min-h-11 items-center px-2 font-semibold text-red-700 underline"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-slate-500">
+                Add signed contract, award notice, scope, or purchase order (optional).
+              </p>
+            )}
+          </div>
+        </Section>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className={`${btnPrimary} min-h-11 w-full py-3`}
+        >
+          {saving ? "Saving…" : "Save Changes"}
+        </button>
+        <p className="text-center">
+          <Link href="/contracts" className="inline-flex min-h-11 items-center font-semibold text-emerald-700 underline">
+            Back to contracts
+          </Link>
+        </p>
+      </form>
     </div>
   );
 }
-
-/* ---------------- small UI helpers ---------------- */
 
 function Section({
-  title,
-  icon,
-  children,
+  title, icon, children,
 }: {
-  title: string;
-  icon: React.ReactNode;
-  children: React.ReactNode;
+  title: string; icon: React.ReactNode; children: React.ReactNode;
 }) {
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
-        {icon}
+    <section className={card}>
+      <h2 className="mb-2 flex items-center gap-2 border-b border-slate-200 pb-3 text-lg font-semibold text-[#0a1f44]">
+        <span className="text-emerald-700">{icon}</span>
         {title}
-      </div>
-      <div className="grid gap-5">{children}</div>
-    </div>
+      </h2>
+      <div className="grid gap-4">{children}</div>
+    </section>
   );
-}
-
-function Field(
-  props: React.InputHTMLAttributes<HTMLInputElement> & { label: string }
-) {
-  const { label, id: idProp, ...rest } = props;
-  const generatedId = useId();
-  const id = idProp ?? generatedId;
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <input id={id}
-        {...rest}
-        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
-      />
-    </div>
-  );
-}
-
-function FieldArea(
-  props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }
-) {
-  const { label, id: idProp, ...rest } = props;
-  const generatedId = useId();
-  const id = idProp ?? generatedId;
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <textarea id={id}
-        {...rest}
-        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
-      />
-    </div>
-  );
-}
-
-function Select({
-  label,
-  name,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  name: string;
-  value: string;
-  onChange: React.ChangeEventHandler<HTMLSelectElement>;
-  options: { value: string; label: string }[];
-}) {
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</label>
-      <select id={id}
-        name={name}
-        value={value}
-        onChange={onChange}
-        className="w-full rounded-lg border border-gray-500 bg-white px-4 py-2.5 text-sm transition focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-white/5"
-      >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
-/** Safe JSON parse helper */
-function safeParseJSON(text: string) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
 }

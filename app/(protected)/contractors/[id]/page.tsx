@@ -68,6 +68,8 @@ export default function ContractorProfilePage() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkNotice, setLinkNotice] = useState("");
 
   const load = useCallback(async () => {
     if (!profile || !contractorId) return;
@@ -121,6 +123,23 @@ export default function ContractorProfilePage() {
     if (!a.error) setAssignments(a.data ?? []);
     setLoaded(true);
   }, [profile, contractorId]);
+
+  async function linkPortalLogin() {
+    if (!contractor || linkBusy) return;
+    setLinkBusy(true); setLinkNotice(""); setError("");
+    try {
+      const res = await fetch("/api/contractors/link-login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contractorId: contractor.id }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error ?? "Could not link portal login");
+      setLinkNotice(`Portal login linked${json?.email ? ` — ${json.email}` : ""}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not link portal login");
+    } finally { setLinkBusy(false); }
+  }
 
   useEffect(() => {
     if (!profile) return;
@@ -232,7 +251,29 @@ export default function ContractorProfilePage() {
               <div>
                 <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Portal login</dt>
                 <dd className="mt-0.5 text-slate-800">
-                  {contractor.profile_id ? "Linked" : "Not linked yet"}
+                  {contractor.profile_id ? (
+                    <>Linked{contractor.email ? ` — ${contractor.email}` : ""} ✓</>
+                  ) : (
+                    <>
+                      Not linked yet
+                      {profile?.isAdmin && (
+                        <button type="button" disabled={linkBusy}
+                          onClick={linkPortalLogin}
+                          className="ml-2 inline-flex min-h-11 items-center rounded bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
+                          {linkBusy ? "Linking…" : "Link portal login"}
+                        </button>
+                      )}
+                      <span className="block text-xs text-slate-500">
+                        Links the verified account with this email. It also
+                        links automatically when the contractor signs in.
+                      </span>
+                    </>
+                  )}
+                  {linkNotice && (
+                    <span role="status" className="block text-xs font-semibold text-emerald-700">
+                      {linkNotice}
+                    </span>
+                  )}
                 </dd>
               </div>
             </dl>
@@ -242,14 +283,14 @@ export default function ContractorProfilePage() {
 
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Assignments" value={assignments.length} accent />
-        <Stat label="Documents" value={docs.length} />
+        <Stat label="Uploaded documents" value={docs.length} />
         <Stat label="Expiring / expired" value={expiringCount} />
         <Stat label="Unpaid payouts" value={money(unpaidTotal)} />
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <section aria-labelledby="contractor-documents" className={card}>
-          <h2 id="contractor-documents" className="sr-only">Documents and expiry</h2>
+          <h2 id="contractor-documents" className="sr-only">Uploaded Documents</h2>
           <ContractorDocumentsPanel contractor={contractor}
             isAdmin={Boolean(profile?.isAdmin)} onChanged={load} />
           {profile?.isAdmin && (

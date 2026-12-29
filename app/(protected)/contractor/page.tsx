@@ -8,7 +8,7 @@
 // admin links profile_id (or 0006 adds an email policy) — empty state
 // below says so instead of pretending.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   supabase, useProfile, input, btnGreen, card, Field,
@@ -55,8 +55,21 @@ export default function ContractorPortalPage() {
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState({ company_name: "", contact_name: "", phone: "", trade: "", payout_method: "" });
 
+  const claimTried = useRef(false);
   const load = useCallback(async () => {
     if (!profile) return;
+    // Self-heal: link this login to the contractor record by verified
+    // email (records created before signup were found by email fallback
+    // but never linked, so admin showed "Not linked yet").
+    if (!claimTried.current) {
+      claimTried.current = true;
+      try {
+        await fetch("/api/access/claim", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+      } catch { /* best-effort */ }
+    }
     let { data: own, error: err } = await supabase.from("contractors")
       .select("*").eq("profile_id", profile.id).maybeSingle();
     if (!own && !err && profile.email) {
@@ -128,7 +141,7 @@ export default function ContractorPortalPage() {
   return (
     <div className="mx-auto max-w-7xl p-4 sm:p-6">
       <PageHeader title="Contractor portal"
-        sub="Your assignments, documents, payouts and company profile." />
+        sub="Your assignments, uploaded documents, payouts and company profile." />
       <ErrorNote error={error} />
       {notice && <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
 
@@ -164,7 +177,7 @@ export default function ContractorPortalPage() {
           <div className="mb-6">
             <label htmlFor="contractor-search" className="sr-only">Search assignments and documents</label>
             <input id="contractor-search" type="search" className={`${input} sm:max-w-xs`}
-              placeholder="Search assignments, documents…"
+              placeholder="Search assignments, uploaded documents…"
               value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
 
