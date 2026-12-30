@@ -29,6 +29,14 @@
 // portal looks up by profile_id (previously accept only set
 // profiles.org_id/role, so invited contractors landed on "No contractor
 // record linked to this login yet").
+//
+// Contractor TEAM invites (0036, invitations.contractor_id set) are the
+// exception: the invitee joins the inviting contractor's company as a
+// team member (contractor_team_members row, profile role "vendor",
+// same org) and NO new contractors row is created — they are not a
+// separate contractor company. They land on /vendor/team. A login that
+// is already a contractor principal, or an active team member of a
+// different company, cannot accept a team invite.
 import { createUserClient } from "@/lib/supabase/user";
 import { logAudit } from "@/lib/audit/log-audit";
 import {
@@ -59,6 +67,11 @@ export type InvitationRow = {
   revoked_at: string | null;
   invitee_name?: string | null;
   created_at?: string | null;
+  // 0036 contractor team invite: company being joined + scoped team
+  // role. Null/absent on ordinary org invitations (and pre-0036).
+  contractor_id?: string | null;
+  contractor_team_role?: string | null;
+  invited_by?: string | null;
   // Exact stored token values, selected only so a failed apply can roll
   // the claim back faithfully. Never returned to clients or logged.
   token?: string | null;
@@ -114,35 +127,45 @@ export function isMissingInviteeNameColumn(error: unknown): boolean {
 }
 
 const INVITATION_COLUMNS =
-  "id, email, role, org_id, expires_at, accepted_at, revoked_at, created_at";
-const INVITATION_COLUMNS_WITH_NAME = `${INVITATION_COLUMNS}, invitee_name`;
+  "id, email, role, org_id, expires_at, accepted_at, revoked_at, created_at, invited_by";
+// Optional columns by migration: invitee_name (0012), contractor_id +
+// contractor_team_role (0036). Dropped one at a time on missing-column
+// errors so accept keeps working before those migrations run.
+const INVITATION_OPTIONAL_COLUMNS = [
+  "invitee_name",
+  "contractor_id",
+  "contractor_team_role",
+];
 
 /**
  * Find an invitation by raw token (hash first, legacy plaintext second —
- * see token.ts), selecting invitee_name when the column exists and
- * retrying without it pre-0012.
+ * see token.ts), selecting optional columns when they exist and
+ * retrying without each missing one (pre-0012 / pre-0036).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function lookupInvitationForAccept(supabase: any, token: string) {
-  const withName = await lookupInvitationByToken(
-    supabase,
-    token,
-    INVITATION_COLUMNS_WITH_NAME
-  );
-  if (!withName.error || !isMissingInviteeNameColumn(withName.error)) {
-    return withName;
+  const optional = [...INVITATION_OPTIONAL_COLUMNS];
+  for (let attempt = 0; attempt <= INVITATION_OPTIONAL_COLUMNS.length; attempt++) {
+    const columns = [INVITATION_COLUMNS, ...optional].join(", ");
+    const result = await lookupInvitationByToken(supabase, token, columns);
+    if (!result.error) {
+      return {
+        ...result,
+        data: result.data
+          ? {
+              invitee_name: null,
+              contractor_id: null,
+              contractor_team_role: null,
+              ...result.data,
+            }
+          : null,
+      };
+    }
+    const missing = optional.find((col) => isMissingColumn(result.error, col));
+    if (!missing) return result;
+    optional.splice(optional.indexOf(missing), 1);
   }
-  const withoutName = await lookupInvitationByToken(
-    supabase,
-    token,
-    INVITATION_COLUMNS
-  );
-  return {
-    ...withoutName,
-    data: withoutName.data
-      ? { invitee_name: null, ...withoutName.data }
-      : null,
-  };
+  return { data: null, error: new Error("invitation lookup failed"), matchedBy: null };
 }
 
 /**
@@ -154,11 +177,11 @@ export async function lookupInvitationForAccept(supabase: any, token: string) {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function findPendingInvitationByEmail(supabase: any, email: string) {
-  const optional = ["invitee_name", "token_hash"];
+  const optional = [...INVITATION_OPTIONAL_COLUMNS, "token_hash"];
   // Fixed bound: `optional` shrinks as missing columns are dropped, so
   // bounding on its live length would give up before the final retry
-  // when both columns are missing.
-  for (let attempt = 0; attempt <= 2; attempt++) {
+  // when several columns are missing.
+  for (let attempt = 0; attempt <= INVITATION_OPTIONAL_COLUMNS.length + 1; attempt++) {
     const columns = [
       INVITATION_COLUMNS,
       ...optional,
@@ -177,7 +200,13 @@ export async function findPendingInvitationByEmail(supabase: any, email: string)
     if (!error) {
       return {
         data: data
-          ? { invitee_name: null, token_hash: null, ...data }
+          ? {
+              invitee_name: null,
+              contractor_id: null,
+              contractor_team_role: null,
+              token_hash: null,
+              ...data,
+            }
           : null,
         error: null,
       };
@@ -325,6 +354,111 @@ async function ensureContractorRecord(
   return { id: null, error: error ?? new Error("contractor insert failed") };
 }
 
+const TEAM_ROLES = ["team_member", "team_lead"];
+
+/**
+ * Link a contractor-team invitee to the inviting company (0036).
+ * Deliberately creates NO contractors row: the invitee is a team
+ * member of that company, not a separate contractor company, and
+ * contractors.profile_id stays unique to the company's principal.
+ * Pre-claim guards in applyInvitation already rejected principals and
+ * members of other companies; this re-checks under the claim and is
+ * idempotent for a repair re-apply (same company, already active).
+ */
+async function ensureTeamMembership(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  inv: InvitationRow,
+  user: { id: string; email: string }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<{ id: string; error: null } | { id: null; error: any }> {
+  const teamRole = TEAM_ROLES.includes(inv.contractor_team_role ?? "")
+    ? inv.contractor_team_role!
+    : "team_member";
+
+  const existing = await supabase
+    .from("contractor_team_members")
+    .select("id, contractor_id, status")
+    .eq("profile_id", user.id)
+    .eq("status", "active")
+    .limit(1)
+    .maybeSingle();
+  if (existing.error) return { id: null, error: existing.error };
+  if (existing.data) {
+    if (existing.data.contractor_id === inv.contractor_id) {
+      return { id: existing.data.id, error: null };
+    }
+    return {
+      id: null,
+      error: new Error("already an active team member of another contractor"),
+    };
+  }
+
+  // A removed membership for this company/email is revived rather than
+  // duplicated (partial unique index on active rows only).
+  const removed = await supabase
+    .from("contractor_team_members")
+    .select("id")
+    .eq("contractor_id", inv.contractor_id)
+    .ilike("email", escLike(user.email.trim()))
+    .eq("status", "removed")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (removed.error) return { id: null, error: removed.error };
+  if (removed.data) {
+    const { data: revived, error } = await supabase
+      .from("contractor_team_members")
+      .update({
+        profile_id: user.id,
+        org_id: inv.org_id,
+        team_role: teamRole,
+        status: "active",
+        invited_by: inv.invited_by ?? null,
+        invitation_id: inv.id,
+        joined_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", removed.data.id)
+      .eq("status", "removed")
+      .select("id")
+      .maybeSingle();
+    if (error) return { id: null, error };
+    if (revived) return { id: revived.id, error: null };
+    // Lost a race — fall through to insert / unique handling below.
+  }
+
+  const { data: inserted, error } = await supabase
+    .from("contractor_team_members")
+    .insert({
+      org_id: inv.org_id,
+      contractor_id: inv.contractor_id,
+      profile_id: user.id,
+      email: user.email,
+      team_role: teamRole,
+      status: "active",
+      invited_by: inv.invited_by ?? null,
+      invitation_id: inv.id,
+      joined_at: new Date().toISOString(),
+    })
+    .select("id")
+    .single();
+  if (!error && inserted) return { id: inserted.id, error: null };
+  if (error?.code === "23505") {
+    const retry = await supabase
+      .from("contractor_team_members")
+      .select("id, contractor_id")
+      .eq("profile_id", user.id)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (!retry.error && retry.data?.contractor_id === inv.contractor_id) {
+      return { id: retry.data.id, error: null };
+    }
+  }
+  return { id: null, error: error ?? new Error("team membership insert failed") };
+}
+
 /**
  * Create or link the employees record for a staff invitee
  * (member/manager/admin), mirroring ensureContractorRecord for
@@ -438,7 +572,16 @@ export async function applyInvitation({
     );
   }
 
-  const role = ACCEPTABLE_ROLES.includes(inv.role ?? "") ? inv.role! : "viewer";
+  // Contractor team invite (0036): profile role is forced to "vendor"
+  // no matter what the row says (the 0036 guard trigger also enforces
+  // this at write time) — a team invite can never grant staff/client/
+  // admin access.
+  const isTeamInvite = Boolean(inv.contractor_id);
+  const role = isTeamInvite
+    ? "vendor"
+    : ACCEPTABLE_ROLES.includes(inv.role ?? "")
+      ? inv.role!
+      : "viewer";
 
   // No-downgrade / no-move guard, checked BEFORE claiming so a rejected
   // apply does not burn the invitation.
@@ -457,6 +600,61 @@ export async function applyInvitation({
       "Your account profile is not set up yet. Contact support before accepting this invitation.",
       "profile_missing"
     );
+  }
+
+  if (isTeamInvite) {
+    // The company must still exist in the invitation's org, and the
+    // invitee must not already be a contractor principal or an active
+    // team member of a different company. Checked before claiming so
+    // a rejected apply does not burn the invitation.
+    const [company, asPrincipal, membership] = await Promise.all([
+      supabase
+        .from("contractors")
+        .select("id, org_id")
+        .eq("id", inv.contractor_id)
+        .maybeSingle(),
+      supabase
+        .from("contractors")
+        .select("id")
+        .eq("profile_id", user.id)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("contractor_team_members")
+        .select("id, contractor_id")
+        .eq("profile_id", user.id)
+        .eq("status", "active")
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    if (company.error || asPrincipal.error || membership.error) {
+      console.error(
+        "[invitations/apply] team invite guard lookup failed:",
+        company.error?.message ?? asPrincipal.error?.message ?? membership.error?.message
+      );
+      return fail(500, "Server error", "server");
+    }
+    if (!company.data || company.data.org_id !== inv.org_id) {
+      return fail(
+        409,
+        "This team invitation is no longer valid. Ask the contractor to send a new one.",
+        "already_member"
+      );
+    }
+    if (asPrincipal.data) {
+      return fail(
+        409,
+        "You already have your own contractor company login, so you cannot join another contractor's team.",
+        "already_member"
+      );
+    }
+    if (membership.data && membership.data.contractor_id !== inv.contractor_id) {
+      return fail(
+        409,
+        "You are already on another contractor's team.",
+        "already_member"
+      );
+    }
   }
 
   let alreadyAttached = false;
@@ -587,7 +785,20 @@ export async function applyInvitation({
       return fail(500, "Server error", "server");
     }
   }
-  if (role === "vendor") {
+  if (role === "vendor" && isTeamInvite) {
+    // Team member of the inviting company — no separate contractors
+    // row. contractorId reported/audited is the parent company.
+    const ensuredTeam = await ensureTeamMembership(supabase, inv, user);
+    if (ensuredTeam.error || !ensuredTeam.id) {
+      console.error(
+        "[invitations/apply] team membership failed:",
+        ensuredTeam.error?.message ?? "unknown error"
+      );
+      await rollback();
+      return fail(500, "Server error", "server");
+    }
+    contractorId = inv.contractor_id ?? null;
+  } else if (role === "vendor") {
     const ensured = await ensureContractorRecord(supabase, inv, profile, user);
     if (ensured.error || !ensured.id) {
       console.error(
@@ -612,13 +823,19 @@ export async function applyInvitation({
       source,
       already_attached: alreadyAttached,
       contractor_id: contractorId,
+      ...(isTeamInvite
+        ? { contractor_team_role: inv.contractor_team_role ?? "team_member" }
+        : {}),
     },
   });
 
   return {
     ok: true,
     role,
-    landing: landingForRole(role),
+    // Team members land on their company's team page inside the
+    // contractor portal (their login has no contractors row of its
+    // own for /contractor to resolve — see 0036 header).
+    landing: isTeamInvite ? "/vendor/team" : landingForRole(role),
     contractorId,
     alreadyAttached,
   };

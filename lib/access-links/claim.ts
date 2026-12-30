@@ -5,6 +5,19 @@
 // before signup, so signed-link recipients who later register see
 // everything in their portal. Idempotent; already-claimed rows never
 // move; each table best-effort (pre-0029 columns count 0).
+//
+// CONTRACTOR ISOLATION (0037): a contractor login (roster row linked
+// or matching the email, or an active contractor team membership)
+// claims ONLY its contractor application + roster link. It never
+// claims client records (invoices/requests/contracts/proposals/
+// client documents), inbox messages, CRM contacts or public-form
+// rows — claiming inbox/CRM by email was exactly how a contractor
+// ended up able to read admin messages. Staff/auditor accounts are
+// likewise limited to employee/application identity linking. A plain
+// vendor-role signup with NO contractor identity is the ambiguous
+// default-signup case: it may still claim client records and be
+// promoted to client below (a real contractor always has a roster
+// row, team row or vendor invitation creating one first).
 import { escapeFilterValue } from "@/lib/security/validate";
 import { linkContractorByEmail } from "@/lib/contractors/link-login";
 import { createNotifications } from "@/lib/notifications/create";
@@ -118,24 +131,43 @@ export async function claimRecordsForUser(
   rawEmail: string
 ): Promise<Record<string, number>> {
   const email = rawEmail.trim().toLowerCase();
-  // 0034: staff/contractor accounts never claim CLIENT records by
-  // email (amount escalation: manager/employee/vendor becoming the
-  // client on a contract/invoice/quote). Identity linking (employee
-  // roster, contractor application, inbox, CRM) still runs.
-  let skipClientClaims = false;
+  let role: string | null = null;
+  let contractorIdentity = false;
   try {
-    const [{ data: prof }, { data: roster }] = await Promise.all([
-      svc.from("profiles").select("role").eq("id", userId).maybeSingle(),
-      svc.from("contractors").select("id").eq("profile_id", userId).limit(1).maybeSingle(),
-    ]);
-    skipClientClaims =
-      ["owner", "admin", "manager", "member", "vendor", "auditor"]
-        .includes(prof?.role ?? "") || Boolean(roster);
+    const [{ data: prof }, { data: roster }, { data: rosterByEmail }] =
+      await Promise.all([
+        svc.from("profiles").select("role").eq("id", userId).maybeSingle(),
+        svc.from("contractors").select("id").eq("profile_id", userId).limit(1).maybeSingle(),
+        svc.from("contractors").select("id")
+          .ilike("email", escapeFilterValue(email)).limit(1).maybeSingle(),
+      ]);
+    role = prof?.role ?? null;
+    contractorIdentity = Boolean(roster || rosterByEmail);
+    if (!contractorIdentity) {
+      try {
+        const { data: team } = await svc.from("contractor_team_members")
+          .select("id").eq("profile_id", userId).eq("status", "active")
+          .limit(1).maybeSingle();
+        contractorIdentity = Boolean(team);
+        if (!contractorIdentity) {
+          const { data: teamByEmail } = await svc.from("contractor_team_members")
+            .select("id").ilike("email", escapeFilterValue(email))
+            .eq("status", "active").limit(1).maybeSingle();
+          contractorIdentity = Boolean(teamByEmail);
+        }
+      } catch { /* pre-0036 */ }
+    }
   } catch { /* pre-migration: claim as before */ }
-  const CLIENT_CLAIM_KEYS = ["invoices", "service_requests", "contracts",
-    "proposals", "client_documents"];
-  const specs = skipClientClaims
-    ? CLAIMS.filter((spec) => !CLIENT_CLAIM_KEYS.includes(spec.key))
+  const staffOrAuditor =
+    ["owner", "admin", "super_admin", "manager", "member", "auditor"]
+      .includes(role ?? "");
+  // Contractor: application only. Staff/auditor: employee +
+  // application identity only. Everyone else: full client claim.
+  const IDENTITY_KEYS = contractorIdentity
+    ? ["contractor_applications"]
+    : ["employees", "contractor_applications"];
+  const specs = contractorIdentity || staffOrAuditor
+    ? CLAIMS.filter((spec) => IDENTITY_KEYS.includes(spec.key))
     : CLAIMS;
   const results = await Promise.all(specs.map((spec) => claimTable(svc, spec, userId, email)));
   const claimed: Record<string, number> = {};
@@ -148,6 +180,7 @@ export async function claimRecordsForUser(
   // contact created after the submission. Only fills NULL links on
   // rows this login owns; best-effort per table (pre-0031 counts 0).
   try {
+    if (contractorIdentity || staffOrAuditor) throw new Error("skip-crm-backlink");
     const { data: crm } = await svc
       .from("crm_contacts").select("id")
       .eq("profile_id", userId)
@@ -170,7 +203,9 @@ export async function claimRecordsForUser(
       ]);
     }
   } catch (e) {
-    console.warn("[access/claim] CRM back-link skipped:", (e as Error).message);
+    if ((e as Error).message !== "skip-crm-backlink") {
+      console.warn("[access/claim] CRM back-link skipped:", (e as Error).message);
+    }
   }
 
   // Identity: public signup mints role "vendor" for everyone, so a
@@ -188,7 +223,8 @@ export async function claimRecordsForUser(
     // contractor (contractor_applications deliberately excluded).
     (claimed.seller_leads ?? 0) + (claimed.contact_submissions ?? 0) +
     (claimed.gov_submissions ?? 0) + (claimed.realestate_submissions ?? 0);
-  if (clientClaimed > 0 && !claimed.contractors && !claimed.employees) {
+  if (!contractorIdentity && !staffOrAuditor &&
+      clientClaimed > 0 && !claimed.contractors && !claimed.employees) {
     try {
       const { data: profile } = await svc
         .from("profiles").select("role, org_id").eq("id", userId).maybeSingle();
@@ -202,7 +238,12 @@ export async function claimRecordsForUser(
       console.warn("[access/claim] client role promotion skipped:", (e as Error).message);
     }
   }
-  claimed.access_links = await claimAccessLinks(svc, userId, email);
+  // Client signed links are never claimed by a contractor/staff
+  // login (0037): the link stays a client capability, and the
+  // access-token route refuses contractor recipients outright.
+  claimed.access_links = contractorIdentity || staffOrAuditor
+    ? 0
+    : await claimAccessLinks(svc, userId, email);
   const total = Object.values(claimed).reduce((a, b) => a + b, 0);
   if (total > 0) {
     // One in-app notification so the newly claimed records are
@@ -210,14 +251,24 @@ export async function claimRecordsForUser(
     const { data: profile } = await svc
       .from("profiles").select("org_id,role").eq("id", userId).maybeSingle()
       .then((r: any) => r, () => ({ data: null }));
-    await createNotifications(svc, {
-      orgId: profile?.org_id ?? null,
-      userIds: [userId],
-      title: "Your records are now in your account",
-      body: "Requests, contracts, proposals, invoices and documents shared with this email address were linked to your account.",
-      link: profile?.role === "client" ? "/client" : "/notifications",
-      type: "records_claimed",
-    });
+    await createNotifications(svc, contractorIdentity
+      ? {
+          orgId: profile?.org_id ?? null,
+          userIds: [userId],
+          title: "Your contractor account is linked",
+          body: "Your contractor record was linked to this login. Your contracts, assignments, documents and payouts are in your contractor portal.",
+          link: "/contractor",
+          type: "contractor_records_claimed",
+          relatedType: "contractor",
+        }
+      : {
+          orgId: profile?.org_id ?? null,
+          userIds: [userId],
+          title: "Your records are now in your account",
+          body: "Requests, contracts, proposals, invoices and documents shared with this email address were linked to your account.",
+          link: profile?.role === "client" ? "/client" : "/notifications",
+          type: "records_claimed",
+        });
   }
   return claimed;
 }

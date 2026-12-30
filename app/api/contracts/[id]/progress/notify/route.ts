@@ -38,6 +38,7 @@ import {
 } from "@/lib/email/templates";
 import { issueAccessLink } from "@/lib/access-links/token";
 import { isEmail } from "@/lib/security/validate";
+import { emailIsContractor, profileIsContractor } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -227,7 +228,11 @@ export async function POST(
       userIds: (string | null | undefined)[],
       title: string,
       bodyText: string,
-      skipIds: (string | null | undefined)[] = []
+      skipIds: (string | null | undefined)[] = [],
+      // Per-audience link (0037): staff /contracts, client /client,
+      // contractor /vendor/contracts — never a staff/client link in
+      // a contractor's notifications.
+      link: string = `/contracts/${contract.id}`
     ) => {
       const skip = new Set([user.id, ...skipIds].filter(Boolean));
       const rows = [...new Set(userIds.filter(Boolean) as string[])]
@@ -237,11 +242,16 @@ export async function POST(
           org_id: contract.org_id ?? null,
           title,
           body: bodyText,
-          link: `/contracts/${contract.id}`,
+          link,
         }));
       if (rows.length === 0) return;
       try {
-        const { error } = await svc.from("notifications").insert(rows);
+        const full = rows.map((r) => ({
+          ...r, type: "contract_progress",
+          related_type: "contract", related_id: contract.id, actor_id: user.id,
+        }));
+        let { error } = await svc.from("notifications").insert(full);
+        if (error) ({ error } = await svc.from("notifications").insert(rows));
         if (error) {
           console.error("[progress/notify] notifications insert:", error.message);
         } else {
@@ -285,10 +295,23 @@ export async function POST(
     /** Client email: contracts.client_email, else the client profile. */
     const clientContact = async () => {
       const profile = await profileContact(svc, contract.client_id);
+      const email = cleanEmail(contract.client_email) ?? profile?.email ?? null;
+      // Contractor isolation (0037): if the "client" identity is a
+      // contractor (roster/team/vendor on this contract), the client
+      // copy — signed link, scope price impact, /client notification
+      // — is skipped entirely.
+      const isContractorClient = Boolean(
+        (contract.client_id && contract.client_id === contract.vendor_id) ||
+        (contract.client_id && contract.client_id === contractor?.profile_id) ||
+        (email && contractor?.email && email === cleanEmail(contractor.email)) ||
+        (email && (await emailIsContractor(svc, email))) ||
+        (contract.client_id && (await profileIsContractor(svc, contract.client_id)))
+      );
       return {
-        email: cleanEmail(contract.client_email) ?? profile?.email ?? null,
+        email,
         name: profile?.name ?? null,
         profileId: profile?.id ?? null,
+        isContractorClient,
       };
     };
 
@@ -369,7 +392,7 @@ export async function POST(
       if (record.client_visible === true) {
         const client = await clientContact();
         if (
-          client.email &&
+          client.email && !client.isContractorClient &&
           client.email !== authorEmail &&
           client.email !== callerEmail
         ) {
@@ -392,7 +415,8 @@ export async function POST(
             [contract.client_id],
             "Progress update on your contract",
             `A new progress update was posted on "${contractTitle}".`,
-            [authorId]
+            [authorId],
+            "/client"
           );
         }
       }
@@ -485,12 +509,14 @@ export async function POST(
         await notifyInApp(
           [contractor?.profile_id, contract.vendor_id],
           `Scope change ${decision}`,
-          `"${title}" on "${contractTitle}" was ${decision}.`
+          `"${title}" on "${contractTitle}" was ${decision}.`,
+          [],
+          `/vendor/contracts/${contract.id}`
         );
 
         if (decision === "approved") {
           const client = await clientContact();
-          if (client.email && client.email !== callerEmail) {
+          if (client.email && !client.isContractorClient && client.email !== callerEmail) {
             await sendClientSignedLink(
               client.email,
               (accessUrl) =>
@@ -509,7 +535,9 @@ export async function POST(
             await notifyInApp(
               [contract.client_id],
               "Approved change to your contract",
-              `"${title}" was approved on "${contractTitle}".`
+              `"${title}" was approved on "${contractTitle}".`,
+              [],
+              "/client"
             );
           }
         }

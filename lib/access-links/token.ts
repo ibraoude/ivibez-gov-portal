@@ -6,9 +6,16 @@
 // RLS policies), plus expiry/revocation. One live link per
 // (resource_type, resource_id, recipient_email) — issuing a new token
 // rotates the row and kills the previous link for that recipient.
+//
+// CONTRACTOR ISOLATION (0037): these are CLIENT capability links
+// (request/contract/proposal/client document/quote — they expose
+// client prices, invoices and approve/decline actions). A link is
+// never issued to, and never resolves for, a contractor email: a
+// contractor uses the contractor portal for their own work only.
 import crypto from "node:crypto";
 import { siteBaseUrl } from "@/lib/email/templates";
 import { isEmail, isUuid } from "@/lib/security/validate";
+import { emailIsContractor } from "@/lib/contractors/isolation";
 
 export const ACCESS_RESOURCE_TYPES = [
   "service_request",
@@ -102,6 +109,11 @@ export async function issueAccessLink(
   if (createdBy != null && !isUuid(createdBy)) {
     throw new Error("access link issue failed: createdBy must be a uuid or null");
   }
+  if (await emailIsContractor(svc, email)) {
+    throw new Error(
+      "access link issue failed: recipient is a contractor — client links are never sent to contractor logins (contractor isolation)"
+    );
+  }
 
   const rawToken = generateAccessToken();
   const expiresAt = new Date(
@@ -163,6 +175,11 @@ export async function resolveAccessLink(
     return { ok: false, reason: "invalid" };
   }
   if (link.revoked_at) return { ok: false, reason: "revoked" };
+  // Contractor isolation: a link issued before the recipient became
+  // (or was recognised as) a contractor stops resolving.
+  if (await emailIsContractor(svc, link.recipient_email)) {
+    return { ok: false, reason: "revoked" };
+  }
   const expiresMs = new Date(link.expires_at).getTime();
   if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
     return { ok: false, reason: "expired" };

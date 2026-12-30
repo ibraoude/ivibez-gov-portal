@@ -17764,3 +17764,4574 @@ grant select, insert, update, delete
 --   -- As client JWT: final_amount NULL, agreed_payout_amount NULL;
 --   --   own quote/invoice amounts still visible in their portals.
 -- End of 0034_amount_visibility.sql
+
+
+-- ============================================================================
+-- 0035_referral_contractor_isolation.sql — REFERRAL SECTION
+-- (Contractor-isolation / team-invite sections, if any, are appended to
+-- this file by their own packages; this section is self-contained and
+-- idempotent. Also appended verbatim to 0001_full_schema.sql.)
+--
+-- Referral system:
+--   * referral_partners — one row per referrer. `code` is the shareable
+--     public code (link: /referral-form?ref=<code>). The signed status
+--     link (/referral-status/<token>, no login) is stored ONLY as a
+--     SHA-256 hash (status_token_hash) with an expiry, like
+--     client_access_links (0020); issuing a new one rotates/kills the old.
+--   * referrals — one row per referred person/property/service lead.
+--     Status pipeline + separate reward tracking, and conversion links
+--     to CRM (referee + referrer), Inbox, service request, seller lead,
+--     quote (client_quotes), proposal and contract. Reverse link columns
+--     (referral_id) are added to those tables below.
+--   * referral_events — append-only pipeline/reward history.
+--
+-- Visibility (Ibra's standing rules):
+--   * Platform admin: all. Org owner/admin: all in org.
+--   * Manager: assigned referrals only (assigned_to = me) — including
+--     reward amounts on those rows; a guard trigger stops a non-admin
+--     changing reward fields, partner, code or org.
+--   * Employee (member): assigned only, through referrals_visible,
+--     which masks reward_amount / reward method+note and referee
+--     email/phone. No base-table access.
+--   * Client / contractor (vendor): only referrals where they are the
+--     referrer (referral_partners.profile_id = me), through
+--     referrals_visible (own reward visible; referee contact masked;
+--     admin notes never exposed). No base-table access.
+--   * Referrer without an account: signed status token only, resolved
+--     server-side with the service role. The shareable `code` alone
+--     never reads anything — it only attributes a new submission.
+--   * anon: NO direct access at all. Public forms insert through the
+--     API (service role) after captcha/honeypot/rate-limit checks.
+-- Idempotent; safe to re-run. Run in ivibez-test first, then production.
+-- First line sanity: this file starts with a SQL comment, not code.
+-- ============================================================================
+
+-- ============================ Tables ========================================
+
+create table if not exists public.referral_partners (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid references public.organizations(id) on delete set null,
+  -- Shareable public code, e.g. IVB-7K2QX9. Not a credential.
+  code text not null,
+  name text not null,
+  email text not null,
+  phone text,
+  company text,
+  -- Login link when the referrer has an account (client/contractor/
+  -- staff). Set only from proven auth or a verified-email claim, never
+  -- from a bare public-form email match.
+  profile_id uuid references public.profiles(id) on delete set null,
+  crm_contact_id uuid references public.crm_contacts(id) on delete set null,
+  status text not null default 'active'
+    check (status in ('active','paused')),
+  -- Default reward for new referrals from this partner (seller referrals
+  -- default to the published $500; admin can override per referral).
+  default_reward_amount numeric(12,2) check (default_reward_amount is null
+                                             or default_reward_amount >= 0),
+  -- Signed status link: SHA-256 hex of the raw token + expiry.
+  status_token_hash text,
+  status_token_expires_at timestamptz,
+  status_token_last_used_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Same columns for a pre-existing table (partial earlier run).
+alter table public.referral_partners
+  add column if not exists org_id uuid,
+  add column if not exists code text,
+  add column if not exists name text,
+  add column if not exists email text,
+  add column if not exists phone text,
+  add column if not exists company text,
+  add column if not exists profile_id uuid,
+  add column if not exists crm_contact_id uuid,
+  add column if not exists status text default 'active',
+  add column if not exists default_reward_amount numeric(12,2),
+  add column if not exists status_token_hash text,
+  add column if not exists status_token_expires_at timestamptz,
+  add column if not exists status_token_last_used_at timestamptz,
+  add column if not exists created_at timestamptz default now(),
+  add column if not exists updated_at timestamptz default now();
+
+create unique index if not exists referral_partners_code_key
+  on public.referral_partners (upper(code)) where code is not null;
+create unique index if not exists referral_partners_org_email_key
+  on public.referral_partners (org_id, lower(email)) where email is not null;
+create unique index if not exists referral_partners_token_hash_key
+  on public.referral_partners (status_token_hash)
+  where status_token_hash is not null;
+create index if not exists idx_referral_partners_profile
+  on public.referral_partners(profile_id) where profile_id is not null;
+create index if not exists idx_referral_partners_org
+  on public.referral_partners(org_id, status);
+
+create table if not exists public.referrals (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid references public.organizations(id) on delete set null,
+  partner_id uuid references public.referral_partners(id) on delete set null,
+  code_used text,
+  referral_type text not null default 'seller'
+    check (referral_type in ('seller','service','general')),
+  source text not null default 'public_form'
+    check (source in ('public_form','share_link','admin','signed_link')),
+  -- Referrer snapshot (partner row is the record; snapshot survives edits).
+  referrer_name text,
+  referrer_email text,
+  referrer_phone text,
+  -- Referee (the person/property/business being referred).
+  referee_name text not null,
+  referee_email text,
+  referee_phone text,
+  referee_company text,
+  service_interest text,
+  property_address text,
+  message text,
+  consent_confirmed boolean not null default false,
+  -- Pipeline.
+  status text not null default 'new'
+    check (status in ('new','contacted','qualified','quoted','converted',
+                      'closed_won','closed_lost','rejected','duplicate')),
+  assigned_to uuid references public.profiles(id) on delete set null,
+  -- Conversion / record links.
+  crm_contact_id uuid references public.crm_contacts(id) on delete set null,
+  referrer_crm_contact_id uuid
+    references public.crm_contacts(id) on delete set null,
+  inbox_message_id uuid
+    references public.inbox_messages(id) on delete set null,
+  service_request_id uuid
+    references public.service_requests(id) on delete set null,
+  seller_lead_id uuid references public.seller_leads(id) on delete set null,
+  quote_id uuid references public.client_quotes(id) on delete set null,
+  proposal_id uuid references public.proposals(id) on delete set null,
+  contract_id uuid references public.contracts(id) on delete set null,
+  duplicate_of_id uuid references public.referrals(id) on delete set null,
+  converted_at timestamptz,
+  closed_at timestamptz,
+  -- Reward tracking (admin-controlled; see guard trigger).
+  reward_amount numeric(12,2) check (reward_amount is null
+                                     or reward_amount >= 0),
+  reward_status text not null default 'pending'
+    check (reward_status in ('pending','approved','paid','void',
+                             'not_eligible')),
+  reward_paid_at timestamptz,
+  reward_paid_by uuid references public.profiles(id) on delete set null,
+  reward_method text,
+  reward_note text,
+  -- Internal only; never in referrals_visible / signed-link responses.
+  admin_notes text,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.referrals
+  add column if not exists org_id uuid,
+  add column if not exists partner_id uuid,
+  add column if not exists code_used text,
+  add column if not exists referral_type text default 'seller',
+  add column if not exists source text default 'public_form',
+  add column if not exists referrer_name text,
+  add column if not exists referrer_email text,
+  add column if not exists referrer_phone text,
+  add column if not exists referee_name text,
+  add column if not exists referee_email text,
+  add column if not exists referee_phone text,
+  add column if not exists referee_company text,
+  add column if not exists service_interest text,
+  add column if not exists property_address text,
+  add column if not exists message text,
+  add column if not exists consent_confirmed boolean default false,
+  add column if not exists status text default 'new',
+  add column if not exists assigned_to uuid,
+  add column if not exists crm_contact_id uuid,
+  add column if not exists referrer_crm_contact_id uuid,
+  add column if not exists inbox_message_id uuid,
+  add column if not exists service_request_id uuid,
+  add column if not exists seller_lead_id uuid,
+  add column if not exists quote_id uuid,
+  add column if not exists proposal_id uuid,
+  add column if not exists contract_id uuid,
+  add column if not exists duplicate_of_id uuid,
+  add column if not exists converted_at timestamptz,
+  add column if not exists closed_at timestamptz,
+  add column if not exists reward_amount numeric(12,2),
+  add column if not exists reward_status text default 'pending',
+  add column if not exists reward_paid_at timestamptz,
+  add column if not exists reward_paid_by uuid,
+  add column if not exists reward_method text,
+  add column if not exists reward_note text,
+  add column if not exists admin_notes text,
+  add column if not exists created_by uuid,
+  add column if not exists created_at timestamptz default now(),
+  add column if not exists updated_at timestamptz default now();
+
+create index if not exists idx_referrals_org_status
+  on public.referrals(org_id, status, created_at desc);
+create index if not exists idx_referrals_partner
+  on public.referrals(partner_id, created_at desc);
+create index if not exists idx_referrals_assigned
+  on public.referrals(assigned_to, status) where assigned_to is not null;
+create index if not exists idx_referrals_referee_email
+  on public.referrals(org_id, lower(referee_email))
+  where referee_email is not null;
+create index if not exists idx_referrals_reward
+  on public.referrals(org_id, reward_status)
+  where reward_status in ('pending','approved');
+create index if not exists idx_referrals_contract
+  on public.referrals(contract_id) where contract_id is not null;
+create index if not exists idx_referrals_quote
+  on public.referrals(quote_id) where quote_id is not null;
+create index if not exists idx_referrals_service_request
+  on public.referrals(service_request_id)
+  where service_request_id is not null;
+
+create table if not exists public.referral_events (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid references public.organizations(id) on delete set null,
+  referral_id uuid not null
+    references public.referrals(id) on delete cascade,
+  event_type text not null default 'note'
+    check (event_type in ('created','status','reward','link','note',
+                          'email','assignment')),
+  from_status text,
+  to_status text,
+  note text,
+  actor_id uuid references public.profiles(id) on delete set null,
+  actor_email text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+alter table public.referral_events
+  add column if not exists org_id uuid,
+  add column if not exists referral_id uuid,
+  add column if not exists event_type text default 'note',
+  add column if not exists from_status text,
+  add column if not exists to_status text,
+  add column if not exists note text,
+  add column if not exists actor_id uuid,
+  add column if not exists actor_email text,
+  add column if not exists metadata jsonb default '{}'::jsonb,
+  add column if not exists created_at timestamptz default now();
+
+create index if not exists idx_referral_events_referral
+  on public.referral_events(referral_id, created_at desc);
+
+-- Reverse conversion links: the worked record points back at the
+-- referral that produced it (CRM / Inbox / request / quote / proposal /
+-- contract / seller lead). ON DELETE SET NULL keeps history rows.
+alter table public.crm_contacts
+  add column if not exists referral_id uuid;
+alter table public.inbox_messages
+  add column if not exists referral_id uuid;
+alter table public.service_requests
+  add column if not exists referral_id uuid;
+alter table public.client_quotes
+  add column if not exists referral_id uuid;
+alter table public.proposals
+  add column if not exists referral_id uuid;
+alter table public.contracts
+  add column if not exists referral_id uuid;
+alter table public.seller_leads
+  add column if not exists referral_id uuid;
+
+do $$
+declare
+  fk record;
+begin
+  for fk in
+    select * from (values
+      ('crm_contacts', 'referral_id'),
+      ('inbox_messages', 'referral_id'),
+      ('service_requests', 'referral_id'),
+      ('client_quotes', 'referral_id'),
+      ('proposals', 'referral_id'),
+      ('contracts', 'referral_id'),
+      ('seller_leads', 'referral_id')
+    ) as t(tbl, col)
+  loop
+    if not exists (
+      select 1 from pg_constraint
+      where conname = fk.tbl || '_' || fk.col || '_fkey'
+        and conrelid = ('public.' || fk.tbl)::regclass
+    ) then
+      execute format(
+        'alter table public.%I add constraint %I foreign key (%I) '
+        'references public.referrals(id) on delete set null',
+        fk.tbl, fk.tbl || '_' || fk.col || '_fkey', fk.col);
+    end if;
+    execute format(
+      'create index if not exists %I on public.%I(%I) where %I is not null',
+      'idx_' || fk.tbl || '_referral', fk.tbl, fk.col, fk.col);
+  end loop;
+end $$;
+
+-- ============================ RLS ===========================================
+-- Base tables: platform admin all; org owner/admin all in org; manager
+-- assigned only (referrals + their events; partners read-only for an
+-- assigned referral). Member/client/vendor get NO base access — they use
+-- referrals_visible. anon gets nothing; public inserts are service-role
+-- API only. Writes for manager are additionally fenced by the guard
+-- trigger (reward/partner/org immutable for non-admins).
+
+alter table public.referral_partners enable row level security;
+alter table public.referrals enable row level security;
+alter table public.referral_events enable row level security;
+
+revoke all on public.referral_partners from public, anon;
+revoke all on public.referrals from public, anon;
+revoke all on public.referral_events from public, anon;
+grant select, insert, update, delete
+  on public.referral_partners, public.referrals, public.referral_events
+  to authenticated;
+grant all on public.referral_partners, public.referrals,
+  public.referral_events to service_role;
+
+drop policy if exists referral_partners_select on public.referral_partners;
+create policy referral_partners_select on public.referral_partners
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and exists (select 1 from public.referrals r
+                          where r.partner_id = referral_partners.id
+                            and r.assigned_to = auth.uid())));
+
+drop policy if exists referral_partners_insert on public.referral_partners;
+create policy referral_partners_insert on public.referral_partners
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin()));
+
+drop policy if exists referral_partners_update on public.referral_partners;
+create policy referral_partners_update on public.referral_partners
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin()));
+
+drop policy if exists referral_partners_delete on public.referral_partners;
+create policy referral_partners_delete on public.referral_partners
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+drop policy if exists referrals_select on public.referrals;
+create policy referrals_select on public.referrals
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and assigned_to = auth.uid()))));
+
+drop policy if exists referrals_insert on public.referrals;
+create policy referrals_insert on public.referrals
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and (public.is_org_admin()
+                       or (public.current_role_name() = 'manager'
+                           and assigned_to = auth.uid()))));
+
+drop policy if exists referrals_update on public.referrals;
+create policy referrals_update on public.referrals
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and assigned_to = auth.uid()))))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and (public.is_org_admin()
+                       or (public.current_role_name() = 'manager'
+                           and assigned_to = auth.uid()))));
+
+drop policy if exists referrals_delete on public.referrals;
+create policy referrals_delete on public.referrals
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+drop policy if exists referral_events_select on public.referral_events;
+create policy referral_events_select on public.referral_events
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and exists (select 1 from public.referrals r
+                                   where r.id = referral_events.referral_id
+                                     and r.assigned_to = auth.uid())))));
+
+drop policy if exists referral_events_insert on public.referral_events;
+create policy referral_events_insert on public.referral_events
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and (public.is_org_admin()
+                       or (public.current_role_name() = 'manager'
+                           and exists (select 1 from public.referrals r
+                                        where r.id = referral_events.referral_id
+                                          and r.assigned_to = auth.uid())))));
+
+-- Events are history: no update/delete policies for authenticated
+-- (service role / SQL editor only).
+
+-- ====================== Masked view =========================================
+-- Deliberately NOT security_invoker (same pattern as contracts_visible):
+-- the view owner reads the base tables and the WHERE clause authorizes.
+-- Reward dollars: admin, assigned manager, or the referrer themselves
+-- (own referral) — never an employee, never another client/contractor.
+-- Referee email/phone: admin + assigned manager only. admin_notes,
+-- reward_note and the partner token hash are never exposed here.
+
+create or replace view public.referrals_visible as
+select
+  r.id,
+  r.org_id,
+  r.partner_id,
+  r.code_used,
+  r.referral_type,
+  r.source,
+  r.referrer_name,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or p.profile_id = auth.uid()
+       then r.referrer_email end as referrer_email,
+  r.referee_name,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+       then r.referee_email end as referee_email,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+       then r.referee_phone end as referee_phone,
+  r.referee_company,
+  r.service_interest,
+  r.property_address,
+  r.status,
+  r.assigned_to,
+  r.crm_contact_id,
+  r.inbox_message_id,
+  r.service_request_id,
+  r.seller_lead_id,
+  r.quote_id,
+  r.proposal_id,
+  r.contract_id,
+  r.converted_at,
+  r.closed_at,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or p.profile_id = auth.uid()
+       then r.reward_amount end as reward_amount,
+  r.reward_status,
+  r.reward_paid_at,
+  r.created_at,
+  r.updated_at
+from public.referrals r
+left join public.referral_partners p on p.id = r.partner_id
+where public.is_platform_admin()
+   or (r.org_id = public.current_org_id()
+       and (public.is_org_admin()
+            or (public.current_role_name() in ('manager','member')
+                and r.assigned_to = auth.uid())))
+   or p.profile_id = auth.uid();
+
+revoke all on public.referrals_visible from public, anon;
+grant select on public.referrals_visible to authenticated, service_role;
+
+-- ====================== Guard triggers ======================================
+-- updated_at stamps + non-admin immutability. Service role / SQL editor
+-- (auth.uid() null) and platform/org admins bypass the locks, not stamps.
+
+create or replace function public.referrals_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_is_admin boolean;
+begin
+  v_is_admin := auth.uid() is null
+                or public.is_service_role()
+                or public.is_platform_admin()
+                or (coalesce(new.org_id,
+                             case when tg_op = 'UPDATE'
+                                  then old.org_id end)
+                      = public.current_org_id()
+                    and public.is_org_admin());
+
+  if tg_op = 'INSERT' then
+    new.status := coalesce(new.status, 'new');
+    new.reward_status := coalesce(new.reward_status, 'pending');
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+    if auth.uid() is not null and not v_is_admin then
+      -- A manager creating a referral cannot preset a reward or
+      -- attribute it to someone else's pipeline.
+      new.reward_amount := null;
+      new.reward_status := 'pending';
+      new.reward_paid_at := null;
+      new.reward_paid_by := null;
+      new.created_by := auth.uid();
+    end if;
+    return new;
+  end if;
+
+  new.updated_at := now();
+  if not v_is_admin then
+    -- Manager (assigned) may work the pipeline and links, never the
+    -- money, the attribution, or the org.
+    new.org_id := old.org_id;
+    new.partner_id := old.partner_id;
+    new.code_used := old.code_used;
+    new.reward_amount := old.reward_amount;
+    new.reward_status := old.reward_status;
+    new.reward_paid_at := old.reward_paid_at;
+    new.reward_paid_by := old.reward_paid_by;
+    new.reward_method := old.reward_method;
+    new.reward_note := old.reward_note;
+    new.created_by := old.created_by;
+    new.created_at := old.created_at;
+  end if;
+  -- Conversion / closing stamps follow the pipeline.
+  if new.status in ('converted','closed_won')
+     and old.status not in ('converted','closed_won') then
+    new.converted_at := coalesce(new.converted_at, now());
+  end if;
+  if new.status in ('closed_won','closed_lost','rejected','duplicate')
+     and old.status not in ('closed_won','closed_lost','rejected',
+                            'duplicate') then
+    new.closed_at := coalesce(new.closed_at, now());
+  end if;
+  if new.reward_status = 'paid' and old.reward_status <> 'paid' then
+    new.reward_paid_at := coalesce(new.reward_paid_at, now());
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists referrals_guard_trg on public.referrals;
+create trigger referrals_guard_trg
+  before insert or update on public.referrals
+  for each row execute function public.referrals_guard();
+
+create or replace function public.referral_partners_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+    new.email := lower(btrim(new.email));
+    new.code := upper(btrim(new.code));
+    return new;
+  end if;
+  new.updated_at := now();
+  new.email := lower(btrim(new.email));
+  new.code := upper(btrim(new.code));
+  return new;
+end $$;
+
+drop trigger if exists referral_partners_guard_trg
+  on public.referral_partners;
+create trigger referral_partners_guard_trg
+  before insert or update on public.referral_partners
+  for each row execute function public.referral_partners_guard();
+
+comment on table public.referral_partners is
+  'Referrers (0035): shareable code + hashed signed status token. '
+  'Anon has no access; public registration is service-role API only.';
+comment on table public.referrals is
+  'Referrals (0035): pipeline + reward + CRM/Inbox/request/quote/'
+  'contract conversion links. Employee/client/contractor read only '
+  'referrals_visible (masked); manager assigned only.';
+comment on view public.referrals_visible is
+  'Masked referrals (0035): reward dollars admin/assigned-manager/own '
+  'referrer only, referee contact admin/assigned-manager only, no '
+  'admin_notes. Not security_invoker; WHERE authorizes.';
+
+-- Verify (read-only, ivibez-test after running):
+--   select count(*) from public.referral_partners;   -- 0 on fresh DB
+--   select column_name from information_schema.columns
+--    where table_schema='public' and table_name='referrals_visible'
+--      and column_name in ('reward_amount','admin_notes');
+--    -- reward_amount only (admin_notes must be absent)
+--   -- As anon: select count(*) from public.referrals;  -- permission denied
+--   -- As employee (member) assigned: referrals_visible rows show
+--   --   reward_amount NULL, referee_email NULL; base referrals = 0 rows.
+--   -- As client/contractor who referred: own rows only, own reward shown.
+--   -- As manager unassigned: 0 rows; assigned: row + reward, but an
+--   --   UPDATE of reward_amount is silently reverted by the guard.
+-- End of 0035 referral section.
+
+-- ===== 0035 SECTION 2: CONTRACTOR TEAM INVITES =====
+-- 0036_contractor_team_invites.sql — contractor team invites.
+--
+-- NOTE FOR PARENT / MERGE: written as 0036 while another agent owns
+-- 0035; renumber if needed. Nothing here depends on 0035. If 0035 (or
+-- a later file) also replaces public.invitations_role_guard(), merge
+-- the contractor-team block below into that version instead of
+-- overwriting it. Do NOT append this to 0001 by hand — parent merges.
+--
+-- Org model (why this shape): organizations is the iVIbeZ org;
+-- profiles.org_id + profiles.role attach a login to it ("vendor" =
+-- contractor login). A contractor COMPANY is a public.contractors row
+-- (org_id = the iVIbeZ org) linked to exactly one login via the unique
+-- contractors.profile_id (the principal). There is no per-contractor
+-- organization, and a plain vendor invitation creates a NEW
+-- contractors row — a separate company. So a team invite reuses
+-- invitations with contractor_id set:
+--   * org_id       = the inviting contractor's org (forced server-side)
+--   * role         = 'vendor' always (never admin/owner/manager/
+--                    member/client/auditor/viewer/platform)
+--   * contractor_team_role = 'team_member' | 'team_lead' (label inside
+--                    the company; team_lead grants no extra platform
+--                    rights — only the principal manages invites)
+-- On accept (lib/invitations/apply.ts) the invitee gets a
+-- contractor_team_members row for that company and NO new contractors
+-- row; they land on /vendor/team.
+--
+-- Enforcement layers:
+--   1. API (app/api/contractor-team/*): inviter must be role vendor +
+--      principal of the contractor record; org/contractor derived
+--      from that record; client-supplied org/contractor ignored.
+--   2. invitations_role_guard() below: ANY writer (service role
+--      included) creating/updating a contractor_id invite must keep
+--      role='vendor', team_role in the allowlist, org = contractor's
+--      org, and invited_by = that contractor's principal login (or an
+--      org owner/admin / platform admin inviting on their behalf).
+--   3. RLS: invitations writes stay owner/admin-only for direct
+--      PostgREST (0015 M8 unchanged); the principal gains SELECT on
+--      their own company's team invites only. contractor_team_members
+--      is readable by the principal, active teammates of the same
+--      company, org owner/admin and platform; direct writes are
+--      owner/admin/platform only (app writes via service role after
+--      its own authorization). A team member may SELECT their own
+--      company's contractors row (portal company identity) — no other
+--      contractor, and no write access to it.
+-- Idempotent; safe to re-run. Run in ivibez-test first, then deploy
+-- the app package, smoke as principal + team member, then production.
+-- First line sanity: this file starts with a SQL comment, not code.
+
+
+-- ============================================================================
+-- 1. invitations: contractor team columns
+-- ============================================================================
+alter table public.invitations
+  add column if not exists contractor_id uuid
+    references public.contractors(id) on delete cascade,
+  add column if not exists contractor_team_role text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'invitations_contractor_team_role_check'
+      and conrelid = 'public.invitations'::regclass
+  ) then
+    alter table public.invitations
+      add constraint invitations_contractor_team_role_check
+      check (contractor_team_role is null
+             or contractor_team_role in ('team_member','team_lead'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'invitations_contractor_team_shape_check'
+      and conrelid = 'public.invitations'::regclass
+  ) then
+    -- Team role only on team invites, and team invites are vendor-only.
+    alter table public.invitations
+      add constraint invitations_contractor_team_shape_check
+      check ((contractor_id is null and contractor_team_role is null)
+             or (contractor_id is not null
+                 and contractor_team_role in ('team_member','team_lead')
+                 and role = 'vendor'));
+  end if;
+end $$;
+
+comment on column public.invitations.contractor_id is
+  'Contractor team invite (0036): company being joined. Null = ordinary org invitation. On accept no new contractors row is created; see contractor_team_members.';
+comment on column public.invitations.contractor_team_role is
+  'Scoped team role for contractor team invites: team_member | team_lead. Profile role is always vendor.';
+
+create index if not exists idx_invitations_contractor
+  on public.invitations (contractor_id, created_at desc)
+  where contractor_id is not null;
+
+
+-- ============================================================================
+-- 2. contractor_team_members
+-- ============================================================================
+create table if not exists public.contractor_team_members (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  contractor_id uuid not null references public.contractors(id) on delete cascade,
+  profile_id uuid references public.profiles(id) on delete set null,
+  email text not null,
+  team_role text not null default 'team_member'
+    check (team_role in ('team_member','team_lead')),
+  status text not null default 'active'
+    check (status in ('active','removed')),
+  invited_by uuid,
+  invitation_id uuid references public.invitations(id) on delete set null,
+  joined_at timestamptz,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+comment on table public.contractor_team_members is
+  'Logins that belong to a contractor company as team members (0036). The principal login stays on contractors.profile_id and is not duplicated here. One active membership per login.';
+
+-- One active company per login; one active row per company+email.
+create unique index if not exists uq_contractor_team_members_active_profile
+  on public.contractor_team_members (profile_id)
+  where profile_id is not null and status = 'active';
+create unique index if not exists uq_contractor_team_members_active_email
+  on public.contractor_team_members (contractor_id, lower(email))
+  where status = 'active';
+create index if not exists idx_contractor_team_members_contractor
+  on public.contractor_team_members (contractor_id, status);
+create index if not exists idx_contractor_team_members_org
+  on public.contractor_team_members (org_id, status);
+
+drop trigger if exists trg_contractor_team_members_updated_at
+  on public.contractor_team_members;
+create trigger trg_contractor_team_members_updated_at
+  before update on public.contractor_team_members
+  for each row execute function public.set_updated_at();
+
+
+-- ============================================================================
+-- 3. Helpers (security definer so RLS policies do not recurse)
+-- ============================================================================
+create or replace function public.is_contractor_principal(p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contractor_id is not null and auth.uid() is not null and exists (
+    select 1 from public.contractors c
+    where c.id = p_contractor_id
+      and c.profile_id = auth.uid())
+$$;
+
+create or replace function public.is_contractor_team_member(p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contractor_id is not null and auth.uid() is not null and exists (
+    select 1 from public.contractor_team_members m
+    where m.contractor_id = p_contractor_id
+      and m.profile_id = auth.uid()
+      and m.status = 'active')
+$$;
+
+revoke all on function public.is_contractor_principal(uuid),
+  public.is_contractor_team_member(uuid) from public;
+grant execute on function public.is_contractor_principal(uuid),
+  public.is_contractor_team_member(uuid) to authenticated, service_role;
+
+
+-- ============================================================================
+-- 4. contractor_team_members guard: org/profile consistency for any writer
+-- ============================================================================
+create or replace function public.contractor_team_members_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_contractor_org uuid;
+  v_principal uuid;
+begin
+  select c.org_id, c.profile_id into v_contractor_org, v_principal
+  from public.contractors c
+  where c.id = new.contractor_id;
+  if v_contractor_org is null then
+    raise exception 'contractor team member: contractor has no organization'
+      using errcode = '23503';
+  end if;
+  if new.org_id is distinct from v_contractor_org then
+    raise exception 'contractor team member org_id must match the contractor organization'
+      using errcode = '42501';
+  end if;
+  -- The principal is not also a team member of their own (or any)
+  -- company via this table.
+  if new.profile_id is not null and new.status = 'active'
+     and exists (select 1 from public.contractors c
+                 where c.profile_id = new.profile_id) then
+    raise exception 'a contractor principal login cannot be a team member'
+      using errcode = '42501';
+  end if;
+  -- An active member's profile must be a vendor in the same org.
+  if new.profile_id is not null and new.status = 'active' and not exists (
+    select 1 from public.profiles p
+    where p.id = new.profile_id
+      and p.org_id = new.org_id
+      and p.role = 'vendor'
+  ) then
+    raise exception 'contractor team member profile must be a vendor in the same organization'
+      using errcode = '42501';
+  end if;
+  new.email := lower(btrim(new.email));
+  return new;
+end $$;
+
+revoke all on function public.contractor_team_members_guard() from public;
+drop trigger if exists trg_contractor_team_members_guard
+  on public.contractor_team_members;
+create trigger trg_contractor_team_members_guard
+  before insert or update on public.contractor_team_members
+  for each row execute function public.contractor_team_members_guard();
+
+
+-- ============================================================================
+-- 5. RLS: contractor_team_members + scoped reads elsewhere
+-- ============================================================================
+alter table public.contractor_team_members enable row level security;
+grant select, insert, update, delete on public.contractor_team_members
+  to authenticated;
+grant all on public.contractor_team_members to service_role;
+
+drop policy if exists contractor_team_members_select on public.contractor_team_members;
+create policy contractor_team_members_select on public.contractor_team_members
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or public.is_contractor_principal(contractor_id)
+         or public.is_contractor_team_member(contractor_id));
+
+-- Direct writes: org owner/admin or platform only. The app's team
+-- invite/accept writes use the service role after API authorization;
+-- a vendor login cannot insert itself (or anyone) via PostgREST.
+drop policy if exists contractor_team_members_insert on public.contractor_team_members;
+create policy contractor_team_members_insert on public.contractor_team_members
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+
+drop policy if exists contractor_team_members_update on public.contractor_team_members;
+create policy contractor_team_members_update on public.contractor_team_members
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+
+drop policy if exists contractor_team_members_delete on public.contractor_team_members;
+create policy contractor_team_members_delete on public.contractor_team_members
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Principal reads their own company's team invites (incl. pending).
+-- Additive permissive policy; 0030 hardening_invitations_select and
+-- invitations_select_invitee are unchanged. No vendor write policy:
+-- create/resend/revoke go through the API.
+drop policy if exists invitations_select_contractor_principal on public.invitations;
+create policy invitations_select_contractor_principal on public.invitations
+  for select to authenticated
+  using (contractor_id is not null
+         and public.is_contractor_principal(contractor_id));
+
+-- Team member reads their own company's contractors row (company
+-- identity in the portal). Additive; visibility_contractors_* (0016)
+-- unchanged, and no update policy is added for team members.
+drop policy if exists contractors_select_team_member on public.contractors;
+create policy contractors_select_team_member on public.contractors
+  for select to authenticated
+  using (public.is_contractor_team_member(id));
+
+
+-- ============================================================================
+-- 6. invitations_role_guard(): 0015 version + contractor-team block
+--    (block marked 0036; merge it if another migration rewrites this)
+-- ============================================================================
+create or replace function public.invitations_role_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_contractor_org uuid;
+  v_principal uuid;
+begin
+  -- Expiry is mandatory. Fill a missing one (7 days) instead of failing
+  -- legacy inserts; refuse an already-expired pending invite.
+  if new.expires_at is null then
+    new.expires_at := now() + interval '7 days';
+  end if;
+  if new.accepted_at is null and new.revoked_at is null
+     and new.expires_at <= now()
+     and (tg_op = 'INSERT'
+          or new.expires_at is distinct from old.expires_at) then
+    raise exception 'invitation expires_at must be in the future'
+      using errcode = '22007';
+  end if;
+
+  -- 'owner' is never invitable, by anyone (platform/service included).
+  -- Legacy owner-role rows can still be revoked/expired untouched.
+  if new.role = 'owner'
+     and (tg_op = 'INSERT' or old.role is distinct from 'owner') then
+    raise exception 'owner role cannot be granted by invitation'
+      using errcode = '42501';
+  end if;
+
+  -- 0036 contractor team invite shape, enforced for EVERY writer
+  -- (service role included): vendor-only, team-role allowlist, org is
+  -- the contractor's org, and the inviter is that contractor's
+  -- principal login — or an org owner/admin / platform admin inviting
+  -- on the company's behalf. This is what stops a team invite from
+  -- being pointed at another company/org or escalated to a staff role
+  -- even if an API check is bypassed or buggy. Resend/revoke/accept
+  -- updates keep contractor_id/invited_by unchanged and pass through.
+  if new.contractor_id is not null then
+    if new.role is distinct from 'vendor' then
+      raise exception 'contractor team invitations can only grant the vendor role'
+        using errcode = '42501';
+    end if;
+    if new.contractor_team_role is null
+       or new.contractor_team_role not in ('team_member','team_lead') then
+      raise exception 'contractor team invitations require team_role team_member or team_lead'
+        using errcode = '42501';
+    end if;
+    select c.org_id, c.profile_id into v_contractor_org, v_principal
+    from public.contractors c
+    where c.id = new.contractor_id;
+    if v_contractor_org is null then
+      raise exception 'contractor team invitation: contractor has no organization'
+        using errcode = '23503';
+    end if;
+    if new.org_id is distinct from v_contractor_org then
+      raise exception 'contractor team invitation org_id must match the contractor organization'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'INSERT' or new.contractor_id is distinct from old.contractor_id
+       or new.invited_by is distinct from old.invited_by then
+      if new.invited_by is distinct from v_principal
+         and not exists (
+           select 1 from public.profiles p
+           where p.id = new.invited_by
+             and p.org_id = new.org_id
+             and p.role in ('owner','admin'))
+         and not exists (
+           select 1 from public.platform_admins pa where pa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.app_admins aa where aa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.admin_users au where au.user_id = new.invited_by) then
+        raise exception 'contractor team invitations must be sent by the contractor principal or an organization admin'
+          using errcode = '42501';
+      end if;
+    end if;
+  elsif new.contractor_team_role is not null then
+    raise exception 'contractor_team_role requires contractor_id'
+      using errcode = '42501';
+  end if;
+
+  -- Token hygiene: hash any plaintext token in the same write and null
+  -- it; burn both columns once the invite is accepted or revoked.
+  if new.token is not null
+     and (tg_op = 'INSERT' or new.token is distinct from old.token) then
+    new.token_hash := encode(sha256(convert_to(new.token, 'UTF8')), 'hex');
+    new.token := null;
+  end if;
+  if new.accepted_at is not null or new.revoked_at is not null then
+    new.token := null;
+    new.token_hash := null;
+  elsif tg_op = 'INSERT' and new.token is null and new.token_hash is null then
+    raise exception 'invitation token required'
+      using errcode = '23502';
+  end if;
+
+  -- Authorization for direct signed-in writes. Service role / SQL editor
+  -- (auth.uid() null) and platform admin bypass; their routes enforce
+  -- the same rules in code. NOTE: a vendor principal still cannot write
+  -- invitations directly (not org admin) — team invites go through
+  -- /api/contractor-team, which uses the service role after checking
+  -- the caller is the principal. The 0036 block above still binds it.
+  if auth.uid() is not null
+     and not public.is_service_role()
+     and not public.is_platform_admin() then
+    if not public.is_org_admin()
+       or new.org_id is distinct from public.current_org_id()
+       or (tg_op = 'UPDATE'
+           and old.org_id is distinct from public.current_org_id()) then
+      raise exception
+        'Only the organization owner or an admin can manage invitations'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'INSERT' and new.invited_by is distinct from auth.uid() then
+      raise exception 'invited_by must be the inviting user'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'UPDATE' and new.invited_by is distinct from old.invited_by then
+      raise exception 'invited_by cannot be changed'
+        using errcode = '42501';
+    end if;
+    -- Granting 'admin' (insert, or promoting an invite to admin) is
+    -- owner-only. Admins may invite/revoke/resend below admin, and may
+    -- resend/revoke an existing admin invite without changing its role.
+    if new.role = 'admin'
+       and public.current_role_name() is distinct from 'owner'
+       and (tg_op = 'INSERT' or old.role is distinct from 'admin') then
+      raise exception 'Only an owner can invite an admin'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  return new;
+end $$;
+
+drop trigger if exists trg_invitations_role_guard on public.invitations;
+create trigger trg_invitations_role_guard
+  before insert or update on public.invitations
+  for each row execute function public.invitations_role_guard();
+
+
+-- ============================================================================
+-- Verify (read-only; run by hand after applying)
+-- ============================================================================
+-- select column_name from information_schema.columns
+-- where table_schema = 'public' and table_name = 'invitations'
+--   and column_name in ('contractor_id','contractor_team_role');
+-- select count(*) from public.contractor_team_members;  -- 0 at first
+-- select policyname, cmd from pg_policies
+-- where schemaname = 'public'
+--   and tablename in ('contractor_team_members','invitations','contractors')
+-- order by tablename, policyname;
+-- As a vendor principal JWT: select count(*) from contractor_team_members
+--   -- only own company; insert into invitations (...) must fail (RLS).
+-- As a team-member JWT: select company_name from contractors
+--   -- only own company row; other contractors invisible.
+
+-- ===== 0035 SECTION 3: CONTRACTOR ISOLATION =====
+-- ============================================================================
+-- 0037_contractor_isolation.sql — CONTRACTOR ISOLATION section.
+-- (Parent renumbers/merges with 0035 referral + 0036 contractor team
+-- invites; run AFTER 0034, 0035 and 0036. Do not append to 0001 by
+-- hand — parent merges. Idempotent; safe to re-run. Run in
+-- ivibez-test first, smoke as contractor/client/manager/employee,
+-- then production.)
+--
+-- Rule: a contractor login sees ONLY their own contract, assignments,
+-- documents, payouts and progress (+ profile/team). Never:
+--   * other contractors/companies or anything related to them,
+--   * admin messages/inbox — even when their contract is linked to a
+--     service request/message/proposal/invoice,
+--   * proposals (no "shared with you" anywhere in the contractor
+--     portal; proposals_client_visible now excludes contractors),
+--   * quotes, invoices, service requests, CRM, client documents,
+--     reports — even when the same person/email is also recorded as
+--     the client on those rows (dual identity resolves to contractor
+--     isolation, not client access).
+-- Staff accounts (owner/admin/manager/member, platform admin) are
+-- NOT contractor-isolated even with a contractor roster row: admin
+-- all / manager assigned / employee no dollars still govern them.
+--
+-- Who is a contractor login (public.is_contractor_login, mirrors
+-- lib/contractors/isolation.ts): non-staff, non-platform-admin, and
+-- role vendor/contractor, OR a contractors roster row linked to the
+-- login or matching its email, OR an active contractor_team_members
+-- row (0036) for the login/email.
+--
+-- Existing claimed links (inbox profile_id, client_id, ...) are NOT
+-- deleted; access through them is revoked by the policies/views
+-- below. App-layer fixes ship in the same package (nav/route
+-- allowlist, global search staff-only, claim no longer claims
+-- inbox/CRM/client records for contractors, signed client links
+-- never issued/resolved for contractor emails, notifications
+-- filtered).
+-- First line sanity: this file starts with a SQL comment, not code.
+-- ============================================================================
+
+
+-- ============================================================================
+-- 1. Helpers
+-- ============================================================================
+create or replace function public.is_contractor_login()
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select auth.uid() is not null
+     and not public.is_platform_admin()
+     and coalesce(public.current_role_name(), '') not in
+         ('owner','admin','super_admin','manager','member')
+     and (
+       coalesce(public.current_role_name(), '') in ('vendor','contractor')
+       or exists (select 1 from public.contractors ct
+                   where ct.profile_id = auth.uid())
+       or exists (select 1 from public.contractors ct
+                   join public.profiles p on p.id = auth.uid()
+                   where ct.email is not null and btrim(ct.email) <> ''
+                     and lower(ct.email) = lower(coalesce(p.email, '')))
+       or exists (select 1 from public.contractor_team_members m
+                   where m.status = 'active'
+                     and m.profile_id = auth.uid())
+       or exists (select 1 from public.contractor_team_members m
+                   join public.profiles p on p.id = auth.uid()
+                   where m.status = 'active'
+                     and lower(m.email) = lower(coalesce(p.email, '')))
+     )
+$$;
+
+-- Is this profile a staff login (for shared-contract authorship
+-- checks: a contractor may see staff-authored progress/milestones/
+-- documents on their own contract, never another contractor's)?
+create or replace function public.is_staff_profile(p_profile_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_profile_id is not null and (
+    exists (select 1 from public.profiles p
+             where p.id = p_profile_id
+               and p.role in ('owner','admin','super_admin','manager','member'))
+    or exists (select 1 from public.platform_admins a
+                where a.user_id = p_profile_id)
+    or exists (select 1 from public.app_admins a
+                where a.user_id = p_profile_id)
+    or exists (select 1 from public.admin_users a
+                where a.user_id = p_profile_id))
+$$;
+
+-- Contractor authorship gate for shared-contract subrecords: for a
+-- contractor login, only rows authored by themselves, staff, or
+-- nobody (system/admin-seeded) are visible.
+create or replace function public.contractor_may_see_author(p_author_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select not public.is_contractor_login()
+      or p_author_id is null
+      or p_author_id = auth.uid()
+      or public.is_staff_profile(p_author_id)
+$$;
+
+revoke all on function public.is_contractor_login(),
+  public.is_staff_profile(uuid),
+  public.contractor_may_see_author(uuid) from public;
+grant execute on function public.is_contractor_login(),
+  public.is_staff_profile(uuid),
+  public.contractor_may_see_author(uuid)
+  to authenticated, service_role;
+
+-- The contract's contractor now includes an active team member of
+-- the contract's contractor company (0036), so a team login sees
+-- its own company's contract/progress — and nothing else changes:
+-- payouts/documents/assignments stay principal-only (their policies
+-- key on contractors.profile_id), and agreed_payout_amount below is
+-- principal/vendor only.
+create or replace function public.is_contract_contractor(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and auth.uid() is not null and exists (
+    select 1 from public.contracts c
+    where c.id = p_contract_id
+      and (c.vendor_id = auth.uid()
+           or exists (select 1 from public.contractors ct
+                      where ct.id = c.contractor_id
+                        and ct.profile_id = auth.uid())
+           or exists (select 1 from public.contractor_team_members m
+                      where m.contractor_id = c.contractor_id
+                        and m.profile_id = auth.uid()
+                        and m.status = 'active')))
+$$;
+
+-- A contractor is never "the client" for access purposes, even when
+-- contracts.client_id points at their login. This closes client
+-- progress/milestones/scope price impact/kickoff/invoice-schedule
+-- access for dual-identity contractors in one place.
+create or replace function public.is_contract_client(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and auth.uid() is not null
+     and not public.is_contractor_login()
+     and exists (
+       select 1 from public.contracts c
+       where c.id = p_contract_id
+         and c.client_id = auth.uid())
+$$;
+
+create or replace function public.can_access_contract(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and exists (
+    select 1 from public.contracts c
+    where c.id = p_contract_id
+      and (public.is_platform_admin()
+           or (c.org_id = public.current_org_id() and public.is_org_admin())
+           or (c.org_id = public.current_org_id()
+               and public.current_role_name() in ('manager','member')
+               and c.owner_id = auth.uid())
+           or c.vendor_id = auth.uid()
+           or (c.client_id = auth.uid()
+               and not public.is_contractor_login())
+           or public.is_contract_contractor(c.id)))
+$$;
+
+create or replace function public.can_access_service_request(p_request_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_request_id is not null and exists (
+    select 1 from public.service_requests r
+    where r.id = p_request_id
+      and (public.is_platform_admin()
+           or (r.org_id = public.current_org_id() and public.is_org_admin())
+           or (r.org_id = public.current_org_id()
+               and public.current_role_name() in ('manager','member')
+               and r.assigned_to = auth.uid())
+           or (not public.is_contractor_login()
+               and coalesce(public.current_role_name(), 'client')
+                   not in ('member','vendor','contractor','manager','auditor')
+               and (r.submitted_by = auth.uid()
+                    or r.user_id = auth.uid()
+                    or r.client_id = auth.uid()))))
+$$;
+
+create or replace function public.can_access_invoice(p_invoice_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_invoice_id is not null and exists (
+    select 1 from public.invoices i
+    where i.id = p_invoice_id
+      and (public.is_platform_admin()
+           or (i.org_id = public.current_org_id() and public.is_org_admin())
+           or (i.org_id = public.current_org_id()
+               and public.current_role_name() = 'manager'
+               and i.assigned_to = auth.uid())
+           or (i.client_profile_id = auth.uid()
+               and not public.is_contractor_login())))
+$$;
+
+revoke all on function public.is_contract_contractor(uuid),
+  public.is_contract_client(uuid),
+  public.can_access_contract(uuid),
+  public.can_access_service_request(uuid),
+  public.can_access_invoice(uuid) from public;
+grant execute on function public.is_contract_contractor(uuid),
+  public.is_contract_client(uuid),
+  public.can_access_contract(uuid),
+  public.can_access_service_request(uuid),
+  public.can_access_invoice(uuid) to authenticated, service_role;
+
+
+-- ============================================================================
+-- 2. contracts_visible: no client branch for contractors; related
+--    record ids / client identity / other-contractor ids masked.
+--    Column order/types identical to 0034 (create-or-replace safe).
+-- ============================================================================
+create or replace view public.contracts_visible as
+select
+  c.id,
+  c.org_id,
+  case when public.is_contractor_login() then null
+       else c.owner_id end as owner_id,
+  case when public.is_contractor_login()
+            and c.vendor_id is distinct from auth.uid()
+       then null else c.vendor_id end as vendor_id,
+  case when public.is_contractor_login() then null
+       else c.client_id end as client_id,
+  case when public.is_contractor_login() then null
+       else c.service_request_id end as service_request_id,
+  case when public.is_contractor_login() then null
+       else c.source_request_id end as source_request_id,
+  case when public.is_contractor_login() then null
+       else c.source_type end as source_type,
+  c.contract_number,
+  c.tracking_id,
+  c.title,
+  c.description,
+  c.contract_description,
+  c.gov_type,
+  c.status,
+  c.admin_status,
+  c.completion_status,
+  c.progress_percentage,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.final_amount end as final_amount,
+  c.payment_status,
+  c.approved_for_payment,
+  c.deliverables_submitted,
+  c.period_of_performance,
+  c.period_start,
+  c.period_end,
+  c.submitted_at,
+  c.awarded_at,
+  case when public.is_contractor_login()
+            and c.awarded_by is distinct from auth.uid()
+       then null else c.awarded_by end as awarded_by,
+  case when public.is_contractor_login()
+            and c.approved_by is distinct from auth.uid()
+       then null else c.approved_by end as approved_by,
+  c.admin_reviewed_at,
+  case when public.is_contractor_login()
+            and c.admin_reviewed_by is distinct from auth.uid()
+       then null else c.admin_reviewed_by end as admin_reviewed_by,
+  c.reviewed_at,
+  c.owner_approved_at,
+  case when public.is_contractor_login()
+            and c.owner_approved_by is distinct from auth.uid()
+       then null else c.owner_approved_by end as owner_approved_by,
+  c.paid_at,
+  case when public.is_contractor_login()
+            and c.paid_by is distinct from auth.uid()
+       then null else c.paid_by end as paid_by,
+  c.last_updated,
+  c.created_at,
+  c.updated_at,
+  c.entity_type,
+  c.entity_name,
+  c.location,
+  c.payment_terms,
+  case when public.is_contractor_login() then null
+       else c.source_crm_contact_id end as source_crm_contact_id,
+  case when public.is_contractor_login() then null
+       else c.source_proposal_id end as source_proposal_id,
+  case when public.is_contractor_login()
+            and not exists (select 1 from public.contractors ct
+                             where ct.id = c.contractor_id
+                               and ct.profile_id = auth.uid())
+            and not exists (select 1
+                              from public.contractor_team_members m
+                             where m.contractor_id = c.contractor_id
+                               and m.profile_id = auth.uid()
+                               and m.status = 'active')
+       then null else c.contractor_id end as contractor_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+         or (c.client_id = auth.uid()
+             and not public.is_contractor_login())
+       then c.client_email end as client_email,
+  case when public.is_contractor_login() then null
+       else c.client_approval_status end as client_approval_status,
+  case when public.is_contractor_login() then null
+       else c.client_approved_at end as client_approved_at,
+  case when public.is_contractor_login() then null
+       else c.client_approval_note end as client_approval_note,
+  case when public.is_contractor_login() then null
+       else c.crm_contact_id end as crm_contact_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.contractor_cost_amount end as contractor_cost_amount,
+  case when public.is_contractor_login() then null
+       else c.client_quote_id end as client_quote_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.original_budget_amount end as original_budget_amount,
+  case
+    when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+    then coalesce(
+      (select cp.amount from public.contract_payments cp
+        where cp.contract_id = c.id limit 1),
+      (select sum(coalesce(a.payout_amount, a.amount, 0))
+         from public.contractor_assignments a
+        where a.contract_id = c.id and a.status <> 'cancelled'),
+      c.contractor_cost_amount)
+    -- Agreed payout: the contractor PRINCIPAL / vendor login only.
+    -- A team member sees the contract and progress, not the
+    -- company's agreed payout.
+    when c.vendor_id = auth.uid()
+         or exists (select 1 from public.contractors ct
+                     where ct.id = c.contractor_id
+                       and ct.profile_id = auth.uid())
+    then coalesce(
+      (select sum(coalesce(a.payout_amount, a.amount, 0))
+         from public.contractor_assignments a
+         join public.contractors ct on ct.id = a.contractor_id
+        where a.contract_id = c.id and a.status <> 'cancelled'
+          and ct.profile_id = auth.uid()),
+      (select cp.amount from public.contract_payments cp
+        where cp.contract_id = c.id and cp.vendor_id = auth.uid()
+        limit 1),
+      case when not exists (
+             select 1 from public.contractor_assignments a2
+              where a2.contract_id = c.id and a2.status <> 'cancelled')
+           then c.contractor_cost_amount end)
+  end as agreed_payout_amount
+from public.contracts c
+where public.is_platform_admin()
+   or (c.org_id = public.current_org_id() and public.is_org_admin())
+   or (c.org_id = public.current_org_id()
+       and public.current_role_name() in ('manager','member')
+       and c.owner_id = auth.uid())
+   or c.vendor_id = auth.uid()
+   or (c.client_id = auth.uid()
+       and not public.is_contractor_login())
+   or exists (select 1 from public.contractors ct
+              where ct.id = c.contractor_id
+                and ct.profile_id = auth.uid())
+   or exists (select 1 from public.contractor_team_members m
+              where m.contractor_id = c.contractor_id
+                and m.profile_id = auth.uid()
+                and m.status = 'active');
+
+revoke all on public.contracts_visible from public, anon;
+grant select, insert, update, delete
+  on public.contracts_visible to authenticated, service_role;
+
+comment on view public.contracts_visible is
+  'Contract read/write path (0034 amounts + 0037 contractor isolation): final_amount/contractor_cost_amount/original_budget_amount only platform/org admin + assigned manager; agreed_payout_amount is the contractor principal/vendor own agreed payout; a contractor login never enters via client_id and never sees client identity/email, proposal/request/CRM/quote links, owner or another contractor''s ids. INSTEAD OF trigger handles writes.';
+
+
+-- ============================================================================
+-- 3. Proposals: contractors never see proposals, shared or otherwise
+-- ============================================================================
+create or replace view public.proposals_client_visible as
+select
+  p.id,
+  p.title,
+  p.agency,
+  p.solicitation_number,
+  p.status,
+  p.due_at,
+  p.client_approval_status,
+  p.client_approved_at,
+  p.created_at,
+  p.updated_at
+from public.proposals p
+where auth.uid() is not null
+  and not public.is_contractor_login()
+  and (p.client_profile_id = auth.uid()
+       or (p.client_email is not null
+           and btrim(p.client_email) <> ''
+           and lower(p.client_email) = lower(coalesce(
+             (select email from public.profiles where id = auth.uid()), ''))));
+
+revoke all on public.proposals_client_visible from public, anon;
+grant select on public.proposals_client_visible
+  to authenticated, service_role;
+
+comment on view public.proposals_client_visible is
+  'Client-safe proposal read path (0031 + 0037 contractor isolation): genuine clients only, own rows, summary columns only. Contractor logins get zero rows even when recorded as the proposal client.';
+
+
+-- ============================================================================
+-- 4. Inbox: a claimed profile link never gives a contractor (or any
+--    non-manager) admin messages. Admin all; assigned manager only
+--    for messages linked to their records (0034); genuine client
+--    own claimed rows.
+-- ============================================================================
+drop policy if exists visibility_inbox_messages_select
+  on public.inbox_messages;
+create policy visibility_inbox_messages_select
+  on public.inbox_messages
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (profile_id = auth.uid()
+             and not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','auditor'))
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and (public.can_access_contract_values(contract_id)
+                  or exists (select 1 from public.service_requests r
+                              where r.id = service_request_id
+                                and r.assigned_to = auth.uid())
+                  or exists (select 1 from public.proposals pr
+                              where pr.id = proposal_id
+                                and pr.owner_id = auth.uid())
+                  or exists (select 1 from public.invoices i
+                              where i.id = invoice_id
+                                and i.assigned_to = auth.uid())
+                  or exists (select 1 from public.crm_contacts cc
+                              where cc.id = crm_contact_id
+                                and cc.owner_id = auth.uid())
+                  or exists (select 1 from public.seller_leads sl
+                              where sl.id = seller_lead_id
+                                and sl.assigned_to = auth.uid()))));
+
+
+-- ============================================================================
+-- 5. Service requests: view WHERE own/client branch closed to
+--    contractors (and aligned with the 0034 base policy for
+--    member/manager/auditor). Column order/types identical to 0034.
+-- ============================================================================
+drop policy if exists visibility_service_requests_select
+  on public.service_requests;
+create policy visibility_service_requests_select
+  on public.service_requests
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and assigned_to = auth.uid())))
+         or (not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (submitted_by = auth.uid()
+                  or user_id = auth.uid()
+                  or client_id = auth.uid())));
+
+create or replace view public.service_requests_visible as
+select
+  r.id,
+  r.org_id,
+  r.assigned_to,
+  r.submitted_by,
+  r.user_id,
+  r.client_id,
+  r.requester_email,
+  r.title,
+  r.description,
+  r.gov_type,
+  r.gov_entity_type,
+  r.gov_entity_name,
+  r.solicitation_number,
+  r.status,
+  r.admin_status,
+  r.awarded,
+  r.tracking_id,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or (not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (r.submitted_by = auth.uid()
+                  or r.user_id = auth.uid()
+                  or r.client_id = auth.uid()))
+       then r.form_data else '{}'::jsonb end as form_data,
+  r.created_at,
+  r.updated_at,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or (not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (r.submitted_by = auth.uid()
+                  or r.user_id = auth.uid()
+                  or r.client_id = auth.uid()))
+       then r.budget_amount end as budget_amount,
+  r.crm_contact_id
+from public.service_requests r
+where public.is_platform_admin()
+   or (r.org_id = public.current_org_id() and public.is_org_admin())
+   or (r.org_id = public.current_org_id()
+       and public.current_role_name() in ('manager', 'member')
+       and r.assigned_to = auth.uid())
+   or (not public.is_contractor_login()
+       and coalesce(public.current_role_name(), 'client')
+           not in ('member','vendor','contractor','manager','auditor')
+       and (r.submitted_by = auth.uid()
+            or r.user_id = auth.uid()
+            or r.client_id = auth.uid()));
+
+revoke all on public.service_requests_visible from public, anon;
+grant select, insert, update, delete
+  on public.service_requests_visible to authenticated, service_role;
+
+
+-- ============================================================================
+-- 6. Quotes / invoices / client documents / reports / deals:
+--    client branch closed to contractor logins (0034 only excluded
+--    the vendor ROLE; a roster/team contractor with role client
+--    slipped through).
+-- ============================================================================
+drop policy if exists invoices_select on public.invoices;
+create policy invoices_select on public.invoices
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and (assigned_to = auth.uid()
+                  or public.can_access_contract_values(contract_id)))
+         or (client_profile_id = auth.uid()
+             and not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')));
+
+drop policy if exists client_quotes_select on public.client_quotes;
+create policy client_quotes_select on public.client_quotes
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and (assigned_to = auth.uid()
+                           or public.can_access_contract_values(contract_id)
+                           or exists (select 1
+                                        from public.service_requests r
+                                       where r.id = service_request_id
+                                         and r.assigned_to = auth.uid())))))
+         or (status in ('sent','approved','declined','expired','converted')
+             and not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (client_id = auth.uid()
+                  or (client_email is not null
+                      and btrim(client_email) <> ''
+                      and lower(client_email) = lower(coalesce(
+                        (select p.email from public.profiles p
+                          where p.id = auth.uid()), ''))))));
+
+drop policy if exists client_documents_select on public.client_documents;
+drop policy if exists visibility_client_documents_select
+  on public.client_documents;
+create policy client_documents_select on public.client_documents
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (public.current_role_name() in ('manager', 'member')
+             and public.can_access_contract(contract_id))
+         or (client_visible
+             and not public.is_contractor_login()
+             and (client_id = auth.uid()
+                  or (client_email is not null
+                      and lower(client_email) = lower(coalesce(
+                        (select email from public.profiles
+                          where id = auth.uid()), ''))))));
+
+-- Client-document writes: a contractor cannot create/edit/delete
+-- client documents through the client branch either.
+drop policy if exists visibility_client_documents_insert
+  on public.client_documents;
+create policy visibility_client_documents_insert
+  on public.client_documents
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (public.current_role_name() in ('manager','member')
+                  and created_by = auth.uid()
+                  and public.can_access_contract(contract_id))
+              or (not public.is_contractor_login()
+                  and client_id = auth.uid() and created_by = auth.uid()
+                  and (org_id is null
+                       or org_id = public.current_org_id())));
+
+drop policy if exists visibility_client_documents_update
+  on public.client_documents;
+create policy visibility_client_documents_update
+  on public.client_documents
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (public.current_role_name() in ('manager','member')
+             and public.can_access_contract(contract_id))
+         or (not public.is_contractor_login()
+             and client_id = auth.uid() and created_by = auth.uid()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (public.current_role_name() in ('manager','member')
+                  and public.can_access_contract(contract_id))
+              or (not public.is_contractor_login()
+                  and client_id = auth.uid() and created_by = auth.uid()
+                  and (org_id is null
+                       or org_id = public.current_org_id())));
+
+drop policy if exists visibility_client_documents_delete
+  on public.client_documents;
+create policy visibility_client_documents_delete
+  on public.client_documents
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (not public.is_contractor_login()
+             and client_id = auth.uid() and created_by = auth.uid()));
+
+drop policy if exists visibility_reports_select on public.reports;
+create policy visibility_reports_select on public.reports
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (org_id = public.current_org_id()
+             and public.current_role_name() in ('manager','auditor')
+             and generated_by = auth.uid())
+         or (client_id = auth.uid()
+             and not public.is_contractor_login()));
+
+drop policy if exists visibility_deals_select on public.deals;
+create policy visibility_deals_select on public.deals
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (user_id = auth.uid()
+             and not public.is_contractor_login()));
+drop policy if exists visibility_deals_insert on public.deals;
+create policy visibility_deals_insert on public.deals
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (user_id = auth.uid()
+                  and not public.is_contractor_login()));
+drop policy if exists visibility_deals_update on public.deals;
+create policy visibility_deals_update on public.deals
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (user_id = auth.uid()
+             and not public.is_contractor_login()))
+  with check (public.is_platform_admin()
+              or (user_id = auth.uid()
+                  and not public.is_contractor_login()));
+drop policy if exists visibility_deals_delete on public.deals;
+create policy visibility_deals_delete on public.deals
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (user_id = auth.uid()
+             and not public.is_contractor_login()));
+
+
+-- ============================================================================
+-- 7. Organizations: org-less discovery must not let a contractor
+--    enumerate companies. Own org / platform unchanged. (A genuine
+--    client still on the default vendor role loses discovery until
+--    claim promotes them to client — see app claim fix.)
+-- ============================================================================
+drop policy if exists hardening_organizations_select
+  on public.organizations;
+create policy hardening_organizations_select on public.organizations
+  for select to authenticated
+  using (public.is_platform_admin()
+         or id = public.current_org_id()
+         or (public.current_org_id() is null
+             and not public.is_contractor_login()));
+
+
+-- ============================================================================
+-- 8. Contractors roster: email match shows at most ONE row — the
+--    earliest UNCLAIMED record for that email, and only when the
+--    login has no linked roster row and no team membership. Two
+--    companies sharing a contact email no longer see each other.
+--    (contractors_select_team_member from 0036 is untouched: a team
+--    member still sees only their own company.)
+-- ============================================================================
+-- Email-claim branch lives in a SECURITY DEFINER helper: subqueries
+-- against contractors inside its own SELECT policy recurse infinitely
+-- ("infinite recursion detected in policy for relation contractors").
+-- Fixed in place here and as standalone migration 0036 for databases
+-- that already ran the original 0035.
+create or replace function public.contractor_email_claim_visible(
+  p_contractor_id uuid,
+  p_profile_id uuid,
+  p_email text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select auth.uid() is not null
+     and p_profile_id is null
+     and lower(coalesce(p_email, '')) <> ''
+     and lower(coalesce(p_email, '')) = lower(coalesce(
+           (select p.email from public.profiles p
+             where p.id = auth.uid()), ''))
+     and not exists (select 1 from public.contractors mine
+                      where mine.profile_id = auth.uid())
+     and not exists (select 1
+                       from public.contractor_team_members m
+                      where m.profile_id = auth.uid()
+                        and m.status = 'active')
+     and p_contractor_id = (select c2.id from public.contractors c2
+                             where c2.profile_id is null
+                               and lower(coalesce(c2.email, '')) =
+                                   lower(coalesce(
+                                     (select p2.email from public.profiles p2
+                                       where p2.id = auth.uid()), ''))
+                             order by c2.created_at asc, c2.id asc
+                             limit 1)
+$$;
+
+revoke all on function
+  public.contractor_email_claim_visible(uuid, uuid, text) from public;
+grant execute on function
+  public.contractor_email_claim_visible(uuid, uuid, text)
+  to authenticated, service_role;
+
+drop policy if exists visibility_contractors_select on public.contractors;
+create policy visibility_contractors_select on public.contractors
+  for select to authenticated
+  using (public.is_platform_admin()
+         or profile_id = auth.uid()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and created_by = auth.uid())))
+         or public.contractor_email_claim_visible(id, profile_id, email));
+
+
+-- ============================================================================
+-- 9. Notifications: old proposal/invoice/quote/request/inbox rows
+--    are invisible to a contractor recipient (mirrors
+--    contractorNotificationAllowed in lib/permissions/roles.ts;
+--    createNotifications drops new ones). Own contract/assignment/
+--    payout/document/agreement/referral notifications still show.
+-- ============================================================================
+drop policy if exists notifications_select on public.notifications;
+create policy notifications_select on public.notifications
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (user_id = auth.uid()
+             and (not public.is_contractor_login()
+                  or (
+                    coalesce(type,'') not like '%\_access\_link' escape '\'
+                    and coalesce(type,'') !~ '^(proposal|invoice|quote|service_request|inbox|client_document|document_shared|crm|seller|membership|timesheet|expense|payment_received)'
+                    and (related_type is null
+                         or related_type in ('contract','contractor',
+                              'contractor_assignment','contract_payment',
+                              'vendor_payment','contractor_document',
+                              'contractor_agreement','referral',
+                              'referral_partner'))
+                    and (link is null
+                         or link ~ '^/(contractor|vendor|notifications|settings/profile|referrals?)(/|$|\?|#)'
+                         or (related_type = 'contract'
+                             and (link like '/contracts/%'
+                                  or link = '/client'
+                                  or link like '/client/%')))
+                    and (related_type is not null
+                         or (coalesce(title,'') || ' ' || coalesce(body,''))
+                            !~* '\m(proposal|invoice|quote|inbox|service request|client document)\M')
+                  ))));
+
+
+-- ============================================================================
+-- 10. Shared-contract subrecords: on a contract with several
+--     contractors, each contractor sees only their own + staff +
+--     system rows — never another contractor's progress, photos,
+--     milestones, scope requests, completion files or activity.
+--     Staff/client visibility unchanged (client via is_contract_client,
+--     which now excludes contractors).
+-- ============================================================================
+drop policy if exists contract_progress_updates_select
+  on public.contract_progress_updates;
+create policy contract_progress_updates_select
+  on public.contract_progress_updates
+  for select to authenticated
+  using ((public.can_view_internal_contract_progress(contract_id)
+          and public.contractor_may_see_author(author_id))
+         or (client_visible
+             and public.is_contract_client(contract_id)));
+
+create or replace function public.can_view_contract_progress_update(
+  p_update_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_update_id is not null and exists (
+    select 1 from public.contract_progress_updates u
+    where u.id = p_update_id
+      and ((public.can_view_internal_contract_progress(u.contract_id)
+            and public.contractor_may_see_author(u.author_id))
+           or (u.client_visible
+               and public.is_contract_client(u.contract_id))))
+$$;
+revoke all on function public.can_view_contract_progress_update(uuid)
+  from public;
+grant execute on function public.can_view_contract_progress_update(uuid)
+  to authenticated, service_role;
+
+drop policy if exists contract_milestones_select
+  on public.contract_milestones;
+create policy contract_milestones_select
+  on public.contract_milestones
+  for select to authenticated
+  using ((public.can_view_internal_contract_progress(contract_id)
+          and public.contractor_may_see_author(created_by))
+         or (client_visible
+             and public.is_contract_client(contract_id)));
+
+-- Scope changes: base rows already own/values/client-approved; the
+-- progress view now applies the same authorship gate and masks the
+-- requester/decider identity for contractors.
+create or replace view public.contract_scope_changes_visible as
+select
+  s.id,
+  s.contract_id,
+  s.org_id,
+  case when public.contractor_may_see_author(s.requested_by)
+       then s.requested_by end as requested_by,
+  case when public.contractor_may_see_author(s.requested_by)
+       then s.requested_by_name end as requested_by_name,
+  s.title,
+  s.description,
+  s.reason,
+  case when public.can_access_contract_values(s.contract_id)
+         or (s.status = 'approved'
+             and public.is_contract_client(s.contract_id))
+       then s.price_impact end as price_impact,
+  s.time_impact_days,
+  s.status,
+  case when public.contractor_may_see_author(s.decided_by)
+       then s.decided_by end as decided_by,
+  s.decided_at,
+  s.decision_note,
+  s.created_at,
+  s.updated_at,
+  s.amount_applied_at,
+  case when public.can_access_contract_values(s.contract_id)
+       then s.contract_amount_before end as contract_amount_before,
+  case when public.can_access_contract_values(s.contract_id)
+       then s.contract_amount_after end as contract_amount_after
+from public.contract_scope_changes s
+where (public.can_view_internal_contract_progress(s.contract_id)
+       and public.contractor_may_see_author(s.requested_by))
+   or (s.status = 'approved'
+       and public.is_contract_client(s.contract_id));
+
+revoke all on public.contract_scope_changes_visible from public, anon;
+grant select on public.contract_scope_changes_visible
+  to authenticated, service_role;
+
+comment on view public.contract_scope_changes_visible is
+  'Scope-change progress read path (0034 amounts + 0037 contractor isolation): a contractor sees only own/staff/system scope rows on their contract, price_impact masked unless admin/assigned manager/client-approved, contract_amount_before/after admin/assigned manager only.';
+
+-- Completion documents / submissions / deliverables.
+drop policy if exists visibility_contract_completion_documents_select
+  on public.contract_completion_documents;
+create policy visibility_contract_completion_documents_select
+  on public.contract_completion_documents
+  for select to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(uploaded_by))
+         or uploaded_by = auth.uid());
+drop policy if exists visibility_contract_completion_documents_insert
+  on public.contract_completion_documents;
+create policy visibility_contract_completion_documents_insert
+  on public.contract_completion_documents
+  for insert to authenticated
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or uploaded_by = auth.uid()))
+              or uploaded_by = auth.uid());
+drop policy if exists visibility_contract_completion_documents_update
+  on public.contract_completion_documents;
+create policy visibility_contract_completion_documents_update
+  on public.contract_completion_documents
+  for update to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(uploaded_by))
+         or uploaded_by = auth.uid())
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or uploaded_by = auth.uid()))
+              or uploaded_by = auth.uid());
+
+drop policy if exists visibility_contract_completion_submissions_select
+  on public.contract_completion_submissions;
+create policy visibility_contract_completion_submissions_select
+  on public.contract_completion_submissions
+  for select to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(submitted_by))
+         or submitted_by = auth.uid());
+drop policy if exists visibility_contract_completion_submissions_insert
+  on public.contract_completion_submissions;
+create policy visibility_contract_completion_submissions_insert
+  on public.contract_completion_submissions
+  for insert to authenticated
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or submitted_by = auth.uid()))
+              or submitted_by = auth.uid());
+drop policy if exists visibility_contract_completion_submissions_update
+  on public.contract_completion_submissions;
+create policy visibility_contract_completion_submissions_update
+  on public.contract_completion_submissions
+  for update to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(submitted_by))
+         or submitted_by = auth.uid())
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or submitted_by = auth.uid()))
+              or submitted_by = auth.uid());
+
+drop policy if exists visibility_contract_deliverables_select
+  on public.contract_deliverables;
+create policy visibility_contract_deliverables_select
+  on public.contract_deliverables
+  for select to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(uploaded_by))
+         or uploaded_by = auth.uid());
+drop policy if exists visibility_contract_deliverables_insert
+  on public.contract_deliverables;
+create policy visibility_contract_deliverables_insert
+  on public.contract_deliverables
+  for insert to authenticated
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or uploaded_by = auth.uid()))
+              or uploaded_by = auth.uid());
+drop policy if exists visibility_contract_deliverables_update
+  on public.contract_deliverables;
+create policy visibility_contract_deliverables_update
+  on public.contract_deliverables
+  for update to authenticated
+  using ((public.can_access_contract(contract_id)
+          and public.contractor_may_see_author(uploaded_by))
+         or uploaded_by = auth.uid())
+  with check ((public.can_access_contract(contract_id)
+               and (not public.is_contractor_login()
+                    or uploaded_by = auth.uid()))
+              or uploaded_by = auth.uid());
+
+-- Activity: contractor sees own/staff/system activity only, and
+-- never another person's email. Amount masking from 0034 kept.
+create or replace view public.contract_activity_visible as
+select
+  a.id,
+  a.contract_id,
+  a.activity_type,
+  case when public.contractor_may_see_author(a.actor_id)
+       then a.actor_id end as actor_id,
+  case when public.can_access_contract_values(a.contract_id)
+            or a.actor_id = auth.uid()
+       then a.actor_email end as actor_email,
+  case when public.can_access_contract_values(a.contract_id)
+       then a.note end as note,
+  case when public.can_access_contract_values(a.contract_id)
+       then a.details end as details,
+  case when public.can_access_contract_values(a.contract_id)
+       then a.metadata
+       else coalesce(a.metadata, '{}'::jsonb)
+            - 'price_impact' - 'contract_amount_before'
+            - 'contract_amount_after' - 'final_amount'
+            - 'amount' - 'total' - 'budget' - 'profit'
+  end as metadata,
+  a.created_at
+from public.contract_activity a
+where (public.can_access_contract(a.contract_id)
+       and public.contractor_may_see_author(a.actor_id))
+   or a.actor_id = auth.uid();
+
+revoke all on public.contract_activity_visible from public, anon;
+grant select on public.contract_activity_visible
+  to authenticated, service_role;
+
+-- Kickoff / compliance: contractor-visible rows assigned to another
+-- contractor are hidden. (proposal_id on an allowed row remains a
+-- bare uuid — RLS cannot mask columns; see residual risk note.)
+drop policy if exists kickoff_checklist_select
+  on public.contract_kickoff_checklist;
+create policy kickoff_checklist_select
+  on public.contract_kickoff_checklist
+  for select to authenticated
+  using (public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to))
+         or (client_visible
+             and public.is_contract_client(contract_id)));
+drop policy if exists kickoff_checklist_update
+  on public.contract_kickoff_checklist;
+create policy kickoff_checklist_update
+  on public.contract_kickoff_checklist
+  for update to authenticated
+  using (public.can_manage_contract_ops(contract_id)
+         or public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to)))
+  with check (public.can_manage_contract_ops(contract_id)
+         or public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to)));
+
+drop policy if exists compliance_obligations_select
+  on public.contract_compliance_obligations;
+create policy compliance_obligations_select
+  on public.contract_compliance_obligations
+  for select to authenticated
+  using (public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to))
+         or (client_visible
+             and public.is_contract_client(contract_id)));
+drop policy if exists compliance_obligations_update
+  on public.contract_compliance_obligations;
+create policy compliance_obligations_update
+  on public.contract_compliance_obligations
+  for update to authenticated
+  using (public.can_manage_contract_ops(contract_id)
+         or public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to)))
+  with check (public.can_manage_contract_ops(contract_id)
+         or public.is_contract_staff(contract_id)
+         or (contractor_visible
+             and public.is_contract_contractor(contract_id)
+             and public.contractor_may_see_author(assigned_to)));
+
+
+-- ============================================================================
+-- 11. Storage: contract files only for the contract's own
+--     contractor (principal/team/vendor), staff assigned/admin, or
+--     a genuine client. The old "any same-org vendor/client may
+--     write into any contract path" clause is removed. Completion/
+--     deliverable/progress files of another contractor are hidden.
+-- ============================================================================
+create or replace function public.can_access_contract_file(
+  p_contract_id uuid, p_write boolean default false)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p_contract_id is not null
+     and exists (
+       select 1 from public.contracts c
+       where c.id = p_contract_id
+         and (public.is_contract_contractor(c.id)
+              or (c.client_id = auth.uid()
+                  and not public.is_contractor_login())
+              or (c.owner_id = auth.uid()
+                  and public.current_role_name()
+                      in ('owner','admin','super_admin','manager','member'))
+              or (c.org_id = public.current_org_id()
+                  and public.is_org_admin()))
+     )
+$$;
+revoke all on function public.can_access_contract_file(uuid, boolean)
+  from public;
+grant execute on function public.can_access_contract_file(uuid, boolean)
+  to authenticated, service_role;
+
+drop policy if exists contract_files_select on storage.objects;
+create policy contract_files_select on storage.objects
+  for select to authenticated
+  using (
+    bucket_id in ('contracts', 'contract-completion-files',
+                  'contract-deliverables')
+    and (public.is_platform_admin()
+         or owner = auth.uid()
+         or ((storage.foldername(name))[1]
+               = public.current_org_id()::text
+             and public.is_org_admin())
+         or (public.can_access_contract_file(
+               public.contract_id_from_storage_path(bucket_id, name),
+               false)
+             and not (
+               bucket_id = 'contracts'
+               and (public.is_contractor_login()
+                    or public.current_role_name() in ('vendor','member'))
+               and owner is distinct from auth.uid()
+             )
+             and not (
+               bucket_id in ('contract-completion-files',
+                             'contract-deliverables')
+               and public.is_contractor_login()
+               and owner is distinct from auth.uid()
+               and not public.is_staff_profile(owner)
+             )
+             and not (
+               bucket_id = 'contracts'
+               and public.current_role_name() = 'client'
+               and not exists (
+                 select 1
+                 from public.client_documents d
+                 where d.storage_bucket = 'contracts'
+                   and d.storage_path = name
+                   and d.client_visible
+                   and (d.client_id = auth.uid()
+                        or (d.client_email is not null
+                            and lower(d.client_email) = lower(coalesce(
+                              (select email from public.profiles
+                                where id = auth.uid()), ''))))
+               )
+             )))
+  );
+
+drop policy if exists contract_progress_storage_select on storage.objects;
+create policy contract_progress_storage_select on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'contract-progress'
+    and (
+      (public.can_view_internal_contract_progress(
+        public.contract_progress_storage_contract_id(name))
+       and public.contractor_may_see_author(owner))
+      or exists (
+        select 1
+        from public.contract_progress_photos p
+        join public.contract_progress_updates u on u.id = p.update_id
+        where p.storage_path in (name, 'contract-progress/' || name)
+          and u.client_visible
+          and public.is_contract_client(p.contract_id))
+    )
+  );
+
+
+-- ============================================================================
+-- 12. Dual employee/contractor: employee surfaces (timesheet/
+--     expenses) are closed to a contractor login; staff hats and
+--     manager approval branches unchanged.
+-- ============================================================================
+drop policy if exists visibility_timesheets_select on public.timesheets;
+create policy visibility_timesheets_select on public.timesheets
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (profile_id = auth.uid()
+             and not public.is_contractor_login())
+         or (org_id = public.current_org_id()
+             and public.is_org_manager()));
+drop policy if exists visibility_timesheets_insert on public.timesheets;
+create policy visibility_timesheets_insert on public.timesheets
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_manager())
+              or (profile_id = auth.uid()
+                  and org_id = public.current_org_id()
+                  and not public.is_contractor_login()));
+drop policy if exists visibility_timesheets_update on public.timesheets;
+create policy visibility_timesheets_update on public.timesheets
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and public.is_org_manager())
+         or (profile_id = auth.uid()
+             and status in ('draft','submitted','rejected')
+             and not public.is_contractor_login()))
+  with check (public.is_platform_admin()
+              or org_id = public.current_org_id());
+drop policy if exists visibility_timesheets_delete on public.timesheets;
+create policy visibility_timesheets_delete on public.timesheets
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (profile_id = auth.uid() and status = 'draft'
+             and not public.is_contractor_login()));
+
+drop policy if exists visibility_expenses_select on public.expenses;
+create policy visibility_expenses_select on public.expenses
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (not public.is_contractor_login()
+             and (profile_id = auth.uid()
+                  or public.is_own_employee(employee_id)))
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and public.can_access_contract_values(contract_id)));
+drop policy if exists visibility_expenses_insert on public.expenses;
+create policy visibility_expenses_insert on public.expenses
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and not public.is_contractor_login()
+                  and (profile_id = auth.uid()
+                       or public.is_own_employee(employee_id))));
+drop policy if exists visibility_expenses_update on public.expenses;
+create policy visibility_expenses_update on public.expenses
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and public.can_access_contract_values(contract_id))
+         or (status in ('draft','rejected')
+             and not public.is_contractor_login()
+             and (profile_id = auth.uid()
+                  or public.is_own_employee(employee_id))))
+  with check (public.is_platform_admin()
+              or org_id = public.current_org_id());
+drop policy if exists visibility_expenses_delete on public.expenses;
+create policy visibility_expenses_delete on public.expenses
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (status = 'draft'
+             and not public.is_contractor_login()
+             and (profile_id = auth.uid()
+                  or public.is_own_employee(employee_id))));
+
+-- Verify (read-only, ivibez-test after running; contractor JWT):
+--   select public.is_contractor_login();              -- true
+--   select count(*) from public.proposals_client_visible;  -- 0
+--   select count(*) from public.inbox_messages;       -- 0
+--   select count(*) from public.service_requests_visible;  -- 0
+--   select count(*) from public.service_requests;     -- 0
+--   select count(*) from public.invoices;             -- 0
+--   select count(*) from public.client_quotes;        -- 0
+--   select count(*) from public.client_documents;     -- 0
+--   select count(*) from public.crm_contacts_visible; -- 0
+--   select count(*) from public.contractors;          -- 1 (own company)
+--   select count(*) from public.organizations;        -- own org only
+--   -- own contract only, masked links/identity, own payout:
+--   select contract_number, client_id, client_email,
+--          source_proposal_id, service_request_id, crm_contact_id,
+--          final_amount, agreed_payout_amount
+--     from public.contracts_visible;
+--   -- NULL, NULL, NULL, NULL, NULL, NULL, NULL, own agreed payout
+--   -- notifications: no proposal/invoice/quote/request/inbox rows.
+--   select type, related_type, link from public.notifications;
+-- As genuine client JWT: own proposals/requests/invoices/documents
+-- still visible; as assigned manager: assigned records + amounts;
+-- as employee: assigned contract, no dollars, no inbox/proposals.
+-- End of 0037_contractor_isolation.sql
+
+
+-- ============================================================================
+-- 0036_contractors_rls_recursion_fix.sql
+-- Fix: "infinite recursion detected in policy for relation contractors"
+--
+-- Root cause (0035, section 8): visibility_contractors_select contained
+-- subqueries against public.contractors itself ("mine" / "c2" — the
+-- earliest-unclaimed-email-match branch). Postgres applies the SELECT
+-- policy to those subqueries too, which re-enter the same policy
+-- forever, so EVERY authenticated read of contractors failed — the
+-- contractor portal showed the recursion error and "Get set up".
+--
+-- Fix: move the whole email-claim branch into a SECURITY DEFINER
+-- helper. Queries inside it run as the function owner (postgres in
+-- Supabase, which bypasses RLS), so they never re-enter the policy.
+-- The policy itself now contains no subquery against contractors (or
+-- profiles) at all — only direct column checks plus helper calls.
+-- Semantics are unchanged from 0035:
+--   * platform admin: all contractors
+--   * contractor principal: own row (profile_id = auth.uid())
+--   * org owner/admin: org-wide; manager: only contractors they created
+--   * unclaimed record: visible only to a login with the same email,
+--     only the earliest such record, and only when that login has no
+--     linked contractor row and no active team membership
+--   * team member: own company's row (contractors_select_team_member,
+--     re-asserted below; it already used a security-definer helper)
+-- No other contractor/company becomes visible to anyone.
+--
+-- Idempotent; safe to re-run, including after a partial 0035 run.
+-- Run in ivibez-test first, verify contractor portal loads, then
+-- production. No app deploy required (SQL-only fix).
+-- ============================================================================
+
+
+-- ----------------------------------------------------------------------------
+-- 1. Email-claim helper (security definer: no RLS re-entry, no recursion)
+-- ----------------------------------------------------------------------------
+create or replace function public.contractor_email_claim_visible(
+  p_contractor_id uuid,
+  p_profile_id uuid,
+  p_email text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select auth.uid() is not null
+     and p_profile_id is null
+     and lower(coalesce(p_email, '')) <> ''
+     and lower(coalesce(p_email, '')) = lower(coalesce(
+           (select p.email from public.profiles p
+             where p.id = auth.uid()), ''))
+     and not exists (select 1 from public.contractors mine
+                      where mine.profile_id = auth.uid())
+     and not exists (select 1
+                       from public.contractor_team_members m
+                      where m.profile_id = auth.uid()
+                        and m.status = 'active')
+     and p_contractor_id = (select c2.id from public.contractors c2
+                             where c2.profile_id is null
+                               and lower(coalesce(c2.email, '')) =
+                                   lower(coalesce(
+                                     (select p2.email from public.profiles p2
+                                       where p2.id = auth.uid()), ''))
+                             order by c2.created_at asc, c2.id asc
+                             limit 1)
+$$;
+
+revoke all on function
+  public.contractor_email_claim_visible(uuid, uuid, text) from public;
+grant execute on function
+  public.contractor_email_claim_visible(uuid, uuid, text)
+  to authenticated, service_role;
+
+
+-- ----------------------------------------------------------------------------
+-- 2. Re-assert the team helpers as security definer (0035 definitions;
+--    harmless if already present, repairs them if a partial run or an
+--    older definition left them security-invoker)
+-- ----------------------------------------------------------------------------
+create or replace function public.is_contractor_principal(p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contractor_id is not null and auth.uid() is not null and exists (
+    select 1 from public.contractors c
+    where c.id = p_contractor_id
+      and c.profile_id = auth.uid())
+$$;
+
+create or replace function public.is_contractor_team_member(p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contractor_id is not null and auth.uid() is not null and exists (
+    select 1 from public.contractor_team_members m
+    where m.contractor_id = p_contractor_id
+      and m.profile_id = auth.uid()
+      and m.status = 'active')
+$$;
+
+revoke all on function public.is_contractor_principal(uuid),
+  public.is_contractor_team_member(uuid) from public;
+grant execute on function public.is_contractor_principal(uuid),
+  public.is_contractor_team_member(uuid) to authenticated, service_role;
+
+
+-- ----------------------------------------------------------------------------
+-- 3. Contractors SELECT policy: no self-referencing subqueries
+-- ----------------------------------------------------------------------------
+drop policy if exists visibility_contractors_select on public.contractors;
+create policy visibility_contractors_select on public.contractors
+  for select to authenticated
+  using (public.is_platform_admin()
+         or profile_id = auth.uid()
+         or (org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and created_by = auth.uid())))
+         or public.contractor_email_claim_visible(id, profile_id, email));
+
+-- Team member reads only their own company's row (unchanged from 0035).
+drop policy if exists contractors_select_team_member on public.contractors;
+create policy contractors_select_team_member on public.contractors
+  for select to authenticated
+  using (public.is_contractor_team_member(id));
+
+
+-- ============================================================================
+-- Verify (run after, in ivibez-test first):
+--   -- As contractor principal JWT: exactly 1 row (own company), no error.
+--   select id, company_name from public.contractors;
+--   -- As team-member JWT: exactly 1 row (their company).
+--   -- As org admin JWT: org roster. As manager: only created_by = self.
+--   -- As employee/client JWT: 0 rows (unless unclaimed email match).
+--   -- Policy must contain no subquery on contractors:
+--   select policyname, qual from pg_policies
+--    where schemaname = 'public' and tablename = 'contractors';
+-- End of 0036_contractors_rls_recursion_fix.sql
+-- ============================================================================
+
+
+-- ============================================================================
+-- 0037_contractor_bidding.sql — Contractor bidding (bid opportunities,
+-- invitations, sealed contractor bids, attachments, award).
+--
+-- Run AFTER 0036. Idempotent; safe to re-run. Run in ivibez-test first,
+-- verify per-role (see Verify block at the end), then production.
+-- Also appended verbatim to 0001_full_schema.sql.
+--
+-- Model / visibility (server-enforced, RLS + guards + views):
+--   * Platform admin: everything. Org owner/admin: everything in their org.
+--   * Manager: ONLY opportunities assigned to them (assigned_manager_id)
+--     or linked to a contract they own (contracts.owner_id). A manager who
+--     creates an opportunity without naming an assignee is auto-assigned,
+--     so they never create a record they cannot see. Unassigned
+--     opportunities are admin-only.
+--   * Employee (profiles.role = 'member'), client, auditor, viewer:
+--     NO access to any bidding table or view (bids are dollars).
+--   * Contractor principal + active team members (role 'vendor', linked
+--     via contractors.profile_id / contractor_team_members): NO select on
+--     the base tables at all. They read only the contractor-safe views
+--     (bid_opportunities_contractor, contractor_bids_mine,
+--     bid_attachments_visible) and write only through the RPCs
+--     (submit_contractor_bid, withdraw_contractor_bid,
+--     respond_bid_invitation, register_bid_attachment,
+--     delete_bid_attachment). They therefore never see target_cost_amount,
+--     internal_notes, the linked contract/request/proposal, the client,
+--     profit, or any other contractor's bid, price, or existence.
+--   * Eligibility to bid: contractor status = 'active', same org as the
+--     opportunity, opportunity status = 'open', deadline in the future,
+--     and (visibility = 'open_network' OR an invitation in
+--     invited/viewed state). One active bid (submitted/shortlisted/
+--     awarded) per contractor per opportunity; resubmitting edits it.
+--   * Award is RPC-only (award_contractor_bid): creates the
+--     contractor_assignments row with amount = payout_amount = bid price,
+--     sets contracts.contractor_id / contractor_cost_amount when a
+--     contract is linked, rejects the other active bids, and is
+--     idempotent (re-awarding the same bid returns the same assignment).
+--   * Attachments live in the private 'bid-attachments' bucket.
+--     Paths: {org_id}/{opportunity_id}/opportunity/{file}          (staff docs)
+--            {org_id}/{opportunity_id}/bids/{contractor_id}/{file} (bid docs)
+--   * Notifications (public.notifications) are written by triggers:
+--     opportunity opened / invitation / closed / cancelled, bid received /
+--     revised / withdrawn, shortlisted / rejected / awarded. No dollar
+--     values in notification text. Staff link /bid-opportunities/{id}, contractor
+--     link /vendor/bids/{id} (UI must serve those routes).
+--
+-- Needs: organizations, profiles, contractors, contractor_team_members,
+-- contracts, service_requests, proposals, contractor_assignments,
+-- notifications, audit_logs, contract_activity; helpers
+-- is_platform_admin(), is_org_admin(), current_org_id(),
+-- current_role_name(), set_updated_at(). All recursion-prone lookups go
+-- through SECURITY DEFINER helpers (owner bypasses RLS), so no policy
+-- subqueries its own table.
+-- First line sanity: this file starts with a SQL comment, not code.
+-- ============================================================================
+
+
+-- ============================================================================
+-- 1. Tables
+-- ============================================================================
+
+create table if not exists public.bid_opportunities (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  contract_id uuid references public.contracts(id) on delete set null,
+  service_request_id uuid references public.service_requests(id)
+    on delete set null,
+  proposal_id uuid references public.proposals(id) on delete set null,
+  title text not null check (btrim(title) <> ''),
+  scope text,
+  location text,
+  trade text,
+  visibility text not null default 'invite_only'
+    check (visibility in ('invite_only','open_network')),
+  status text not null default 'draft'
+    check (status in ('draft','open','closed','awarded','cancelled')),
+  bid_deadline timestamptz,
+  start_date date,
+  end_date date,
+  assigned_manager_id uuid references public.profiles(id) on delete set null,
+  created_by uuid,
+  -- INTERNAL ONLY: never exposed to contractors/employees (no base-table
+  -- access, absent from every contractor view).
+  target_cost_amount numeric(14,2)
+    check (target_cost_amount is null or target_cost_amount >= 0),
+  internal_notes text,
+  awarded_bid_id uuid,  -- FK added below, after contractor_bids exists
+  awarded_at timestamptz,
+  awarded_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint bid_opportunities_dates_check
+    check (start_date is null or end_date is null or end_date >= start_date),
+  constraint bid_opportunities_open_deadline_check
+    check (status <> 'open' or bid_deadline is not null),
+  constraint bid_opportunities_awarded_check
+    check (status <> 'awarded' or awarded_bid_id is not null)
+);
+
+create table if not exists public.bid_invitations (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  opportunity_id uuid not null references public.bid_opportunities(id)
+    on delete cascade,
+  contractor_id uuid not null references public.contractors(id)
+    on delete cascade,
+  status text not null default 'invited'
+    check (status in ('invited','viewed','declined','revoked')),
+  message text,  -- shown to the invited contractor
+  invited_by uuid,
+  invited_at timestamptz not null default now(),
+  responded_at timestamptz,
+  decline_reason text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint bid_invitations_unique unique (opportunity_id, contractor_id)
+);
+
+create table if not exists public.contractor_bids (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  opportunity_id uuid not null references public.bid_opportunities(id)
+    on delete cascade,
+  contractor_id uuid not null references public.contractors(id)
+    on delete cascade,
+  price_amount numeric(14,2) not null check (price_amount > 0),
+  timeline_text text,
+  estimated_start_date date,
+  estimated_duration_days integer
+    check (estimated_duration_days is null or estimated_duration_days > 0),
+  estimated_completion_date date,
+  proposal_text text,
+  inclusions text,
+  exclusions text,
+  status text not null default 'submitted'
+    check (status in ('submitted','shortlisted','awarded','rejected',
+                      'withdrawn')),
+  submitted_by uuid,
+  submitted_at timestamptz not null default now(),
+  last_revised_at timestamptz,
+  withdrawn_at timestamptz,
+  decided_at timestamptz,
+  decided_by uuid,
+  decision_note text,  -- INTERNAL ONLY, absent from contractor views
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint contractor_bids_dates_check
+    check (estimated_start_date is null
+           or estimated_completion_date is null
+           or estimated_completion_date >= estimated_start_date)
+);
+
+-- One ACTIVE bid per contractor per opportunity. Withdrawn/rejected bids
+-- stay as history and do not block a fresh bid before the deadline.
+create unique index if not exists idx_contractor_bids_one_active
+  on public.contractor_bids (opportunity_id, contractor_id)
+  where status in ('submitted','shortlisted','awarded');
+
+create table if not exists public.bid_attachments (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  opportunity_id uuid not null references public.bid_opportunities(id)
+    on delete cascade,
+  -- bid_id null + contractor_id null  = staff opportunity document.
+  -- bid_id null + contractor_id set   = contractor's pending bid document
+  --                                     (uploaded before/without a bid;
+  --                                     submit_contractor_bid links it).
+  -- bid_id set                        = document on that bid.
+  bid_id uuid references public.contractor_bids(id) on delete cascade,
+  contractor_id uuid references public.contractors(id) on delete cascade,
+  file_name text not null check (btrim(file_name) <> ''),
+  storage_bucket text not null default 'bid-attachments'
+    check (storage_bucket = 'bid-attachments'),
+  storage_path text not null unique,
+  mime_type text,
+  size_bytes bigint
+    check (size_bytes is null or (size_bytes >= 0
+                                  and size_bytes <= 26214400)),
+  -- Opportunity documents only: false = staff-internal, never shown to
+  -- contractors. Bid documents are always own-company + staff only.
+  contractor_visible boolean not null default true,
+  uploaded_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint bid_attachments_owner_check
+    check (bid_id is null or contractor_id is not null)
+);
+
+-- awarded_bid_id FK (deferred: contractor_bids did not exist above).
+do $$
+begin
+  if not exists (select 1 from pg_constraint
+                  where conname = 'bid_opportunities_awarded_bid_id_fkey'
+                    and conrelid = 'public.bid_opportunities'::regclass) then
+    alter table public.bid_opportunities
+      add constraint bid_opportunities_awarded_bid_id_fkey
+      foreign key (awarded_bid_id) references public.contractor_bids(id)
+      on delete set null;
+  end if;
+end $$;
+
+-- Award traceability / idempotency on the assignment the award creates.
+alter table public.contractor_assignments
+  add column if not exists bid_opportunity_id uuid,
+  add column if not exists contractor_bid_id uuid;
+do $$
+begin
+  if to_regclass('public.contractor_assignments') is not null then
+    if not exists (select 1 from pg_constraint
+                    where conname =
+                      'contractor_assignments_bid_opportunity_id_fkey'
+                      and conrelid =
+                        'public.contractor_assignments'::regclass) then
+      alter table public.contractor_assignments
+        add constraint contractor_assignments_bid_opportunity_id_fkey
+        foreign key (bid_opportunity_id)
+        references public.bid_opportunities(id) on delete set null;
+    end if;
+    if not exists (select 1 from pg_constraint
+                    where conname =
+                      'contractor_assignments_contractor_bid_id_fkey'
+                      and conrelid =
+                        'public.contractor_assignments'::regclass) then
+      alter table public.contractor_assignments
+        add constraint contractor_assignments_contractor_bid_id_fkey
+        foreign key (contractor_bid_id)
+        references public.contractor_bids(id) on delete set null;
+    end if;
+  end if;
+end $$;
+create unique index if not exists idx_contractor_assignments_bid_unique
+  on public.contractor_assignments (contractor_bid_id)
+  where contractor_bid_id is not null;
+
+create index if not exists idx_bid_opportunities_org_status
+  on public.bid_opportunities (org_id, status, bid_deadline);
+create index if not exists idx_bid_opportunities_manager
+  on public.bid_opportunities (assigned_manager_id, status);
+create index if not exists idx_bid_opportunities_contract
+  on public.bid_opportunities (contract_id) where contract_id is not null;
+create index if not exists idx_bid_opportunities_request
+  on public.bid_opportunities (service_request_id)
+  where service_request_id is not null;
+create index if not exists idx_bid_opportunities_proposal
+  on public.bid_opportunities (proposal_id) where proposal_id is not null;
+create index if not exists idx_bid_invitations_contractor
+  on public.bid_invitations (contractor_id, status);
+create index if not exists idx_bid_invitations_opportunity
+  on public.bid_invitations (opportunity_id, status);
+create index if not exists idx_contractor_bids_opportunity
+  on public.contractor_bids (opportunity_id, status);
+create index if not exists idx_contractor_bids_contractor
+  on public.contractor_bids (contractor_id, status);
+create index if not exists idx_bid_attachments_opportunity
+  on public.bid_attachments (opportunity_id);
+create index if not exists idx_bid_attachments_bid
+  on public.bid_attachments (bid_id) where bid_id is not null;
+create index if not exists idx_bid_attachments_contractor
+  on public.bid_attachments (contractor_id) where contractor_id is not null;
+
+comment on table public.bid_opportunities is
+  'Contractor bid opportunities (0037). Admin all org, manager assigned/contract-owner only, employee/client none, contractor via bid_opportunities_contractor view only.';
+comment on column public.bid_opportunities.target_cost_amount is
+  'INTERNAL target cost. Admin/assigned manager only; never in contractor views.';
+comment on column public.bid_opportunities.internal_notes is
+  'INTERNAL notes. Admin/assigned manager only; never in contractor views.';
+comment on table public.contractor_bids is
+  'Sealed contractor bids (0037). Staff (admin/assigned manager) read base table; contractors read only their own company via contractor_bids_mine and write via submit/withdraw RPCs.';
+comment on column public.contractor_bids.decision_note is
+  'INTERNAL decision note. Never in contractor views.';
+comment on table public.bid_attachments is
+  'Bid/opportunity documents in private bucket bid-attachments (0037). Path {org}/{opportunity}/opportunity/{file} or {org}/{opportunity}/bids/{contractor}/{file}.';
+
+
+-- ============================================================================
+-- 2. Helpers (security definer: no RLS re-entry, no policy recursion)
+-- ============================================================================
+
+-- The contractor company the caller acts for: principal
+-- (contractors.profile_id) first, else active team membership. Staff
+-- roles (owner/admin/manager/member) and client/auditor never resolve to
+-- a company, matching the 0035 contractor-isolation model: a staff login
+-- cannot also act as a bidder.
+create or replace function public.my_contractor_company_id()
+returns uuid
+language sql stable security definer set search_path = public as $$
+  select case
+    when auth.uid() is null then null
+    when coalesce(public.current_role_name(), '') in
+         ('owner','admin','super_admin','manager','member','client',
+          'auditor') then null
+    else coalesce(
+      (select c.id from public.contractors c
+        where c.profile_id = auth.uid()
+        order by c.created_at asc, c.id asc limit 1),
+      (select m.contractor_id from public.contractor_team_members m
+        where m.profile_id = auth.uid() and m.status = 'active'
+        order by m.created_at asc, m.id asc limit 1))
+  end
+$$;
+
+-- Staff access from row values (usable in bid_opportunities policies
+-- without querying bid_opportunities itself): platform admin, org
+-- owner/admin, or the assigned manager / linked contract's owner manager.
+create or replace function public.bid_can_manage_opportunity_values(
+  p_org_id uuid, p_assigned_manager_id uuid, p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select auth.uid() is not null and (
+    public.is_platform_admin()
+    or (p_org_id = public.current_org_id() and public.is_org_admin())
+    or (p_org_id = public.current_org_id()
+        and public.current_role_name() = 'manager'
+        and (p_assigned_manager_id = auth.uid()
+             or exists (select 1 from public.contracts c
+                         where c.id = p_contract_id
+                           and c.org_id = p_org_id
+                           and c.owner_id = auth.uid()))))
+$$;
+
+create or replace function public.bid_can_manage_opportunity(
+  p_opportunity_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_opportunity_id is not null and exists (
+    select 1 from public.bid_opportunities o
+    where o.id = p_opportunity_id
+      and public.bid_can_manage_opportunity_values(
+            o.org_id, o.assigned_manager_id, o.contract_id))
+$$;
+
+create or replace function public.bid_is_opportunity_admin(
+  p_opportunity_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_opportunity_id is not null and exists (
+    select 1 from public.bid_opportunities o
+    where o.id = p_opportunity_id
+      and (public.is_platform_admin()
+           or (o.org_id = public.current_org_id()
+               and public.is_org_admin())))
+$$;
+
+-- May this contractor company SEE the opportunity (safe view)?
+-- Open + eligible (open_network, or invited in any non-revoked state),
+-- or invited / already bid and the opportunity has since closed, been
+-- awarded, or been cancelled (so they can see the outcome). Draft: never.
+create or replace function public.bid_contractor_can_view(
+  p_opportunity_id uuid, p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_opportunity_id is not null and p_contractor_id is not null
+     and exists (
+    select 1
+      from public.bid_opportunities o
+      join public.contractors c on c.id = p_contractor_id
+     where o.id = p_opportunity_id
+       and c.org_id = o.org_id
+       -- Invited onboarding companies may view (not bid) so they can see
+       -- what activation unlocks; inactive/suspended see nothing.
+       and c.status in ('active','onboarding')
+       and o.status in ('open','closed','awarded','cancelled')
+       and (
+         (o.status = 'open' and c.status = 'active'
+          and (o.visibility = 'open_network'
+               or exists (select 1 from public.bid_invitations i
+                           where i.opportunity_id = o.id
+                             and i.contractor_id = c.id
+                             and i.status <> 'revoked')))
+         or exists (select 1 from public.bid_invitations i
+                     where i.opportunity_id = o.id
+                       and i.contractor_id = c.id
+                       and i.status <> 'revoked')
+         or exists (select 1 from public.contractor_bids b
+                     where b.opportunity_id = o.id
+                       and b.contractor_id = c.id)))
+$$;
+
+-- May this contractor company BID (submit/edit/withdraw/attach) right now?
+create or replace function public.bid_contractor_can_bid(
+  p_opportunity_id uuid, p_contractor_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_opportunity_id is not null and p_contractor_id is not null
+     and exists (
+    select 1
+      from public.bid_opportunities o
+      join public.contractors c on c.id = p_contractor_id
+     where o.id = p_opportunity_id
+       and c.org_id = o.org_id
+       and c.status = 'active'
+       and o.status = 'open'
+       and o.bid_deadline is not null
+       and o.bid_deadline > now()
+       and (o.visibility = 'open_network'
+            or exists (select 1 from public.bid_invitations i
+                        where i.opportunity_id = o.id
+                          and i.contractor_id = c.id
+                          and i.status in ('invited','viewed'))))
+$$;
+
+revoke all on function public.my_contractor_company_id(),
+  public.bid_can_manage_opportunity_values(uuid, uuid, uuid),
+  public.bid_can_manage_opportunity(uuid),
+  public.bid_is_opportunity_admin(uuid),
+  public.bid_contractor_can_view(uuid, uuid),
+  public.bid_contractor_can_bid(uuid, uuid) from public;
+grant execute on function public.my_contractor_company_id(),
+  public.bid_can_manage_opportunity_values(uuid, uuid, uuid),
+  public.bid_can_manage_opportunity(uuid),
+  public.bid_is_opportunity_admin(uuid),
+  public.bid_contractor_can_view(uuid, uuid),
+  public.bid_contractor_can_bid(uuid, uuid)
+  to authenticated, service_role;
+
+
+-- ============================================================================
+-- 3. Guards (actor + transition rules hold for EVERY writer; the
+--    service role / auth.uid() null keeps structural checks only)
+-- ============================================================================
+
+create or replace function public.bid_opportunities_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_awarding boolean :=
+    coalesce(current_setting('app.bid_award', true), '') = 'on';
+begin
+  if tg_op = 'INSERT' then
+    if new.created_by is null then new.created_by := auth.uid(); end if;
+    -- A manager creating an opportunity owns it unless they named
+    -- another assignee; otherwise they could not see their own record.
+    if new.assigned_manager_id is null
+       and public.current_role_name() = 'manager' then
+      new.assigned_manager_id := auth.uid();
+    end if;
+    if auth.uid() is not null and new.status = 'awarded' then
+      raise exception 'Award through award_contractor_bid(), not insert.'
+        using errcode = '42501';
+    end if;
+    if new.status = 'open' and auth.uid() is not null
+       and (new.bid_deadline is null or new.bid_deadline <= now()) then
+      raise exception 'An open opportunity needs a future bid deadline.'
+        using errcode = '23514';
+    end if;
+  else
+    if new.org_id is distinct from old.org_id
+       or new.created_by is distinct from old.created_by then
+      raise exception 'Opportunity org/creator cannot change.'
+        using errcode = '42501';
+    end if;
+    if old.awarded_bid_id is not null
+       and new.awarded_bid_id is distinct from old.awarded_bid_id then
+      raise exception 'The awarded bid cannot change.'
+        using errcode = '42501';
+    end if;
+    -- Links freeze once bids exist or the opportunity is awarded, so an
+    -- award can never be retargeted at another contract after bidding.
+    if (new.contract_id is distinct from old.contract_id
+        or new.service_request_id is distinct from old.service_request_id
+        or new.proposal_id is distinct from old.proposal_id)
+       and (old.status = 'awarded'
+            or exists (select 1 from public.contractor_bids b
+                        where b.opportunity_id = old.id
+                          and b.status in ('submitted','shortlisted',
+                                           'awarded'))) then
+      raise exception
+        'Contract/request/proposal links are locked once bids exist.'
+        using errcode = '42501';
+    end if;
+    if auth.uid() is not null and new.status is distinct from old.status then
+      if old.status in ('awarded','cancelled') then
+        raise exception 'A % opportunity cannot change status.', old.status
+          using errcode = '42501';
+      end if;
+      if new.status = 'awarded' and not v_awarding then
+        raise exception 'Award through award_contractor_bid().'
+          using errcode = '42501';
+      end if;
+      if not ((old.status = 'draft'
+               and new.status in ('open','cancelled'))
+              or (old.status = 'open'
+                  and new.status in ('closed','cancelled','awarded'))
+              or (old.status = 'closed'
+                  and new.status in ('open','cancelled','awarded'))) then
+        raise exception 'Invalid opportunity status change % -> %.',
+          old.status, new.status using errcode = '23514';
+      end if;
+      if new.status = 'open'
+         and (new.bid_deadline is null or new.bid_deadline <= now()) then
+        raise exception 'An open opportunity needs a future bid deadline.'
+          using errcode = '23514';
+      end if;
+    end if;
+    -- Extending/shortening the deadline while open is fine; moving it
+    -- into the past while staying open is not (close it instead).
+    if auth.uid() is not null and new.status = 'open'
+       and new.bid_deadline is distinct from old.bid_deadline
+       and (new.bid_deadline is null or new.bid_deadline <= now()) then
+      raise exception 'Bid deadline must stay in the future while open.'
+        using errcode = '23514';
+    end if;
+  end if;
+
+  -- Linked records and the assignee must belong to the same org, so a
+  -- manager can never attach (or be assigned via) another org's record.
+  if new.contract_id is not null and not exists (
+       select 1 from public.contracts c
+        where c.id = new.contract_id
+          and (c.org_id is null or c.org_id = new.org_id)) then
+    raise exception 'Linked contract belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  if new.service_request_id is not null and not exists (
+       select 1 from public.service_requests r
+        where r.id = new.service_request_id
+          and (r.org_id is null or r.org_id = new.org_id)) then
+    raise exception 'Linked service request belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  if new.proposal_id is not null and not exists (
+       select 1 from public.proposals p
+        where p.id = new.proposal_id and p.org_id = new.org_id) then
+    raise exception 'Linked proposal belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  if new.assigned_manager_id is not null and not exists (
+       select 1 from public.profiles p
+        where p.id = new.assigned_manager_id
+          and ((p.org_id = new.org_id
+                and p.role in ('owner','admin','manager'))
+               or exists (select 1 from public.platform_admins a
+                           where a.user_id = p.id)
+               or exists (select 1 from public.app_admins a
+                           where a.user_id = p.id)
+               or exists (select 1 from public.admin_users a
+                           where a.user_id = p.id))) then
+    raise exception
+      'Assigned manager must be an owner/admin/manager of this organization.'
+      using errcode = '23514';
+  end if;
+  return new;
+end $$;
+revoke all on function public.bid_opportunities_guard() from public;
+drop trigger if exists trg_bid_opportunities_guard
+  on public.bid_opportunities;
+create trigger trg_bid_opportunities_guard
+  before insert or update on public.bid_opportunities
+  for each row execute function public.bid_opportunities_guard();
+drop trigger if exists trg_bid_opportunities_updated_at
+  on public.bid_opportunities;
+create trigger trg_bid_opportunities_updated_at
+  before update on public.bid_opportunities
+  for each row execute function public.set_updated_at();
+
+
+create or replace function public.bid_invitations_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_opp public.bid_opportunities%rowtype;
+  v_contractor_org uuid;
+  v_is_contractor boolean;
+begin
+  select * into v_opp from public.bid_opportunities
+   where id = new.opportunity_id;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = '23503';
+  end if;
+  new.org_id := v_opp.org_id;
+  select org_id into v_contractor_org from public.contractors
+   where id = new.contractor_id;
+  if not found then
+    raise exception 'Contractor not found.' using errcode = '23503';
+  end if;
+  if v_contractor_org is distinct from v_opp.org_id then
+    raise exception 'Invited contractor belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  v_is_contractor := auth.uid() is not null
+    and public.my_contractor_company_id() = new.contractor_id;
+
+  if tg_op = 'INSERT' then
+    if new.invited_by is null then new.invited_by := auth.uid(); end if;
+    if v_is_contractor then
+      raise exception 'Contractors cannot invite themselves.'
+        using errcode = '42501';
+    end if;
+    if auth.uid() is not null then
+      if new.status <> 'invited' then
+        raise exception 'New invitations start as invited.'
+          using errcode = '23514';
+      end if;
+      if v_opp.status not in ('draft','open') then
+        raise exception 'Cannot invite contractors to a % opportunity.',
+          v_opp.status using errcode = '42501';
+      end if;
+    end if;
+    return new;
+  end if;
+
+  if new.opportunity_id is distinct from old.opportunity_id
+     or new.contractor_id is distinct from old.contractor_id
+     or new.invited_by is distinct from old.invited_by then
+    raise exception 'Invitation opportunity/contractor cannot change.'
+      using errcode = '42501';
+  end if;
+  if auth.uid() is null then return new; end if;
+
+  if v_is_contractor then
+    -- Contractor (via respond_bid_invitation RPC; no base-table RLS):
+    -- only their own response, only while bidding is open.
+    if new.message is distinct from old.message then
+      raise exception 'Contractors cannot edit the invitation message.'
+        using errcode = '42501';
+    end if;
+    if v_opp.status <> 'open' then
+      raise exception 'This opportunity is no longer open.'
+        using errcode = '42501';
+    end if;
+    if not ((old.status in ('invited','viewed','declined')
+             and new.status in ('viewed','declined'))) then
+      raise exception 'Invalid invitation response % -> %.',
+        old.status, new.status using errcode = '23514';
+    end if;
+    new.responded_at := now();
+    if new.status = 'viewed' then new.decline_reason := null; end if;
+  else
+    -- Staff: invite / revoke / re-invite only; never forge a response.
+    if new.status is distinct from old.status
+       and not ((old.status in ('invited','viewed','declined')
+                 and new.status = 'revoked')
+                or (old.status = 'revoked' and new.status = 'invited')) then
+      raise exception 'Staff can only revoke or re-invite (got % -> %).',
+        old.status, new.status using errcode = '23514';
+    end if;
+    if old.status = 'revoked' and new.status = 'invited' then
+      if v_opp.status not in ('draft','open') then
+        raise exception 'Cannot re-invite to a % opportunity.',
+          v_opp.status using errcode = '42501';
+      end if;
+      new.invited_at := now();
+      new.responded_at := null;
+      new.decline_reason := null;
+    end if;
+  end if;
+  return new;
+end $$;
+revoke all on function public.bid_invitations_guard() from public;
+drop trigger if exists trg_bid_invitations_guard on public.bid_invitations;
+create trigger trg_bid_invitations_guard
+  before insert or update on public.bid_invitations
+  for each row execute function public.bid_invitations_guard();
+drop trigger if exists trg_bid_invitations_updated_at
+  on public.bid_invitations;
+create trigger trg_bid_invitations_updated_at
+  before update on public.bid_invitations
+  for each row execute function public.set_updated_at();
+
+
+create or replace function public.contractor_bids_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_opp public.bid_opportunities%rowtype;
+  v_contractor_org uuid;
+  v_is_contractor boolean;
+  v_awarding boolean :=
+    coalesce(current_setting('app.bid_award', true), '') = 'on';
+begin
+  select * into v_opp from public.bid_opportunities
+   where id = new.opportunity_id;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = '23503';
+  end if;
+  new.org_id := v_opp.org_id;
+  select org_id into v_contractor_org from public.contractors
+   where id = new.contractor_id;
+  if v_contractor_org is distinct from v_opp.org_id then
+    raise exception 'Bidding contractor belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  v_is_contractor := auth.uid() is not null
+    and public.my_contractor_company_id() = new.contractor_id;
+
+  if tg_op = 'INSERT' then
+    if auth.uid() is not null then
+      -- Bids are submitted by the contractor company itself (RPC);
+      -- staff cannot enter a bid on a contractor's behalf.
+      if not v_is_contractor then
+        raise exception
+          'Bids can only be submitted by the contractor company.'
+          using errcode = '42501';
+      end if;
+      if not public.bid_contractor_can_bid(new.opportunity_id,
+                                           new.contractor_id) then
+        raise exception
+          'Bidding is not open for your company on this opportunity.'
+          using errcode = '42501';
+      end if;
+      if new.status <> 'submitted' then
+        raise exception 'New bids start as submitted.'
+          using errcode = '23514';
+      end if;
+      new.submitted_by := auth.uid();
+      new.submitted_at := now();
+      new.decided_at := null;
+      new.decided_by := null;
+      new.decision_note := null;
+      new.withdrawn_at := null;
+    end if;
+    return new;
+  end if;
+
+  if new.opportunity_id is distinct from old.opportunity_id
+     or new.contractor_id is distinct from old.contractor_id
+     or new.submitted_by is distinct from old.submitted_by
+     or new.submitted_at is distinct from old.submitted_at then
+    raise exception 'Bid opportunity/contractor/submitter cannot change.'
+      using errcode = '42501';
+  end if;
+  if auth.uid() is null then return new; end if;
+
+  if v_is_contractor then
+    -- Edit or withdraw own bid, only while open and before deadline.
+    if v_opp.status <> 'open' or v_opp.bid_deadline is null
+       or v_opp.bid_deadline <= now() then
+      raise exception 'The bid deadline has passed; bids are locked.'
+        using errcode = '42501';
+    end if;
+    if old.status not in ('submitted','shortlisted') then
+      raise exception 'A % bid cannot be edited or withdrawn.', old.status
+        using errcode = '42501';
+    end if;
+    if new.decision_note is distinct from old.decision_note
+       or new.decided_at is distinct from old.decided_at
+       or new.decided_by is distinct from old.decided_by then
+      raise exception 'Contractors cannot set decision fields.'
+        using errcode = '42501';
+    end if;
+    if new.status = 'withdrawn' then
+      new.withdrawn_at := now();
+    elsif new.status = 'submitted' then
+      -- Editing a shortlisted bid returns it to submitted for re-review.
+      if new.price_amount is distinct from old.price_amount
+         or new.timeline_text is distinct from old.timeline_text
+         or new.estimated_start_date
+              is distinct from old.estimated_start_date
+         or new.estimated_duration_days
+              is distinct from old.estimated_duration_days
+         or new.estimated_completion_date
+              is distinct from old.estimated_completion_date
+         or new.proposal_text is distinct from old.proposal_text
+         or new.inclusions is distinct from old.inclusions
+         or new.exclusions is distinct from old.exclusions then
+        if not public.bid_contractor_can_bid(new.opportunity_id,
+                                             new.contractor_id) then
+          raise exception
+            'Bidding is not open for your company on this opportunity.'
+            using errcode = '42501';
+        end if;
+        new.last_revised_at := now();
+      end if;
+    else
+      raise exception 'Contractors can only edit or withdraw their bid.'
+        using errcode = '42501';
+    end if;
+  else
+    -- Staff: decision only. Bid terms are the contractor's and immutable.
+    if new.price_amount is distinct from old.price_amount
+       or new.timeline_text is distinct from old.timeline_text
+       or new.estimated_start_date
+            is distinct from old.estimated_start_date
+       or new.estimated_duration_days
+            is distinct from old.estimated_duration_days
+       or new.estimated_completion_date
+            is distinct from old.estimated_completion_date
+       or new.proposal_text is distinct from old.proposal_text
+       or new.inclusions is distinct from old.inclusions
+       or new.exclusions is distinct from old.exclusions
+       or new.withdrawn_at is distinct from old.withdrawn_at then
+      raise exception 'Bid terms can only be changed by the contractor.'
+        using errcode = '42501';
+    end if;
+    if new.status is distinct from old.status then
+      if v_awarding then
+        if not (old.status in ('submitted','shortlisted')
+                and new.status in ('awarded','rejected')) then
+          raise exception 'Invalid award transition % -> %.',
+            old.status, new.status using errcode = '23514';
+        end if;
+      elsif not ((old.status = 'submitted'
+                  and new.status in ('shortlisted','rejected'))
+                 or (old.status = 'shortlisted'
+                     and new.status in ('submitted','rejected'))) then
+        raise exception
+          'Invalid bid decision % -> % (award via award_contractor_bid).',
+          old.status, new.status using errcode = '23514';
+      end if;
+      if new.status in ('awarded','rejected') then
+        new.decided_at := now();
+        new.decided_by := auth.uid();
+      else
+        new.decided_at := null;
+        new.decided_by := null;
+      end if;
+    end if;
+  end if;
+  return new;
+end $$;
+revoke all on function public.contractor_bids_guard() from public;
+drop trigger if exists trg_contractor_bids_guard on public.contractor_bids;
+create trigger trg_contractor_bids_guard
+  before insert or update on public.contractor_bids
+  for each row execute function public.contractor_bids_guard();
+drop trigger if exists trg_contractor_bids_updated_at
+  on public.contractor_bids;
+create trigger trg_contractor_bids_updated_at
+  before update on public.contractor_bids
+  for each row execute function public.set_updated_at();
+
+-- Awarded bids are the award record; only platform admin / service role
+-- may delete one.
+create or replace function public.contractor_bids_delete_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if old.status = 'awarded' and auth.uid() is not null
+     and not public.is_platform_admin() then
+    raise exception 'An awarded bid cannot be deleted.'
+      using errcode = '42501';
+  end if;
+  return old;
+end $$;
+revoke all on function public.contractor_bids_delete_guard() from public;
+drop trigger if exists trg_contractor_bids_delete_guard
+  on public.contractor_bids;
+create trigger trg_contractor_bids_delete_guard
+  before delete on public.contractor_bids
+  for each row execute function public.contractor_bids_delete_guard();
+
+
+create or replace function public.bid_attachments_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_opp public.bid_opportunities%rowtype;
+  v_bid public.contractor_bids%rowtype;
+  v_prefix text;
+  v_is_contractor boolean;
+begin
+  select * into v_opp from public.bid_opportunities
+   where id = new.opportunity_id;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = '23503';
+  end if;
+  new.org_id := v_opp.org_id;
+  if new.bid_id is not null then
+    select * into v_bid from public.contractor_bids where id = new.bid_id;
+    if not found or v_bid.opportunity_id <> new.opportunity_id then
+      raise exception 'Attachment bid does not belong to this opportunity.'
+        using errcode = '23514';
+    end if;
+    new.contractor_id := v_bid.contractor_id;
+  end if;
+  if new.contractor_id is not null and not exists (
+       select 1 from public.contractors c
+        where c.id = new.contractor_id and c.org_id = v_opp.org_id) then
+    raise exception 'Attachment contractor belongs to another organization.'
+      using errcode = '23514';
+  end if;
+  -- Storage path must match the documented convention; the storage
+  -- policies parse exactly this shape.
+  v_prefix := v_opp.org_id::text || '/' || v_opp.id::text || '/'
+    || case when new.contractor_id is null then 'opportunity/'
+            else 'bids/' || new.contractor_id::text || '/' end;
+  if new.storage_path not like v_prefix || '%'
+     or length(new.storage_path) <= length(v_prefix) then
+    raise exception 'Storage path must start with %', v_prefix
+      using errcode = '23514';
+  end if;
+  v_is_contractor := auth.uid() is not null
+    and new.contractor_id is not null
+    and public.my_contractor_company_id() = new.contractor_id;
+
+  if tg_op = 'INSERT' then
+    if new.uploaded_by is null then new.uploaded_by := auth.uid(); end if;
+    if auth.uid() is not null and not v_is_contractor
+       and public.my_contractor_company_id() is not null then
+      raise exception
+        'Contractors can only attach documents to their own bid.'
+        using errcode = '42501';
+    end if;
+    if v_is_contractor
+       and not public.bid_contractor_can_bid(new.opportunity_id,
+                                             new.contractor_id) then
+      raise exception
+        'Bidding is not open for your company on this opportunity.'
+        using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if new.opportunity_id is distinct from old.opportunity_id
+     or new.storage_path is distinct from old.storage_path
+     or new.storage_bucket is distinct from old.storage_bucket
+     or new.contractor_id is distinct from old.contractor_id
+     or new.uploaded_by is distinct from old.uploaded_by then
+    raise exception 'Attachment identity/path cannot change.'
+      using errcode = '42501';
+  end if;
+  -- The one allowed re-link: submit_contractor_bid attaches the
+  -- company's pending documents (bid_id null) to the submitted bid.
+  if new.bid_id is distinct from old.bid_id
+     and not (old.bid_id is null and new.bid_id is not null
+              and v_is_contractor) then
+    raise exception 'Attachment bid link cannot change.'
+      using errcode = '42501';
+  end if;
+  if auth.uid() is not null
+     and public.my_contractor_company_id() is not null then
+    if not v_is_contractor then
+      raise exception 'Contractors can only edit their own attachments.'
+        using errcode = '42501';
+    end if;
+    if new.contractor_visible is distinct from old.contractor_visible then
+      raise exception 'Contractors cannot change document visibility.'
+        using errcode = '42501';
+    end if;
+    if not public.bid_contractor_can_bid(new.opportunity_id,
+                                         new.contractor_id) then
+      raise exception 'The bid deadline has passed; attachments are locked.'
+        using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end $$;
+revoke all on function public.bid_attachments_guard() from public;
+drop trigger if exists trg_bid_attachments_guard on public.bid_attachments;
+create trigger trg_bid_attachments_guard
+  before insert or update on public.bid_attachments
+  for each row execute function public.bid_attachments_guard();
+drop trigger if exists trg_bid_attachments_updated_at
+  on public.bid_attachments;
+create trigger trg_bid_attachments_updated_at
+  before update on public.bid_attachments
+  for each row execute function public.set_updated_at();
+
+create or replace function public.bid_attachments_delete_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or public.is_platform_admin() then
+    return old;
+  end if;
+  if public.my_contractor_company_id() is not null then
+    if old.contractor_id is distinct from public.my_contractor_company_id()
+       or not public.bid_contractor_can_bid(old.opportunity_id,
+                                           old.contractor_id) then
+      raise exception
+        'Contractors can only delete their own bid documents before the deadline.'
+        using errcode = '42501';
+    end if;
+  elsif old.bid_id is not null and exists (
+          select 1 from public.contractor_bids b
+           where b.id = old.bid_id and b.status = 'awarded') then
+    raise exception 'Documents on the awarded bid cannot be deleted.'
+      using errcode = '42501';
+  end if;
+  return old;
+end $$;
+revoke all on function public.bid_attachments_delete_guard() from public;
+drop trigger if exists trg_bid_attachments_delete_guard
+  on public.bid_attachments;
+create trigger trg_bid_attachments_delete_guard
+  before delete on public.bid_attachments
+  for each row execute function public.bid_attachments_delete_guard();
+
+
+-- ============================================================================
+-- 4. RLS — base tables are staff-only (admin / assigned manager).
+--    Contractors and employees match no policy: zero rows, writes denied.
+-- ============================================================================
+
+alter table public.bid_opportunities enable row level security;
+alter table public.bid_invitations enable row level security;
+alter table public.contractor_bids enable row level security;
+alter table public.bid_attachments enable row level security;
+
+revoke all on public.bid_opportunities, public.bid_invitations,
+  public.contractor_bids, public.bid_attachments from public, anon;
+grant select, insert, update, delete on public.bid_opportunities,
+  public.bid_invitations, public.contractor_bids, public.bid_attachments
+  to authenticated;
+grant all on public.bid_opportunities, public.bid_invitations,
+  public.contractor_bids, public.bid_attachments to service_role;
+
+drop policy if exists bid_opportunities_select on public.bid_opportunities;
+create policy bid_opportunities_select on public.bid_opportunities
+  for select to authenticated
+  using (public.bid_can_manage_opportunity_values(
+           org_id, assigned_manager_id, contract_id));
+drop policy if exists bid_opportunities_insert on public.bid_opportunities;
+create policy bid_opportunities_insert on public.bid_opportunities
+  for insert to authenticated
+  with check (public.bid_can_manage_opportunity_values(
+                org_id, assigned_manager_id, contract_id)
+              -- manager creating unassigned: guard auto-assigns them
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_manager_id is null));
+drop policy if exists bid_opportunities_update on public.bid_opportunities;
+create policy bid_opportunities_update on public.bid_opportunities
+  for update to authenticated
+  using (public.bid_can_manage_opportunity_values(
+           org_id, assigned_manager_id, contract_id))
+  with check (public.bid_can_manage_opportunity_values(
+                org_id, assigned_manager_id, contract_id));
+-- Delete: admin any; assigned manager only their own drafts.
+drop policy if exists bid_opportunities_delete on public.bid_opportunities;
+create policy bid_opportunities_delete on public.bid_opportunities
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (status = 'draft'
+             and public.bid_can_manage_opportunity_values(
+                   org_id, assigned_manager_id, contract_id)));
+
+drop policy if exists bid_invitations_select on public.bid_invitations;
+create policy bid_invitations_select on public.bid_invitations
+  for select to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_invitations_insert on public.bid_invitations;
+create policy bid_invitations_insert on public.bid_invitations
+  for insert to authenticated
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_invitations_update on public.bid_invitations;
+create policy bid_invitations_update on public.bid_invitations
+  for update to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id))
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_invitations_delete on public.bid_invitations;
+create policy bid_invitations_delete on public.bid_invitations
+  for delete to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id));
+
+-- Staff read/decide bids here; contractor writes go through the RPCs
+-- (security definer), so no contractor policy exists on this table.
+drop policy if exists contractor_bids_select on public.contractor_bids;
+create policy contractor_bids_select on public.contractor_bids
+  for select to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists contractor_bids_insert on public.contractor_bids;
+create policy contractor_bids_insert on public.contractor_bids
+  for insert to authenticated
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists contractor_bids_update on public.contractor_bids;
+create policy contractor_bids_update on public.contractor_bids
+  for update to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id))
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists contractor_bids_delete on public.contractor_bids;
+create policy contractor_bids_delete on public.contractor_bids
+  for delete to authenticated
+  using (public.bid_is_opportunity_admin(opportunity_id));
+
+drop policy if exists bid_attachments_select on public.bid_attachments;
+create policy bid_attachments_select on public.bid_attachments
+  for select to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_attachments_insert on public.bid_attachments;
+create policy bid_attachments_insert on public.bid_attachments
+  for insert to authenticated
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_attachments_update on public.bid_attachments;
+create policy bid_attachments_update on public.bid_attachments
+  for update to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id))
+  with check (public.bid_can_manage_opportunity(opportunity_id));
+drop policy if exists bid_attachments_delete on public.bid_attachments;
+create policy bid_attachments_delete on public.bid_attachments
+  for delete to authenticated
+  using (public.bid_can_manage_opportunity(opportunity_id));
+
+
+-- ============================================================================
+-- 5. Views (owner-run like contracts_visible; the WHERE clause is the
+--    access control, column lists are the leak control)
+-- ============================================================================
+
+-- Contractor-safe opportunity list/detail. Deliberately absent:
+-- target_cost_amount, internal_notes, contract/request/proposal ids,
+-- assigned manager, creator, bid counts, every other contractor.
+create or replace view public.bid_opportunities_contractor as
+select
+  o.id,
+  o.org_id,
+  o.title,
+  o.scope,
+  o.location,
+  o.trade,
+  o.visibility,
+  o.status,
+  o.bid_deadline,
+  o.start_date,
+  o.end_date,
+  o.created_at,
+  o.updated_at,
+  mc.company_id as my_contractor_id,
+  (inv.id is not null and inv.status <> 'revoked') as is_invited,
+  inv.status as invitation_status,
+  inv.message as invitation_message,
+  inv.invited_at as invitation_invited_at,
+  b.id as my_bid_id,
+  b.status as my_bid_status,
+  b.price_amount as my_bid_price_amount,
+  b.submitted_at as my_bid_submitted_at,
+  b.last_revised_at as my_bid_last_revised_at,
+  public.bid_contractor_can_bid(o.id, mc.company_id) as can_bid,
+  (o.bid_deadline is not null and o.bid_deadline <= now())
+    as deadline_passed
+from public.bid_opportunities o
+cross join (select public.my_contractor_company_id() as company_id) mc
+left join public.bid_invitations inv
+  on inv.opportunity_id = o.id and inv.contractor_id = mc.company_id
+-- Latest own bid in ANY status, so the outcome (rejected/withdrawn/
+-- awarded) stays visible after the decision.
+left join lateral (
+  select b2.id, b2.status, b2.price_amount, b2.submitted_at,
+         b2.last_revised_at
+    from public.contractor_bids b2
+   where b2.opportunity_id = o.id and b2.contractor_id = mc.company_id
+   order by b2.created_at desc, b2.id desc
+   limit 1
+) b on true
+where mc.company_id is not null
+  and public.bid_contractor_can_view(o.id, mc.company_id);
+
+revoke all on public.bid_opportunities_contractor from public, anon;
+grant select on public.bid_opportunities_contractor
+  to authenticated, service_role;
+comment on view public.bid_opportunities_contractor is
+  'Contractor-safe bid opportunities (0037): own company only, open_network or invited, no target/client/profit/other bids.';
+
+-- Own company's bids, all statuses (history included). decision_note /
+-- decided_by deliberately absent.
+create or replace view public.contractor_bids_mine as
+select
+  b.id,
+  b.org_id,
+  b.opportunity_id,
+  b.contractor_id,
+  b.price_amount,
+  b.timeline_text,
+  b.estimated_start_date,
+  b.estimated_duration_days,
+  b.estimated_completion_date,
+  b.proposal_text,
+  b.inclusions,
+  b.exclusions,
+  b.status,
+  b.submitted_by,
+  b.submitted_at,
+  b.last_revised_at,
+  b.withdrawn_at,
+  b.decided_at,
+  b.created_at,
+  b.updated_at,
+  o.title as opportunity_title,
+  o.status as opportunity_status,
+  o.bid_deadline as opportunity_bid_deadline,
+  o.location as opportunity_location,
+  o.trade as opportunity_trade
+from public.contractor_bids b
+join public.bid_opportunities o on o.id = b.opportunity_id
+where b.contractor_id = public.my_contractor_company_id();
+
+revoke all on public.contractor_bids_mine from public, anon;
+grant select on public.contractor_bids_mine to authenticated, service_role;
+comment on view public.contractor_bids_mine is
+  'Own-company bids only (0037). No other contractor''s bid is reachable; decision_note/decided_by excluded.';
+
+-- Attachments both audiences may list. Staff (admin/assigned manager):
+-- everything on opportunities they manage. Contractor: contractor-visible
+-- opportunity documents on opportunities they can view, plus their own
+-- company's bid/pending documents. Never another company's documents.
+create or replace view public.bid_attachments_visible as
+select
+  a.id,
+  a.org_id,
+  a.opportunity_id,
+  a.bid_id,
+  a.contractor_id,
+  a.file_name,
+  a.storage_bucket,
+  a.storage_path,
+  a.mime_type,
+  a.size_bytes,
+  a.contractor_visible,
+  (a.contractor_id is null) as is_opportunity_document,
+  (a.contractor_id is not null
+   and a.contractor_id = public.my_contractor_company_id()) as is_mine,
+  a.created_at,
+  a.updated_at
+from public.bid_attachments a
+where public.bid_can_manage_opportunity(a.opportunity_id)
+   or (public.my_contractor_company_id() is not null
+       and ((a.contractor_id is null and a.contractor_visible
+             and public.bid_contractor_can_view(
+                   a.opportunity_id,
+                   public.my_contractor_company_id()))
+            or a.contractor_id = public.my_contractor_company_id()));
+
+revoke all on public.bid_attachments_visible from public, anon;
+grant select on public.bid_attachments_visible
+  to authenticated, service_role;
+comment on view public.bid_attachments_visible is
+  'Bid attachments (0037): staff manage-scope, contractor own + visible opportunity docs only. Download via signed URL on storage_path.';
+
+-- Staff list with rollups (admin / assigned manager only; includes
+-- internal target cost because the WHERE clause is staff-only).
+create or replace view public.bid_opportunities_staff as
+select
+  o.id,
+  o.org_id,
+  o.contract_id,
+  o.service_request_id,
+  o.proposal_id,
+  o.title,
+  o.scope,
+  o.location,
+  o.trade,
+  o.visibility,
+  o.status,
+  o.bid_deadline,
+  o.start_date,
+  o.end_date,
+  o.assigned_manager_id,
+  o.created_by,
+  o.target_cost_amount,
+  o.internal_notes,
+  o.awarded_bid_id,
+  o.awarded_at,
+  o.awarded_by,
+  o.created_at,
+  o.updated_at,
+  (select count(*) from public.bid_invitations i
+    where i.opportunity_id = o.id and i.status <> 'revoked')
+    as invitation_count,
+  (select count(*) from public.contractor_bids b
+    where b.opportunity_id = o.id
+      and b.status in ('submitted','shortlisted','awarded'))
+    as active_bid_count,
+  (select count(*) from public.contractor_bids b
+    where b.opportunity_id = o.id) as total_bid_count,
+  (select min(b.price_amount) from public.contractor_bids b
+    where b.opportunity_id = o.id
+      and b.status in ('submitted','shortlisted','awarded'))
+    as lowest_active_bid_amount,
+  (select c.company_name from public.contractor_bids b
+     join public.contractors c on c.id = b.contractor_id
+    where b.id = o.awarded_bid_id) as awarded_company_name,
+  (select b.price_amount from public.contractor_bids b
+    where b.id = o.awarded_bid_id) as awarded_price_amount
+from public.bid_opportunities o
+where public.bid_can_manage_opportunity_values(
+        o.org_id, o.assigned_manager_id, o.contract_id);
+
+revoke all on public.bid_opportunities_staff from public, anon;
+grant select on public.bid_opportunities_staff
+  to authenticated, service_role;
+comment on view public.bid_opportunities_staff is
+  'Staff bid-opportunity list with counts (0037): admin all org, manager assigned/contract-owner only, includes internal target cost.';
+
+
+-- ============================================================================
+-- 6. RPCs (contractor writes + award; security definer, explicit checks)
+-- ============================================================================
+
+-- Submit or revise the caller-company's bid. One active bid: a second
+-- call before the deadline edits it (and un-shortlists it for re-review).
+-- Pending attachments (uploaded before the bid existed) are linked.
+create or replace function public.submit_contractor_bid(
+  p_opportunity_id uuid,
+  p_price_amount numeric,
+  p_timeline_text text default null,
+  p_estimated_start_date date default null,
+  p_estimated_duration_days integer default null,
+  p_estimated_completion_date date default null,
+  p_proposal_text text default null,
+  p_inclusions text default null,
+  p_exclusions text default null)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company uuid := public.my_contractor_company_id();
+  v_opp public.bid_opportunities%rowtype;
+  v_bid public.contractor_bids%rowtype;
+  v_revised boolean := false;
+begin
+  if auth.uid() is null or v_company is null then
+    raise exception 'Only a contractor company login can submit a bid.'
+      using errcode = '42501';
+  end if;
+  if p_price_amount is null or p_price_amount <= 0 then
+    raise exception 'Bid price must be greater than zero.'
+      using errcode = '23514';
+  end if;
+  select * into v_opp from public.bid_opportunities
+   where id = p_opportunity_id for update;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = 'P0002';
+  end if;
+  if not public.bid_contractor_can_bid(p_opportunity_id, v_company) then
+    raise exception
+      'Bidding is not open for your company on this opportunity (closed, past deadline, not invited, or contractor not active).'
+      using errcode = '42501';
+  end if;
+
+  select * into v_bid from public.contractor_bids
+   where opportunity_id = p_opportunity_id
+     and contractor_id = v_company
+     and status in ('submitted','shortlisted','awarded')
+   for update;
+  if found then
+    if v_bid.status = 'awarded' then
+      raise exception 'Your bid was awarded and can no longer change.'
+        using errcode = '42501';
+    end if;
+    update public.contractor_bids set
+      price_amount = p_price_amount,
+      timeline_text = p_timeline_text,
+      estimated_start_date = p_estimated_start_date,
+      estimated_duration_days = p_estimated_duration_days,
+      estimated_completion_date = p_estimated_completion_date,
+      proposal_text = p_proposal_text,
+      inclusions = p_inclusions,
+      exclusions = p_exclusions,
+      status = 'submitted'
+    where id = v_bid.id
+    returning * into v_bid;
+    v_revised := true;
+  else
+    insert into public.contractor_bids
+      (org_id, opportunity_id, contractor_id, price_amount, timeline_text,
+       estimated_start_date, estimated_duration_days,
+       estimated_completion_date, proposal_text, inclusions, exclusions)
+    values
+      (v_opp.org_id, p_opportunity_id, v_company, p_price_amount,
+       p_timeline_text, p_estimated_start_date, p_estimated_duration_days,
+       p_estimated_completion_date, p_proposal_text, p_inclusions,
+       p_exclusions)
+    returning * into v_bid;
+  end if;
+
+  update public.bid_attachments
+     set bid_id = v_bid.id
+   where opportunity_id = p_opportunity_id
+     and contractor_id = v_company
+     and bid_id is null;
+  update public.bid_invitations
+     set status = 'viewed'
+   where opportunity_id = p_opportunity_id
+     and contractor_id = v_company
+     and status = 'invited';
+
+  return jsonb_build_object(
+    'bid_id', v_bid.id,
+    'opportunity_id', v_bid.opportunity_id,
+    'contractor_id', v_bid.contractor_id,
+    'status', v_bid.status,
+    'price_amount', v_bid.price_amount,
+    'submitted_at', v_bid.submitted_at,
+    'last_revised_at', v_bid.last_revised_at,
+    'revised', v_revised);
+end $$;
+
+create or replace function public.withdraw_contractor_bid(
+  p_opportunity_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company uuid := public.my_contractor_company_id();
+  v_opp public.bid_opportunities%rowtype;
+  v_bid public.contractor_bids%rowtype;
+begin
+  if auth.uid() is null or v_company is null then
+    raise exception 'Only a contractor company login can withdraw a bid.'
+      using errcode = '42501';
+  end if;
+  select * into v_opp from public.bid_opportunities
+   where id = p_opportunity_id for update;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = 'P0002';
+  end if;
+  if v_opp.status <> 'open' or v_opp.bid_deadline is null
+     or v_opp.bid_deadline <= now() then
+    raise exception 'The bid deadline has passed; bids are locked.'
+      using errcode = '42501';
+  end if;
+  select * into v_bid from public.contractor_bids
+   where opportunity_id = p_opportunity_id
+     and contractor_id = v_company
+     and status in ('submitted','shortlisted')
+   for update;
+  if not found then
+    raise exception 'No active bid from your company on this opportunity.'
+      using errcode = 'P0002';
+  end if;
+  update public.contractor_bids set status = 'withdrawn'
+   where id = v_bid.id returning * into v_bid;
+  return jsonb_build_object(
+    'bid_id', v_bid.id, 'opportunity_id', v_bid.opportunity_id,
+    'contractor_id', v_bid.contractor_id, 'status', v_bid.status,
+    'withdrawn_at', v_bid.withdrawn_at);
+end $$;
+
+-- p_response: 'viewed' (acknowledge / un-decline) or 'declined'.
+create or replace function public.respond_bid_invitation(
+  p_opportunity_id uuid,
+  p_response text,
+  p_decline_reason text default null)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company uuid := public.my_contractor_company_id();
+  v_inv public.bid_invitations%rowtype;
+begin
+  if auth.uid() is null or v_company is null then
+    raise exception 'Only a contractor company login can respond.'
+      using errcode = '42501';
+  end if;
+  if p_response not in ('viewed','declined') then
+    raise exception 'Response must be viewed or declined.'
+      using errcode = '23514';
+  end if;
+  perform 1 from public.bid_opportunities
+   where id = p_opportunity_id for update;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = 'P0002';
+  end if;
+  select * into v_inv from public.bid_invitations
+   where opportunity_id = p_opportunity_id
+     and contractor_id = v_company
+     and status <> 'revoked'
+   for update;
+  if not found then
+    raise exception 'Your company was not invited to this opportunity.'
+      using errcode = 'P0002';
+  end if;
+  update public.bid_invitations
+     set status = p_response,
+         decline_reason = case when p_response = 'declined'
+                               then p_decline_reason end
+   where id = v_inv.id returning * into v_inv;
+  return jsonb_build_object(
+    'invitation_id', v_inv.id, 'opportunity_id', v_inv.opportunity_id,
+    'contractor_id', v_inv.contractor_id, 'status', v_inv.status,
+    'responded_at', v_inv.responded_at);
+end $$;
+
+-- Register an already-uploaded storage object. Staff: opportunity
+-- documents (p_bid_id null) or a document on a bid they manage.
+-- Contractor: own bid document (p_bid_id own bid, or null = pending,
+-- linked on submit). Re-registering the same path updates metadata.
+create or replace function public.register_bid_attachment(
+  p_opportunity_id uuid,
+  p_bid_id uuid,
+  p_file_name text,
+  p_storage_path text,
+  p_mime_type text default null,
+  p_size_bytes bigint default null,
+  p_contractor_visible boolean default true)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company uuid := public.my_contractor_company_id();
+  v_opp public.bid_opportunities%rowtype;
+  v_existing public.bid_attachments%rowtype;
+  v_row public.bid_attachments%rowtype;
+  v_contractor_id uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in required.' using errcode = '42501';
+  end if;
+  select * into v_opp from public.bid_opportunities
+   where id = p_opportunity_id;
+  if not found then
+    raise exception 'Bid opportunity not found.' using errcode = 'P0002';
+  end if;
+  if v_company is not null then
+    v_contractor_id := v_company;
+    if p_bid_id is not null and not exists (
+         select 1 from public.contractor_bids b
+          where b.id = p_bid_id and b.contractor_id = v_company
+            and b.opportunity_id = p_opportunity_id) then
+      raise exception 'That bid does not belong to your company.'
+        using errcode = '42501';
+    end if;
+    if not public.bid_contractor_can_bid(p_opportunity_id, v_company) then
+      raise exception
+        'Bidding is not open for your company on this opportunity.'
+        using errcode = '42501';
+    end if;
+  elsif public.bid_can_manage_opportunity(p_opportunity_id) then
+    if p_bid_id is not null then
+      select contractor_id into v_contractor_id
+        from public.contractor_bids
+       where id = p_bid_id and opportunity_id = p_opportunity_id;
+      if not found then
+        raise exception 'Bid not found on this opportunity.'
+          using errcode = 'P0002';
+      end if;
+    end if;
+  else
+    raise exception 'You cannot attach documents to this opportunity.'
+      using errcode = '42501';
+  end if;
+
+  select * into v_existing from public.bid_attachments
+   where storage_path = p_storage_path;
+  if found and (v_existing.opportunity_id <> p_opportunity_id
+                or v_existing.contractor_id is distinct from v_contractor_id) then
+    raise exception 'That storage path is already registered elsewhere.'
+      using errcode = '23505';
+  end if;
+
+  insert into public.bid_attachments
+    (org_id, opportunity_id, bid_id, contractor_id, file_name,
+     storage_path, mime_type, size_bytes, contractor_visible, uploaded_by)
+  values
+    (v_opp.org_id, p_opportunity_id, p_bid_id, v_contractor_id,
+     p_file_name, p_storage_path, p_mime_type, p_size_bytes,
+     coalesce(p_contractor_visible, true), auth.uid())
+  on conflict (storage_path) do update set
+    file_name = excluded.file_name,
+    mime_type = excluded.mime_type,
+    size_bytes = excluded.size_bytes,
+    bid_id = coalesce(public.bid_attachments.bid_id, excluded.bid_id)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'attachment_id', v_row.id, 'opportunity_id', v_row.opportunity_id,
+    'bid_id', v_row.bid_id, 'contractor_id', v_row.contractor_id,
+    'storage_bucket', v_row.storage_bucket,
+    'storage_path', v_row.storage_path, 'file_name', v_row.file_name);
+end $$;
+
+-- Deletes the metadata row and returns the object to remove from storage
+-- (UI/API deletes the object after this returns).
+create or replace function public.delete_bid_attachment(
+  p_attachment_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company uuid := public.my_contractor_company_id();
+  v_row public.bid_attachments%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in required.' using errcode = '42501';
+  end if;
+  select * into v_row from public.bid_attachments
+   where id = p_attachment_id for update;
+  if not found then
+    raise exception 'Attachment not found.' using errcode = 'P0002';
+  end if;
+  if v_company is not null then
+    if v_row.contractor_id is distinct from v_company then
+      raise exception 'Contractors can only delete their own documents.'
+        using errcode = '42501';
+    end if;
+  elsif not public.bid_can_manage_opportunity(v_row.opportunity_id) then
+    raise exception 'You cannot delete documents on this opportunity.'
+      using errcode = '42501';
+  end if;
+  delete from public.bid_attachments where id = p_attachment_id;
+  return jsonb_build_object(
+    'attachment_id', v_row.id, 'storage_bucket', v_row.storage_bucket,
+    'storage_path', v_row.storage_path, 'deleted', true);
+end $$;
+
+-- Award a bid. Admin / assigned manager (or service role). Idempotent:
+-- awarding the already-awarded bid returns the existing assignment and
+-- changes nothing. Awarding a different bid after award is an error.
+create or replace function public.award_contractor_bid(p_bid_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_bid public.contractor_bids%rowtype;
+  v_opp public.bid_opportunities%rowtype;
+  v_assignment public.contractor_assignments%rowtype;
+  v_contract_contractor uuid;
+  v_already boolean := false;
+begin
+  select * into v_bid from public.contractor_bids where id = p_bid_id;
+  if not found then
+    raise exception 'Bid not found.' using errcode = 'P0002';
+  end if;
+  -- Lock opportunity first, then the bid (same order as submit/withdraw).
+  select * into v_opp from public.bid_opportunities
+   where id = v_bid.opportunity_id for update;
+  select * into v_bid from public.contractor_bids
+   where id = p_bid_id for update;
+
+  if auth.uid() is not null
+     and not public.bid_can_manage_opportunity(v_opp.id) then
+    raise exception
+      'Only an admin or the assigned manager can award this opportunity.'
+      using errcode = '42501';
+  end if;
+
+  if v_opp.status = 'awarded' then
+    if v_opp.awarded_bid_id is distinct from p_bid_id then
+      raise exception 'This opportunity was already awarded to another bid.'
+        using errcode = '42501';
+    end if;
+    select * into v_assignment from public.contractor_assignments
+     where contractor_bid_id = p_bid_id;
+    return jsonb_build_object(
+      'opportunity_id', v_opp.id, 'bid_id', v_bid.id,
+      'contractor_id', v_bid.contractor_id,
+      'assignment_id', v_assignment.id,
+      'contract_id', v_opp.contract_id,
+      'price_amount', v_bid.price_amount, 'already_awarded', true);
+  end if;
+  if v_opp.status not in ('open','closed') then
+    raise exception 'Cannot award a % opportunity.', v_opp.status
+      using errcode = '42501';
+  end if;
+  if v_bid.status not in ('submitted','shortlisted') then
+    raise exception 'Cannot award a % bid.', v_bid.status
+      using errcode = '42501';
+  end if;
+  if v_opp.contract_id is not null then
+    select contractor_id into v_contract_contractor
+      from public.contracts where id = v_opp.contract_id for update;
+    if v_contract_contractor is not null
+       and v_contract_contractor <> v_bid.contractor_id then
+      raise exception
+        'The linked contract already has a different contractor assigned; clear it before awarding.'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  perform set_config('app.bid_award', 'on', true);
+  update public.contractor_bids
+     set status = 'awarded'
+   where id = v_bid.id returning * into v_bid;
+  update public.contractor_bids
+     set status = 'rejected'
+   where opportunity_id = v_opp.id
+     and id <> v_bid.id
+     and status in ('submitted','shortlisted');
+  update public.bid_opportunities
+     set status = 'awarded', awarded_bid_id = v_bid.id,
+         awarded_at = now(), awarded_by = auth.uid()
+   where id = v_opp.id returning * into v_opp;
+  perform set_config('app.bid_award', 'off', true);
+
+  insert into public.contractor_assignments
+    (org_id, contractor_id, contract_id, title, location, start_date,
+     end_date, amount, payout_amount, payout_status, status, notes,
+     created_by, bid_opportunity_id, contractor_bid_id)
+  values
+    (v_opp.org_id, v_bid.contractor_id, v_opp.contract_id, v_opp.title,
+     v_opp.location,
+     coalesce(v_bid.estimated_start_date, v_opp.start_date),
+     v_opp.end_date, v_bid.price_amount, v_bid.price_amount,
+     'unpaid', 'assigned',
+     'Awarded via contractor bidding (0037).', auth.uid(),
+     v_opp.id, v_bid.id)
+  on conflict (contractor_bid_id) where contractor_bid_id is not null
+  do nothing
+  returning * into v_assignment;
+  if v_assignment.id is null then
+    select * into v_assignment from public.contractor_assignments
+     where contractor_bid_id = v_bid.id;
+    v_already := true;
+  end if;
+
+  if v_opp.contract_id is not null then
+    update public.contracts
+       set contractor_id = v_bid.contractor_id,
+           contractor_cost_amount = v_bid.price_amount
+     where id = v_opp.contract_id;
+    insert into public.contract_activity
+      (contract_id, actor_id, activity_type, note, details, metadata)
+    values
+      (v_opp.contract_id, auth.uid(), 'contractor_bid_awarded',
+       'Contractor bid awarded',
+       'Awarded through contractor bidding (0037).',
+       jsonb_build_object('opportunity_id', v_opp.id, 'bid_id', v_bid.id,
+                          'contractor_id', v_bid.contractor_id,
+                          'assignment_id', v_assignment.id));
+  end if;
+
+  insert into public.audit_logs
+    (record_id, table_name, org_id, user_id, action, entity_type,
+     entity_id, metadata)
+  values
+    (v_opp.id::text, 'bid_opportunities', v_opp.org_id, auth.uid(),
+     'contractor_bid_awarded', 'bid_opportunity', v_opp.id::text,
+     jsonb_build_object('bid_id', v_bid.id,
+                        'contractor_id', v_bid.contractor_id,
+                        'assignment_id', v_assignment.id,
+                        'contract_id', v_opp.contract_id,
+                        'price_amount', v_bid.price_amount));
+
+  return jsonb_build_object(
+    'opportunity_id', v_opp.id, 'bid_id', v_bid.id,
+    'contractor_id', v_bid.contractor_id,
+    'assignment_id', v_assignment.id,
+    'contract_id', v_opp.contract_id,
+    'price_amount', v_bid.price_amount, 'already_awarded', v_already);
+end $$;
+
+revoke all on function public.submit_contractor_bid(
+    uuid, numeric, text, date, integer, date, text, text, text),
+  public.withdraw_contractor_bid(uuid),
+  public.respond_bid_invitation(uuid, text, text),
+  public.register_bid_attachment(uuid, uuid, text, text, text, bigint,
+                                 boolean),
+  public.delete_bid_attachment(uuid),
+  public.award_contractor_bid(uuid) from public;
+grant execute on function public.submit_contractor_bid(
+    uuid, numeric, text, date, integer, date, text, text, text),
+  public.withdraw_contractor_bid(uuid),
+  public.respond_bid_invitation(uuid, text, text),
+  public.register_bid_attachment(uuid, uuid, text, text, text, bigint,
+                                 boolean),
+  public.delete_bid_attachment(uuid),
+  public.award_contractor_bid(uuid)
+  to authenticated, service_role;
+
+
+-- ============================================================================
+-- 7. Notifications (trigger-written; no dollar values in text)
+-- ============================================================================
+
+create or replace function public.bid_notify(
+  p_user_ids uuid[], p_org_id uuid, p_title text, p_body text,
+  p_link text, p_type text, p_opportunity_id uuid)
+returns void
+language sql security definer set search_path = public as $$
+  insert into public.notifications
+    (user_id, org_id, title, body, link, is_read, type, related_type,
+     related_id, actor_id)
+  select distinct uid, p_org_id, p_title, p_body, p_link, false, p_type,
+         'bid_opportunity', p_opportunity_id, auth.uid()
+    from unnest(coalesce(p_user_ids, array[]::uuid[])) as uid
+   where uid is not null
+     and uid is distinct from auth.uid()
+$$;
+revoke all on function public.bid_notify(
+  uuid[], uuid, text, text, text, text, uuid) from public;
+
+-- Principal + active team logins of a contractor company.
+create or replace function public.bid_contractor_recipients(
+  p_contractor_id uuid)
+returns uuid[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(distinct uid), array[]::uuid[])
+    from (
+      select c.profile_id as uid from public.contractors c
+       where c.id = p_contractor_id
+      union
+      select m.profile_id from public.contractor_team_members m
+       where m.contractor_id = p_contractor_id and m.status = 'active'
+    ) recipients
+   where uid is not null
+$$;
+revoke all on function public.bid_contractor_recipients(uuid) from public;
+
+-- Assigned manager + org owner/admins.
+create or replace function public.bid_staff_recipients(
+  p_opportunity_id uuid)
+returns uuid[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(distinct uid), array[]::uuid[])
+    from (
+      select o.assigned_manager_id as uid
+        from public.bid_opportunities o where o.id = p_opportunity_id
+      union
+      select p.id from public.profiles p
+        join public.bid_opportunities o on o.id = p_opportunity_id
+       where p.org_id = o.org_id and p.role in ('owner','admin')
+    ) recipients
+   where uid is not null
+$$;
+revoke all on function public.bid_staff_recipients(uuid) from public;
+
+create or replace function public.bid_opportunity_notify()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_recipients uuid[] := array[]::uuid[];
+  v_contractor uuid;
+begin
+  if tg_op = 'UPDATE' and new.status is not distinct from old.status then
+    return new;
+  end if;
+  if new.status = 'open' and (tg_op = 'INSERT' or old.status = 'draft') then
+    -- Invited companies, plus every active company for open_network.
+    for v_contractor in
+      select distinct cid from (
+        select i.contractor_id as cid from public.bid_invitations i
+         where i.opportunity_id = new.id and i.status <> 'revoked'
+        union
+        select c.id from public.contractors c
+         where new.visibility = 'open_network'
+           and c.org_id = new.org_id and c.status = 'active'
+      ) companies
+    loop
+      v_recipients := v_recipients
+        || public.bid_contractor_recipients(v_contractor);
+    end loop;
+    perform public.bid_notify(
+      v_recipients, new.org_id,
+      'New bid opportunity: ' || new.title,
+      'Bidding is open'
+        || case when new.bid_deadline is not null
+                then ' until ' || to_char(new.bid_deadline,
+                                          'Mon DD, YYYY HH24:MI')
+                else '' end || '.',
+      '/vendor/bids/' || new.id, 'bid_opportunity_open', new.id);
+  elsif new.status in ('closed','cancelled') then
+    for v_contractor in
+      select distinct cid from (
+        select i.contractor_id as cid from public.bid_invitations i
+         where i.opportunity_id = new.id and i.status <> 'revoked'
+        union
+        select b.contractor_id from public.contractor_bids b
+         where b.opportunity_id = new.id
+           and b.status in ('submitted','shortlisted')
+      ) companies
+    loop
+      v_recipients := v_recipients
+        || public.bid_contractor_recipients(v_contractor);
+    end loop;
+    perform public.bid_notify(
+      v_recipients, new.org_id,
+      case when new.status = 'closed'
+           then 'Bidding closed: ' else 'Bid opportunity cancelled: ' end
+        || new.title,
+      case when new.status = 'closed'
+           then 'Bidding has closed. You will be notified of the outcome.'
+           else 'This bid opportunity was cancelled.' end,
+      '/vendor/bids/' || new.id,
+      'bid_opportunity_' || new.status, new.id);
+  elsif new.status = 'awarded' then
+    -- Winner/losers are notified by the bid trigger; staff here.
+    perform public.bid_notify(
+      public.bid_staff_recipients(new.id), new.org_id,
+      'Bid awarded: ' || new.title,
+      'The winning bid was awarded and the contractor assignment created.',
+      '/bid-opportunities/' || new.id, 'bid_opportunity_awarded', new.id);
+  end if;
+  return new;
+end $$;
+revoke all on function public.bid_opportunity_notify() from public;
+drop trigger if exists trg_bid_opportunity_notify
+  on public.bid_opportunities;
+create trigger trg_bid_opportunity_notify
+  after insert or update of status on public.bid_opportunities
+  for each row execute function public.bid_opportunity_notify();
+
+create or replace function public.bid_invitation_notify()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_opp public.bid_opportunities%rowtype;
+begin
+  if not (tg_op = 'INSERT'
+          or (old.status = 'revoked' and new.status = 'invited')) then
+    return new;
+  end if;
+  select * into v_opp from public.bid_opportunities
+   where id = new.opportunity_id;
+  -- Draft opportunities notify on open instead (no double notice).
+  if v_opp.status <> 'open' then return new; end if;
+  perform public.bid_notify(
+    public.bid_contractor_recipients(new.contractor_id), new.org_id,
+    'You are invited to bid: ' || v_opp.title,
+    'Bidding is open'
+      || case when v_opp.bid_deadline is not null
+              then ' until ' || to_char(v_opp.bid_deadline,
+                                        'Mon DD, YYYY HH24:MI')
+              else '' end || '.',
+    '/vendor/bids/' || v_opp.id, 'bid_invitation', v_opp.id);
+  return new;
+end $$;
+revoke all on function public.bid_invitation_notify() from public;
+drop trigger if exists trg_bid_invitation_notify on public.bid_invitations;
+create trigger trg_bid_invitation_notify
+  after insert or update of status on public.bid_invitations
+  for each row execute function public.bid_invitation_notify();
+
+create or replace function public.contractor_bid_notify()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_title text;
+  v_company text;
+begin
+  select title into v_title from public.bid_opportunities
+   where id = new.opportunity_id;
+  select company_name into v_company from public.contractors
+   where id = new.contractor_id;
+  if tg_op = 'INSERT' then
+    perform public.bid_notify(
+      public.bid_staff_recipients(new.opportunity_id), new.org_id,
+      'New bid received: ' || coalesce(v_title, 'bid opportunity'),
+      coalesce(v_company, 'A contractor') || ' submitted a bid.',
+      '/bid-opportunities/' || new.opportunity_id, 'contractor_bid_submitted',
+      new.opportunity_id);
+  elsif new.status is distinct from old.status then
+    if new.status in ('shortlisted','rejected','awarded') then
+      perform public.bid_notify(
+        public.bid_contractor_recipients(new.contractor_id), new.org_id,
+        case new.status
+          when 'shortlisted' then 'Your bid was shortlisted: '
+          when 'awarded' then 'Your bid was awarded: '
+          else 'Bid decision: ' end || coalesce(v_title, 'bid opportunity'),
+        case new.status
+          when 'shortlisted'
+            then 'Your bid is on the shortlist. Final decision to follow.'
+          when 'awarded'
+            then 'Congratulations — your company won this work. '
+                 || 'Your assignment is in your contractor portal.'
+          else 'Your bid was not selected this time. '
+               || 'Thank you for bidding.' end,
+        '/vendor/bids/' || new.opportunity_id,
+        'contractor_bid_' || new.status, new.opportunity_id);
+    elsif new.status = 'withdrawn' then
+      perform public.bid_notify(
+        public.bid_staff_recipients(new.opportunity_id), new.org_id,
+        'Bid withdrawn: ' || coalesce(v_title, 'bid opportunity'),
+        coalesce(v_company, 'A contractor') || ' withdrew their bid.',
+        '/bid-opportunities/' || new.opportunity_id, 'contractor_bid_withdrawn',
+        new.opportunity_id);
+    end if;
+  elsif new.last_revised_at is distinct from old.last_revised_at
+        and new.status = 'submitted' then
+    perform public.bid_notify(
+      public.bid_staff_recipients(new.opportunity_id), new.org_id,
+      'Bid revised: ' || coalesce(v_title, 'bid opportunity'),
+      coalesce(v_company, 'A contractor') || ' revised their bid.',
+      '/bid-opportunities/' || new.opportunity_id, 'contractor_bid_revised',
+      new.opportunity_id);
+  end if;
+  return new;
+end $$;
+revoke all on function public.contractor_bid_notify() from public;
+drop trigger if exists trg_contractor_bid_notify on public.contractor_bids;
+create trigger trg_contractor_bid_notify
+  after insert or update on public.contractor_bids
+  for each row execute function public.contractor_bid_notify();
+
+
+-- ============================================================================
+-- 8. Storage: private bucket + path-scoped policies
+--    {org}/{opportunity}/opportunity/{file}
+--    {org}/{opportunity}/bids/{contractor}/{file}
+-- ============================================================================
+
+insert into storage.buckets (id, name, public, file_size_limit,
+                             allowed_mime_types)
+values ('bid-attachments', 'bid-attachments', false, 26214400,
+        array['application/pdf',
+              'image/jpeg', 'image/png', 'image/webp',
+              'application/msword',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              'application/vnd.ms-excel',
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'text/plain', 'text/csv'])
+on conflict (id) do update
+  set public = false,
+      file_size_limit = 26214400,
+      allowed_mime_types =
+        array['application/pdf',
+              'image/jpeg', 'image/png', 'image/webp',
+              'application/msword',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              'application/vnd.ms-excel',
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'text/plain', 'text/csv'];
+
+-- p_write=false: read (signed URL). p_write=true: upload/replace/delete.
+-- Staff manage-scope: all. Contractor: read visible opportunity docs
+-- (metadata row must exist and be contractor_visible, so internal docs
+-- cannot be fetched by guessing a path) and own bid docs; write own bid
+-- docs only while bidding is open for their company.
+create or replace function public.bid_storage_can_access(
+  p_name text, p_write boolean)
+returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_parts text[] := string_to_array(coalesce(p_name, ''), '/');
+  v_uuid_re text :=
+    '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+  v_org uuid;
+  v_opp uuid;
+  v_company uuid;
+begin
+  if auth.uid() is null or array_length(v_parts, 1) is null
+     or array_length(v_parts, 1) < 4
+     or v_parts[1] !~ v_uuid_re or v_parts[2] !~ v_uuid_re then
+    return false;
+  end if;
+  v_org := v_parts[1]::uuid;
+  v_opp := v_parts[2]::uuid;
+  if not exists (select 1 from public.bid_opportunities o
+                  where o.id = v_opp and o.org_id = v_org) then
+    return false;
+  end if;
+  if public.bid_can_manage_opportunity(v_opp) then
+    return true;
+  end if;
+  v_company := public.my_contractor_company_id();
+  if v_company is null then
+    return false;
+  end if;
+  if v_parts[3] = 'opportunity' then
+    return not p_write
+       and public.bid_contractor_can_view(v_opp, v_company)
+       and exists (select 1 from public.bid_attachments a
+                    where a.storage_path = p_name
+                      and a.contractor_id is null
+                      and a.contractor_visible);
+  elsif v_parts[3] = 'bids' and array_length(v_parts, 1) >= 5
+        and v_parts[4] ~ v_uuid_re then
+    if v_parts[4]::uuid <> v_company then
+      return false;
+    end if;
+    if p_write then
+      return public.bid_contractor_can_bid(v_opp, v_company);
+    end if;
+    return public.bid_contractor_can_view(v_opp, v_company)
+        or exists (select 1 from public.contractor_bids b
+                    where b.opportunity_id = v_opp
+                      and b.contractor_id = v_company);
+  end if;
+  return false;
+end $$;
+revoke all on function public.bid_storage_can_access(text, boolean)
+  from public;
+grant execute on function public.bid_storage_can_access(text, boolean)
+  to authenticated, service_role;
+
+drop policy if exists bid_attachments_storage_select on storage.objects;
+create policy bid_attachments_storage_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'bid-attachments'
+         and public.bid_storage_can_access(name, false));
+drop policy if exists bid_attachments_storage_insert on storage.objects;
+create policy bid_attachments_storage_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'bid-attachments'
+              and public.bid_storage_can_access(name, true));
+drop policy if exists bid_attachments_storage_update on storage.objects;
+create policy bid_attachments_storage_update on storage.objects
+  for update to authenticated
+  using (bucket_id = 'bid-attachments'
+         and public.bid_storage_can_access(name, true))
+  with check (bucket_id = 'bid-attachments'
+              and public.bid_storage_can_access(name, true));
+drop policy if exists bid_attachments_storage_delete on storage.objects;
+create policy bid_attachments_storage_delete on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'bid-attachments'
+         and public.bid_storage_can_access(name, true));
+
+
+-- ============================================================================
+-- Verify (run after, in ivibez-test first):
+--   select id, public from storage.buckets where id = 'bid-attachments';
+--     -- bid-attachments | false
+--   -- As org admin: all org rows in bid_opportunities_staff.
+--   -- As assigned manager: only assigned / own-contract opportunities;
+--   --   as another manager or employee (member): 0 rows everywhere.
+--   select count(*) from public.bid_opportunities;
+--   select count(*) from public.contractor_bids;
+--   -- As contractor principal/team JWT: base tables 0 rows;
+--   --   bid_opportunities_contractor shows open_network + invited only,
+--   --   with no target_cost_amount column; contractor_bids_mine own only.
+--   select id, title, can_bid, my_bid_status
+--     from public.bid_opportunities_contractor;
+--   -- Submit + revise (one active bid), withdraw, resubmit:
+--   select public.submit_contractor_bid('<opp-id>', 12500);
+--   select public.withdraw_contractor_bid('<opp-id>');
+--   -- Award twice as admin/assigned manager: second call
+--   -- already_awarded=true, same assignment_id, one assignment row,
+--   -- contract contractor_id/cost set, other active bids rejected.
+--   select public.award_contractor_bid('<bid-id>');
+-- End of 0037_contractor_bidding.sql
+-- ============================================================================

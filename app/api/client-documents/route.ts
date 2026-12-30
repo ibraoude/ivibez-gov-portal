@@ -14,6 +14,7 @@ import { createNotifications, profileIdForEmail } from "@/lib/notifications/crea
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { syncContractAttachmentDocuments } from "@/lib/contracts/contract-documents";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
+import { emailIsContractor, profileIsContractor } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -107,6 +108,13 @@ export async function POST(req: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "No organization on your account" }, { status: 400 });
     }
+    // Contractor isolation (0037): client documents are never shared
+    // to a contractor email/login.
+    if (await emailIsContractor(a.svc, email)) {
+      return NextResponse.json(
+        { error: "That email belongs to a contractor. Client documents are not shared to contractor logins." },
+        { status: 403 });
+    }
     // 0034: never share a client link to the caller's own email.
     const callerEmail = (a.profile?.email ?? a.user.email ?? "").trim().toLowerCase();
     if (email === callerEmail) {
@@ -120,6 +128,11 @@ export async function POST(req: NextRequest) {
       crmContactId = crm?.id ?? null;
     }
     clientId = clientId ?? await profileIdForEmail(a.svc, email);
+    if (clientId && (await profileIsContractor(a.svc, clientId))) {
+      return NextResponse.json(
+        { error: "The client on this record is a contractor login. Client documents are not shared to contractor logins." },
+        { status: 403 });
+    }
     const row: Record<string, unknown> = {
       org_id: orgId, client_id: clientId, contract_id: contractId,
       title, file_url: fileUrl, doc_type: capString(body?.docType, 100) ?? "shared document",

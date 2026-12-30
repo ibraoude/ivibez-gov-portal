@@ -115,13 +115,18 @@ export default function ContractorPortalPage() {
         .select("id,contract_id,amount,payment_status,payment_method,paid_at,created_at,contracts(contract_number,title)")
         .eq("vendor_id", profile.id)
         .order("created_at", { ascending: false }),
-      own ? supabase.from("contractor_documents").select("*").eq("contractor_id", own.id)
+      // Explicit columns (0037): own documents only, no internal
+      // review/storage fields beyond what the portal renders.
+      own ? supabase.from("contractor_documents").select("id,contractor_id,doc_type,title,expiry_date,file_url,status,review_status,created_at").eq("contractor_id", own.id)
         .order("expiry_date", { ascending: true, nullsFirst: false })
         : Promise.resolve({ data: [], error: null }),
-      own ? supabase.from("contractor_assignments").select("*").eq("contractor_id", own.id)
+      own ? supabase.from("contractor_assignments").select("id,contractor_id,title,client_name,location,start_date,end_date,amount,status,payout_status,payout_amount,paid_at,contract_id,created_at").eq("contractor_id", own.id)
         .order("start_date", { ascending: false, nullsFirst: false })
         : Promise.resolve({ data: [], error: null }),
-      supabase.from("contracts_visible").select("*")
+      // Own contracts only, explicit safe columns: never client
+      // email/ids, proposal/request/CRM links or internal amounts
+      // (0037 also masks those in contracts_visible itself).
+      supabase.from("contracts_visible").select("id,contract_number,title,agreed_payout_amount,status,completion_status,payment_status,progress_percentage,period_start,period_end,location,created_at")
         .or(own ? `vendor_id.eq.${profile.id},contractor_id.eq.${own.id}` : `vendor_id.eq.${profile.id}`)
         .order("created_at", { ascending: false }),
     ]);

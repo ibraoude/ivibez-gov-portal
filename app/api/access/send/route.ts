@@ -40,6 +40,7 @@ import { sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
 import { createNotifications, profileIdForEmail } from "@/lib/notifications/create";
+import { emailIsContractor } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -163,6 +164,15 @@ export async function POST(req: NextRequest) {
     if (email === callerEmail) {
       return NextResponse.json(
         { error: "Access links go to the client, not to your own email" },
+        { status: 403 }
+      );
+    }
+    // Contractor isolation (0037): a client signed link (request /
+    // contract / proposal / client document, with client prices and
+    // invoices) is never sent to a contractor email.
+    if (await emailIsContractor(a.svc, email)) {
+      return NextResponse.json(
+        { error: "That email belongs to a contractor. Client access links are not sent to contractor logins — contractors use their contractor portal." },
         { status: 403 }
       );
     }

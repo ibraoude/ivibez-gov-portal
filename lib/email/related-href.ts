@@ -22,6 +22,8 @@ export function relatedHref(
     case "crm_contact": return "/crm";
     case "inbox_message": return "/inbox";
     case "expense": return "/expenses";
+    case "referral": return `/referrals/${relatedId}`;
+    case "bid_opportunity": return `/bid-opportunities/${relatedId}`;
     default: return null;
   }
 }

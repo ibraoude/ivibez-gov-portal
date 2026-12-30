@@ -339,6 +339,14 @@ export default function RequestDetailPage() {
               Create contract
             </Link>
           )}
+          {canSeeValues && (
+            <Link
+              href={`/bid-opportunities/new?source_type=service_request&source_id=${request.id}`}
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-500 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            >
+              Publish to contractors
+            </Link>
+          )}
           {!canEdit && !canSeeValues && !isAdmin && (
             <p className="text-sm text-gray-600">
               No actions available for your role on this request.

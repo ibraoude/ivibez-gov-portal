@@ -1948,6 +1948,14 @@ export default function ProposalsPage() {
                 </Link>
               )}
               {canSeeValues && (
+                <Link
+                  href={`/bid-opportunities/new?source_type=proposal&source_id=${editing.id}`}
+                  className={`${btnGhost} inline-flex min-h-11 items-center`}
+                >
+                  Publish to contractors
+                </Link>
+              )}
+              {canSeeValues && (
                 <button
                   type="button"
                   className={`${btnGhost} min-h-11`}

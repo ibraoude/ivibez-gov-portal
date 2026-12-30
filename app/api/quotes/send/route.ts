@@ -29,6 +29,7 @@ import { sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
 import { createNotifications, profileIdForEmail } from "@/lib/notifications/create";
+import { emailIsContractor } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -113,6 +114,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "This quote has no valid client email. Add one before sending." },
         { status: 400 }
+      );
+    }
+    // Contractor isolation (0037): a client quote (client price)
+    // is never sent to a contractor email.
+    if (await emailIsContractor(a.svc, email)) {
+      return NextResponse.json(
+        { error: "That email belongs to a contractor. Client quotes are not sent to contractor logins." },
+        { status: 403 }
       );
     }
     const name = nameOverride ?? quote.client_name ?? null;

@@ -9,7 +9,9 @@
 // org (same staff scope as the 0029 RLS select policy), or the
 // client the document belongs to (client_id / client_email match)
 // ONLY while client_visible is true (0031). Everyone else gets the
-// same 404 as a missing document.
+// same 404 as a missing document. Contractor logins are never the
+// "client" here (0037 isolation), even on a document shared to
+// their email.
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateInvoiceCaller } from "@/lib/invoices/access";
 import { isUuid } from "@/lib/security/validate";
@@ -64,6 +66,7 @@ export async function GET(
       .trim()
       .toLowerCase();
     const isClient =
+      !a.isContractor &&
       doc.client_visible === true &&
       (doc.client_id === a.user.id ||
         (Boolean(callerEmail) &&

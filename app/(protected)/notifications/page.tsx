@@ -12,6 +12,7 @@ import Link from "next/link";
 import {
   supabase, useProfile, btnGhost, card, PageHeader, Badge, Empty, fmtDate,
 } from "@/app/components/backoffice/shared";
+import { contractorNotificationAllowed } from "@/lib/permissions/roles";
 
 type Msg = {
   id: string; name: string; company: string | null; email: string;
@@ -21,6 +22,7 @@ type Msg = {
 type Notif = {
   id: string; title: string; body: string | null; link: string | null;
   is_read: boolean; created_at: string | null;
+  type?: string | null; related_type?: string | null; related_id?: string | null;
 };
 type OwnItem = {
   id: string; title: string; detail: string; status: string; when: string | null;
@@ -50,13 +52,58 @@ export default function NotificationsPage() {
 
     // Own in-app notifications (RLS: recipient only).
     {
-      const { data } = await supabase
+      let rows: Notif[] = [];
+      const full = await supabase
         .from("notifications")
-        .select("id,title,body,link,is_read,created_at")
+        .select("id,title,body,link,is_read,created_at,type,related_type,related_id")
         .eq("user_id", profile.id)
         .order("created_at", { ascending: false })
         .limit(100);
-      setNotifs((data ?? []) as Notif[]);
+      if (!full.error) rows = (full.data ?? []) as Notif[];
+      else {
+        // Pre-0029 database: no type/related columns yet.
+        const { data } = await supabase
+          .from("notifications")
+          .select("id,title,body,link,is_read,created_at")
+          .eq("user_id", profile.id)
+          .order("created_at", { ascending: false })
+          .limit(100);
+        rows = (data ?? []) as Notif[];
+      }
+      // Contractor isolation (0037): old proposal/invoice/quote/
+      // request/inbox notifications must not surface for a contractor
+      // login (vendor role, or a roster row linked to this login /
+      // email), even if they were created before the filter existed.
+      const staff = ["owner", "admin", "super_admin", "manager", "member"].includes(profile.role ?? "");
+      let isContractor = profile.role === "vendor" || profile.role === "contractor";
+      if (!staff && !isContractor) {
+        try {
+          const { data: linked } = await supabase.from("contractors")
+            .select("id").eq("profile_id", profile.id).limit(1);
+          isContractor = Boolean(linked?.length);
+          if (!isContractor && profile.email) {
+            const { data: byEmail } = await supabase.from("contractors")
+              .select("id").ilike("email", profile.email.replace(/[%_\\]/g, "\\$&")).limit(1);
+            isContractor = Boolean(byEmail?.length);
+          }
+        } catch { /* pre-0016 */ }
+      }
+      if (isContractor) {
+        rows = rows
+          .filter((n) => contractorNotificationAllowed({
+            relatedType: n.related_type, type: n.type, link: n.link,
+            title: n.title, body: n.body,
+          }))
+          .map((n) => {
+            const link = (n.link ?? "").toLowerCase();
+            if (n.related_type === "contract" && n.related_id &&
+                (link.startsWith("/contracts/") || link === "/client" || link.startsWith("/client/"))) {
+              return { ...n, link: `/vendor/contracts/${n.related_id}` };
+            }
+            return n;
+          });
+      }
+      setNotifs(rows);
     }
 
     if (profile.isManager) {
@@ -198,7 +245,7 @@ export default function NotificationsPage() {
           )}
         </div>
         {notifs.length === 0 ? (
-          <Empty text="No notifications yet. Contract, proposal, invoice and message updates will appear here." />
+          <Empty text="No notifications yet. Updates about your work will appear here." />
         ) : (
           <ul className="mt-3 divide-y">
             {notifs.map((n) => (
