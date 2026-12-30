@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { siteBaseUrl } from "@/lib/site-url";
 import { createServiceClient } from "@/lib/supabase/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { isEmail, capString } from "@/lib/security/validate";
@@ -225,11 +226,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
        page offers a resend. A failed send does not delete the
        account: the user can resend from /login.
     ================================= */
-    const appUrl = (
-      process.env.NEXT_PUBLIC_APP_URL ||
-      process.env.NEXT_PUBLIC_SITE_URL ||
-      "https://www.ivibezsolutions.com"
-    ).replace(/\/+$/, "");
+    const appUrl = siteBaseUrl();
     // Land on the dedicated confirmation page, not /login: if this
     // URL is missing from the Supabase redirect allowlist, Supabase
     // silently falls back to the Site URL (homepage).

@@ -1,5 +1,6 @@
 
 import { NextResponse } from 'next/server';
+import { siteBaseUrl } from "@/lib/site-url";
 import { NextRequest } from "next/server";  
 import { IdRouteContext } from "@/lib/types/route-context";
 import { secureRoute } from '@/lib/security/secure-route';
@@ -107,7 +108,7 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
         return NextResponse.json({ error: 'Could not refresh the invitation link' }, { status: 500 });
       }
 
-      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://www.ivibezsolutions.com').replace(/\/+$/, '');
+      const appUrl = siteBaseUrl();
       const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(token)}`;
       const [{ data: org }, { data: inviter }] = await Promise.all([
         supabase.from('organizations').select('name').eq('id', inv.org_id).maybeSingle(),

@@ -7,6 +7,7 @@
 // service role / Resend is not configured, returns { fallback: true }
 // so the browser can use the Supabase-direct path instead of failing.
 import { NextRequest, NextResponse } from "next/server";
+import { siteBaseUrl } from "@/lib/site-url";
 import { createServiceClient } from "@/lib/supabase/service";
 import { sendRenderedEmail, isEmailConfigured } from "@/lib/email/send";
 import { passwordResetEmail, verifyEmailEmail } from "@/lib/email/templates";
@@ -37,11 +38,7 @@ export async function POST(req: NextRequest) {
     } catch {
       return NextResponse.json({ ok: true, fallback: true });
     }
-    const appUrl = (
-      process.env.NEXT_PUBLIC_APP_URL ||
-      process.env.NEXT_PUBLIC_SITE_URL ||
-      "https://www.ivibezsolutions.com"
-    ).replace(/\/+$/, "");
+    const appUrl = siteBaseUrl();
     const redirectTo = kind === "reset" ? `${appUrl}/auth/reset` : `${appUrl}/auth/verified`;
     // generateLink fails for unknown/unconfirmed-mismatch addresses;
     // answer generically regardless, and only log a real attempt.

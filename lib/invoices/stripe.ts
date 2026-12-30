@@ -5,21 +5,28 @@
 // server-only env vars — never NEXT_PUBLIC_, never logged.
 import crypto from "node:crypto";
 import { siteBaseUrl } from "@/lib/site-url";
-import { stripeKeyMode } from "@/lib/stripe-key-mode";
-
-export { stripeKeyMode };
 
 export function isStripeConfigured(): boolean {
-  return Boolean(process.env.STRIPE_SECRET_KEY?.trim());
+  return Boolean(process.env.STRIPE_SECRET_KEY);
 }
 
 export function isStripeWebhookConfigured(): boolean {
   return Boolean(process.env.STRIPE_WEBHOOK_SECRET);
 }
 
-// stripeKeyMode() (re-exported above) classifies sk_/rk_ live vs test
-// from the prefix only — see lib/stripe-key-mode.ts, shared with
-// System Health so both surfaces always agree.
+/**
+ * Which Stripe mode the configured secret key belongs to, from its
+ * PREFIX ONLY (sk_test_/rk_test_ vs sk_live_/rk_live_). The key itself
+ * is never returned, logged, or sent to the browser — the admin status
+ * panel shows "Test mode" / "Live mode" and nothing more.
+ */
+export function stripeKeyMode(): "test" | "live" | "unknown" | null {
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!key) return null;
+  if (/^(sk|rk)_test_/.test(key)) return "test";
+  if (/^(sk|rk)_live_/.test(key)) return "live";
+  return "unknown";
+}
 
 /** Public URL Stripe should POST webhooks to (paste into Stripe). */
 export function stripeWebhookUrl(requestOrigin?: string | null): string {
@@ -50,7 +57,7 @@ export async function createCheckoutSession(params: {
   cancelUrl: string;
   idempotencyKey: string;
 }): Promise<{ id: string; url: string }> {
-  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("STRIPE_SECRET_KEY is not set in this environment");
 
   const form = new URLSearchParams();

@@ -1,4 +1,5 @@
 import { secureRoute, RouteError } from "@/lib/security/secure-route";
+import { siteBaseUrl } from "@/lib/site-url";
 import { isEmail, isUuid } from "@/lib/security/validate";
 import { NextRequest } from "next/server";
 import { logAudit } from "@/lib/audit/log-audit";
@@ -203,7 +204,7 @@ export async function POST(req: NextRequest) {
          2️⃣ SEND EMAIL
       =============================== */
 
-      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || "https://www.ivibezsolutions.com").replace(/\/+$/, "");
+      const appUrl = siteBaseUrl();
       const inviteUrl = `${appUrl}/invite/accept?token=${token}`;
 
       const kind = role === "vendor" ? "contractor" : role === "client" ? "client" : "team";
