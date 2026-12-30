@@ -19,6 +19,7 @@ import { createUserClient } from "@/lib/supabase/user";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail } from "@/lib/security/validate";
 import { recordWebsiteLead } from "@/lib/inbox/record-website-lead";
+import { isContractorLogin } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,9 +73,18 @@ export async function POST(req: NextRequest) {
 
     const { data: profile } = await svc
       .from("profiles")
-      .select("org_id, full_name, first_name, last_name")
+      .select("org_id, role, full_name, first_name, last_name")
       .eq("id", user.id)
       .maybeSingle();
+    // Contractor isolation (0037): a contractor login cannot create
+    // client service requests (which would mint inbox/CRM/client
+    // records in their name and a signed client link).
+    if (await isContractorLogin(svc, { userId: user.id, email, role: profile?.role ?? null })) {
+      return NextResponse.json(
+        { error: "Contractor accounts cannot submit client service requests. Please use your contractor portal, or contact us at Contact@ivibezsolutions.com." },
+        { status: 403 }
+      );
+    }
     // Client's org when set; otherwise the operating org (the helper
     // resolves it) so inbox/CRM still file somewhere staff triage.
     let orgId: string | null = profile?.org_id ?? null;

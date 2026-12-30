@@ -21,7 +21,8 @@ export type PermissionKey =
   | "viewAudit"
   | "viewAnalytics"
   | "viewPayouts"
-  | "approveAwards";
+  | "approveAwards"
+  | "viewBidding";
 
 type Props = {
   /** If omitted, any authenticated user is allowed. */

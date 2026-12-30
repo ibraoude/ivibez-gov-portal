@@ -1,6 +1,11 @@
 "use client";
 // Global search: tracking reference / name / email / subject across
-// inbox messages, service requests and contracts. RLS scopes every query.
+// inbox messages, service requests and contracts. STAFF ONLY
+// (owner/admin/manager/member): it surfaces inbox content, so a
+// contractor/client/auditor/viewer must never get it (0037 contractor
+// isolation). ClientShell only mounts it for staff; the role check
+// below is defense-in-depth if it is ever reused elsewhere. RLS
+// scopes every query for the staff who do see it.
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { supabase } from "./shared";
@@ -9,12 +14,34 @@ type Hit = { kind: string; label: string; sub: string; href: string };
 const clean = (q: string) => q.replace(/[%_,()]/g, " ").trim();
 
 export default function GlobalSearch() {
+  const [staff, setStaff] = useState(false);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [open, setOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase.auth.getUser();
+      if (!data.user) return;
+      const [{ data: profile }, { data: pa }, { data: aa }, { data: au }] =
+        await Promise.all([
+          supabase.from("profiles").select("role").eq("id", data.user.id).maybeSingle(),
+          supabase.from("platform_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+          supabase.from("app_admins").select("user_id").eq("user_id", data.user.id).maybeSingle(),
+          supabase.from("admin_users").select("user_id").eq("user_id", data.user.id).limit(1).maybeSingle(),
+        ]);
+      if (!cancelled && (pa || aa || au ||
+          ["owner", "admin", "super_admin", "manager", "member"].includes(profile?.role ?? ""))) {
+        setStaff(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!staff) return;
     const term = clean(q);
     if (timer.current) clearTimeout(timer.current);
     if (term.length < 2) { setHits([]); return; }
@@ -46,7 +73,9 @@ export default function GlobalSearch() {
       setHits(out); setOpen(true);
     }, 300);
     return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [q]);
+  }, [q, staff]);
+
+  if (!staff) return null;
 
   return (
     <div className="relative px-6 pb-2">

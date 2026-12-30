@@ -1,0 +1,104 @@
+/* Request a Service — premium multi-step intake (Deloitte/Booz Allen style).
+   Scoped rs- classes; navy #0a1f44 / green #15803d; dark-mode aware. */
+.ivibez-public .rs-hero{background:linear-gradient(115deg,#061838 0%,#0a1f44 58%,#123063 100%);color:#fff;padding:64px 0 56px}
+.ivibez-public .rs-hero-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.65fr);gap:48px;align-items:end}
+.ivibez-public .rs-eyebrow{font-size:12px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:#7ee2a8;margin:0 0 16px}
+.ivibez-public .rs-hero h1{font-size:clamp(34px,4.4vw,54px);line-height:1.08;letter-spacing:-.02em;margin:0 0 18px;max-width:720px}
+.ivibez-public .rs-hero .rs-lede{font-size:17.5px;line-height:1.65;color:#dbeafe;max-width:640px;margin:0}
+.ivibez-public .rs-hero-card{border:1px solid rgba(255,255,255,.28);border-top:3px solid #16a34a;background:rgba(255,255,255,.06);padding:24px}
+.ivibez-public .rs-hero-card h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;margin:0 0 14px;color:#fff}
+.ivibez-public .rs-hero-card ol{margin:0;padding:0;list-style:none;display:grid;gap:12px}
+.ivibez-public .rs-hero-card li{display:flex;gap:12px;font-size:14.5px;line-height:1.5;color:#e6edf8}
+.ivibez-public .rs-hero-card li b{flex:none;width:24px;height:24px;border:1px solid #7ee2a8;color:#7ee2a8;display:grid;place-items:center;font-size:12px}
+.ivibez-public .rs-wrap{max-width:1240px;margin:0 auto;padding:56px 40px 88px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:40px;align-items:start}
+.ivibez-public .rs-card{background:#fff;border:1px solid var(--line);border-top:4px solid var(--navy);box-shadow:0 18px 44px rgba(10,31,68,.10);padding:36px}
+.ivibez-public .rs-progress{list-style:none;display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin:0 0 34px;padding:0}
+.ivibez-public .rs-progress li{position:relative;padding:26px 8px 0 0;font-size:12.5px;font-weight:600;color:var(--muted)}
+.ivibez-public .rs-progress li::before{content:"";position:absolute;top:8px;left:0;right:0;height:3px;background:var(--line)}
+.ivibez-public .rs-progress li::after{content:"";position:absolute;top:2px;left:0;width:15px;height:15px;border-radius:50%;background:#fff;border:3px solid var(--line)}
+.ivibez-public .rs-progress li.done{color:var(--green-dark)}
+.ivibez-public .rs-progress li.done::before{background:var(--green)}
+.ivibez-public .rs-progress li.done::after{background:var(--green);border-color:var(--green)}
+.ivibez-public .rs-progress li.current{color:var(--navy)}
+.ivibez-public .rs-progress li.current::after{border-color:var(--navy);background:var(--navy)}
+.ivibez-public .rs-step-kicker{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--green-dark);margin:0 0 8px}
+.ivibez-public .rs-card h2{font-size:28px;line-height:1.2;color:var(--navy);margin:0 0 8px;letter-spacing:-.01em}
+.ivibez-public .rs-card h2:focus{outline:2px solid var(--green);outline-offset:4px}
+.ivibez-public .rs-sub{color:var(--body);line-height:1.6;margin:0 0 28px;max-width:640px}
+.ivibez-public .rs-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.ivibez-public .rs-field{display:grid;gap:7px;align-content:start}
+.ivibez-public .rs-field.full{grid-column:1/-1}
+.ivibez-public .rs-field label,.ivibez-public .rs-legend{font-size:14px;font-weight:700;color:var(--navy)}
+.ivibez-public .rs-req{color:var(--green-dark)}
+.ivibez-public .rs-hint{font-size:13px;color:var(--muted);line-height:1.45;margin:0}
+.ivibez-public .rs-input{width:100%;min-height:50px;border:1px solid #8a97ad;border-radius:2px;background:#fff;color:var(--ink);padding:12px 14px;font:inherit;font-size:16px}
+.ivibez-public textarea.rs-input{min-height:150px;resize:vertical;line-height:1.55}
+.ivibez-public .rs-input:focus{outline:3px solid rgba(22,163,74,.35);border-color:var(--green-dark)}
+.ivibez-public .rs-input[aria-invalid="true"]{border-color:#b42318}
+.ivibez-public .rs-error{color:#b42318;font-size:13.5px;font-weight:600;margin:0}
+.ivibez-public .rs-alert{border:1px solid #f1b8b3;background:#fff4f2;color:#8f1d14;padding:14px 16px;margin:0 0 20px;font-weight:600}
+.ivibez-public fieldset.rs-fieldset{border:0;margin:0 0 26px;padding:0}
+.ivibez-public .rs-choice-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:10px}
+.ivibez-public .rs-choice{position:relative;display:grid;gap:6px;align-content:start;min-height:118px;padding:18px;border:1px solid #b9c4d6;background:#fff;cursor:pointer}
+.ivibez-public .rs-choice:hover{border-color:var(--navy)}
+.ivibez-public .rs-choice:focus-within{outline:3px solid rgba(22,163,74,.4);outline-offset:2px}
+.ivibez-public .rs-choice.selected{border:2px solid var(--navy);background:#eef3fb;padding:17px}
+.ivibez-public .rs-choice.selected::after{content:"✓";position:absolute;top:10px;right:12px;width:24px;height:24px;border-radius:50%;background:var(--green-dark);color:#fff;display:grid;place-items:center;font-weight:800}
+.ivibez-public .rs-choice strong{color:var(--navy);font-size:16px;padding-right:28px}
+.ivibez-public .rs-choice span{color:var(--body);font-size:13.5px;line-height:1.5}
+.ivibez-public .rs-choice input{position:absolute;opacity:0;width:1px;height:1px}
+.ivibez-public .rs-note{border-left:4px solid var(--green);background:var(--bg-soft);padding:16px 18px;color:var(--body);line-height:1.6;margin:26px 0 0}
+.ivibez-public .rs-note strong{color:var(--navy)}
+.ivibez-public .rs-actions{display:flex;justify-content:space-between;gap:14px;margin-top:34px;padding-top:24px;border-top:1px solid var(--line)}
+.ivibez-public .rs-btn{min-height:52px;padding:13px 28px;border-radius:2px;border:1px solid var(--navy);font:inherit;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;white-space:nowrap}
+.ivibez-public .rs-btn-primary{background:var(--green-dark);border-color:var(--green-dark);color:#fff}
+.ivibez-public .rs-btn-primary:hover{background:#166534}
+.ivibez-public .rs-btn-ghost{background:#fff;color:var(--navy)}
+.ivibez-public .rs-btn-ghost:hover{background:var(--bg-soft)}
+.ivibez-public .rs-btn:disabled{opacity:.55;cursor:not-allowed}
+.ivibez-public .rs-btn:focus-visible,.ivibez-public .rs-edit:focus-visible{outline:3px solid rgba(22,163,74,.45);outline-offset:2px}
+.ivibez-public .rs-review{border:1px solid var(--line);margin-bottom:16px}
+.ivibez-public .rs-review-head{display:flex;justify-content:space-between;align-items:center;gap:16px;background:var(--bg-soft);padding:13px 18px;border-bottom:1px solid var(--line)}
+.ivibez-public .rs-review-head h3{margin:0;font-size:15px;color:var(--navy)}
+.ivibez-public .rs-edit{background:none;border:0;color:var(--green-dark);font:inherit;font-weight:700;cursor:pointer;min-height:44px;padding:8px 4px;text-decoration:underline}
+.ivibez-public .rs-review dl{margin:0;padding:8px 18px 14px;display:grid;grid-template-columns:180px 1fr;gap:8px 18px}
+.ivibez-public .rs-review dt{font-weight:700;color:var(--muted);font-size:13.5px}
+.ivibez-public .rs-review dd{margin:0;color:var(--ink);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.ivibez-public .rs-consent{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);padding:18px;margin-top:22px;line-height:1.55;color:var(--body);cursor:pointer}
+.ivibez-public .rs-consent input{width:22px;height:22px;flex:none;margin-top:1px;accent-color:var(--green-dark)}
+.ivibez-public .rs-account{font-size:14px;color:var(--muted);margin:18px 0 0}
+.ivibez-public .rs-account a{font-weight:700;color:var(--navy)}
+.ivibez-public .rs-aside{position:sticky;top:112px;display:grid;gap:18px}
+.ivibez-public .rs-aside-card{border:1px solid var(--line);border-top:3px solid var(--green);background:#fff;padding:24px}
+.ivibez-public .rs-aside-card.navy{background:var(--navy);color:#fff;border-color:var(--navy)}
+.ivibez-public .rs-aside-card h2{font-size:18px;color:var(--navy);margin:0 0 12px}
+.ivibez-public .rs-aside-card.navy h2{color:#fff}
+.ivibez-public .rs-aside-card p,.ivibez-public .rs-aside-card li{color:var(--body);line-height:1.6;font-size:14.5px}
+.ivibez-public .rs-aside-card.navy p{color:#dbeafe}
+.ivibez-public .rs-aside-card ul{margin:0;padding-left:18px;display:grid;gap:8px}
+.ivibez-public .rs-aside-card a{font-weight:700}
+.ivibez-public .rs-success{border:1px solid #9fd3ae;border-top:4px solid var(--green-dark);background:#f2fbf4;padding:36px}
+.ivibez-public .rs-success h2{color:var(--navy);font-size:30px;margin:0 0 12px}
+.ivibez-public .rs-tracking{display:inline-block;background:var(--navy);color:#fff;font-weight:800;letter-spacing:.04em;padding:10px 16px;margin:10px 0 18px}
+.ivibez-public .rs-success p{line-height:1.65;color:var(--body)}
+html.dark .ivibez-public .rs-card,html.dark .ivibez-public .rs-choice,html.dark .ivibez-public .rs-aside-card{background:#111c30;border-color:var(--line)}
+html.dark .ivibez-public .rs-card h2,html.dark .ivibez-public .rs-field label,html.dark .ivibez-public .rs-legend,html.dark .ivibez-public .rs-choice strong,html.dark .ivibez-public .rs-progress li.current,html.dark .ivibez-public .rs-aside-card h2,html.dark .ivibez-public .rs-success h2,html.dark .ivibez-public .rs-review-head h3{color:var(--ink)}
+html.dark .ivibez-public .rs-input{background:#0b1220;color:var(--ink);border-color:#7d93b5}
+html.dark .ivibez-public .rs-choice.selected{background:#16233c;border-color:#7d93b5}
+html.dark .ivibez-public .rs-note,html.dark .ivibez-public .rs-review-head{background:#0e1930}
+html.dark .ivibez-public .rs-btn-ghost{background:#111c30;color:var(--ink);border-color:#7d93b5}
+html.dark .ivibez-public .rs-success{background:#0f2e1f}
+html.dark .ivibez-public .rs-progress li::after{background:#111c30}
+@media (max-width:980px){.ivibez-public .rs-hero-grid,.ivibez-public .rs-wrap{grid-template-columns:1fr}.ivibez-public .rs-aside{position:static;grid-template-columns:1fr 1fr}}
+@media (max-width:700px){
+ .ivibez-public .rs-hero{padding:44px 0 40px}.ivibez-public .rs-wrap{padding:36px 20px 64px}
+ .ivibez-public .rs-card,.ivibez-public .rs-success{padding:24px 18px}
+ .ivibez-public .rs-grid,.ivibez-public .rs-choice-grid,.ivibez-public .rs-aside{grid-template-columns:1fr}
+ .ivibez-public .rs-choice{min-height:0}
+ .ivibez-public .rs-progress li{font-size:11px;padding-right:4px}
+ .ivibez-public .rs-review dl{grid-template-columns:1fr;gap:2px}
+ .ivibez-public .rs-review dd{margin-bottom:8px}
+ .ivibez-public .rs-actions{flex-direction:column-reverse}
+ .ivibez-public .rs-btn{width:100%}
+}
+@media (prefers-reduced-motion:reduce){.ivibez-public .rs-card *{transition:none!important}}

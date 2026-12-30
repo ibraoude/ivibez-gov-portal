@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCallback, useEffect, useState } from "react";
-import { getSidebarLinks, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
+import { contractorPathAllowed, getSidebarLinks, isContractorRole, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
 import ThemeToggle from "@/components/ThemeToggle";
 import GlobalSearch from "@/app/components/backoffice/GlobalSearch";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
@@ -109,8 +109,36 @@ export default function ClientShell({ children }: { children: React.ReactNode })
         // Role-aware nav: each role only sees its own links (see
         // lib/permissions/roles.ts). Platform admins get the owner nav
         // even without an org profile role.
-        const effective: Role | null =
+        let effective: Role | null =
           platformAdmin ? "owner" : ((profile?.role as Role | null) ?? null);
+        // Contractor isolation (0037): a non-staff login with a
+        // contractor roster row (linked, or same email) is a
+        // contractor even if its profile role still says client/viewer
+        // — it gets the contractor nav + path allowlist below, never
+        // the client portal, requests, invoices or inbox.
+        const staffRoles = ["owner", "admin", "super_admin", "manager", "member"];
+        if (!platformAdmin && !staffRoles.includes(profile?.role ?? "")) {
+          try {
+            const { data: linked } = await supabase
+              .from("contractors").select("id")
+              .eq("profile_id", data.user.id).limit(1);
+            let roster = Boolean(linked?.length);
+            const loginEmail = (profile?.email ?? data.user.email ?? "").trim().toLowerCase();
+            if (!roster && loginEmail) {
+              const { data: byEmail } = await supabase
+                .from("contractors").select("id")
+                .ilike("email", loginEmail).limit(1);
+              roster = Boolean(byEmail?.length);
+            }
+            if (!roster) {
+              const { data: team } = await supabase
+                .from("contractor_team_members").select("id")
+                .eq("profile_id", data.user.id).eq("status", "active").limit(1);
+              roster = Boolean(team?.length);
+            }
+            if (roster) effective = "vendor";
+          } catch { /* pre-0016: role alone decides */ }
+        }
         if (!cancelled) {
           setRole(effective);
           setOrgId(profile?.org_id ?? null);
@@ -226,6 +254,17 @@ export default function ClientShell({ children }: { children: React.ReactNode })
     document.location = "/login";
   };
 
+  // Contractor isolation (0037): direct URLs outside the contractor
+  // allowlist (client portal, requests, inbox, CRM, proposals,
+  // quotes, invoices, contractor roster, staff pages) redirect to
+  // the contractor portal. Children are not rendered for a blocked
+  // path (see main below), so the page's queries never fire.
+  const contractorBlocked =
+    !loading && isContractorRole(role) && !contractorPathAllowed(pathname);
+  useEffect(() => {
+    if (contractorBlocked) router.replace("/contractor");
+  }, [contractorBlocked, router]);
+
   if (loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 text-slate-500">
@@ -324,7 +363,11 @@ export default function ClientShell({ children }: { children: React.ReactNode })
             <span aria-hidden="true">×</span>
           </button>
         </div>
-        <GlobalSearch />
+        {/* Global search queries inbox/requests/contracts — staff only.
+            Contractor/client/auditor/viewer never see it (0037). */}
+        {(role === "owner" || role === "admin" || role === "manager" || role === "member") && (
+          <GlobalSearch />
+        )}
         <div className="px-6 pb-4 pt-2 md:pt-0">
           {(fullName || role || email) && (
             <Link
@@ -477,7 +520,13 @@ export default function ClientShell({ children }: { children: React.ReactNode })
         </div>
       </aside>
 
-      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
+        {contractorBlocked ? (
+          <p className="text-sm text-slate-500">Redirecting to your contractor portal…</p>
+        ) : (
+          children
+        )}
+      </main>
     </div>
   );
 }

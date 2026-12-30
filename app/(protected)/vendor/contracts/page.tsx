@@ -71,7 +71,9 @@ function VendorContractsPage() {
       .from("contractors").select("id").eq("profile_id", user.id).maybeSingle();
     const { data, error: err } = await supabase
       .from("contracts_visible")
-      .select("*")
+      // Explicit safe columns only (0037): own agreed payout, never
+      // client/proposal/request/CRM links or internal amounts.
+      .select("id,contract_number,title,contract_description,agreed_payout_amount,status,completion_status,payment_status,created_at,vendor_id,contractor_id,progress_percentage,period_start,period_end,location,entity_name")
       .or(own ? `vendor_id.eq.${user.id},contractor_id.eq.${own.id}` : `vendor_id.eq.${user.id}`)
       .order("created_at", { ascending: false });
     if (err) { setError(err.message); setContracts([]); }

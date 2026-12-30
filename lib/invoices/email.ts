@@ -18,6 +18,7 @@ import {
 import { issueInvoiceLink } from "./token";
 import { createServiceClient } from "@/lib/supabase/service";
 import { createNotifications, notifyOrgAdmins } from "@/lib/notifications/create";
+import { emailIsContractor, profileIsContractor } from "@/lib/contractors/isolation";
 
 function dollars(cents: number): number {
   return Math.round(cents) / 100;
@@ -50,6 +51,16 @@ export async function emailInvoiceLink(params: {
   sentByEmail?: string | null;
 }): Promise<{ emailStatus: EmailSendStatus; payUrl: string; expiresAt: string }> {
   const { invoice } = params;
+  // Contractor isolation (0037): never email a client invoice/pay
+  // link to a contractor billing identity.
+  if (
+    (invoice.billing_email && (await emailIsContractor(params.svc, invoice.billing_email))) ||
+    (invoice.client_profile_id && (await profileIsContractor(params.svc, invoice.client_profile_id)))
+  ) {
+    throw new Error(
+      "Invoice recipient is a contractor — client invoices are not sent to contractor logins (contractor isolation)."
+    );
+  }
   const link = await issueInvoiceLink(params.svc, invoice);
   const balance = invoice.balance_due_cents ?? invoice.total_cents;
   const templateParams = {
@@ -107,6 +118,18 @@ export async function emailPaymentReceived(params: {
 }): Promise<EmailSendStatus> {
   const { invoice } = params;
   if (!invoice.billing_email) return "failed";
+  // Contractor isolation (0037): no client receipt to a contractor
+  // billing identity (admin alert still fires separately).
+  try {
+    const svc0 = params.svc ?? createServiceClient();
+    if (
+      (await emailIsContractor(svc0, invoice.billing_email)) ||
+      (invoice.client_profile_id && (await profileIsContractor(svc0, invoice.client_profile_id)))
+    ) {
+      console.error("[invoices] receipt skipped: billing recipient is a contractor");
+      return "failed";
+    }
+  } catch { /* fall through to normal receipt */ }
   let receiptUrl: string | null = null;
   let redactValues: string[] = [];
   try {

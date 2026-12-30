@@ -738,6 +738,14 @@ export default function EditContractPage() {
             Payment
           </Link>
         )}
+        {canSeeValues && (
+          <Link
+            href={`/bid-opportunities/new?source_type=contract&source_id=${id}`}
+            className={`${btnGhost} inline-flex min-h-11 items-center`}
+          >
+            Publish to contractors
+          </Link>
+        )}
         {isAdmin && (
           <button
             type="button"

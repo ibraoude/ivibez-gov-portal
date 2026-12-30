@@ -41,6 +41,9 @@ type RoleConfig = {
     viewPayouts?: boolean;
     /** Awarding unassigned service requests: owner/admin only. */
     approveAwards?: boolean;
+    /** Contractor bidding: owner/admin all, manager assigned only.
+     *  Employees (member) never — bid prices are dollar values. */
+    viewBidding?: boolean;
   };
   sidebar: SidebarItem[];
 };
@@ -64,6 +67,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       viewAnalytics: true,
       viewPayouts: true,
       approveAwards: true,
+      viewBidding: true,
     },
     // People dedupe: Team is the one people directory in owner/admin nav.
     // Role change/removal (/dashboard/members) and profile editing
@@ -73,6 +77,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
       { label: "Employees", href: "/employees", group: "People" },
@@ -85,6 +90,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
       { label: "Pay Runs", href: "/employees#pay-runs", group: "Finance" },
       { label: "Contractors", href: "/contractors", group: "People" },
+      { label: "Contractor Bidding", href: "/bid-opportunities", group: "Operations" },
       { label: "Awards", href: "/awards", group: "Operations" },
       { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Invitations", href: "/invitations", group: "People" },
@@ -121,11 +127,13 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       viewAnalytics: true,
       viewPayouts: true,
       approveAwards: true,
+      viewBidding: true,
     },
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
       { label: "Employees", href: "/employees", group: "People" },
@@ -138,6 +146,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Timesheets", href: "/employees#timesheets", group: "Finance" },
       { label: "Pay Runs", href: "/employees#pay-runs", group: "Finance" },
       { label: "Contractors", href: "/contractors", group: "People" },
+      { label: "Contractor Bidding", href: "/bid-opportunities", group: "Operations" },
       { label: "Awards", href: "/awards", group: "Operations" },
       { label: "Analytics", href: "/dashboard/analytics", group: "Overview" },
       { label: "Audit Logs", href: "/audit", group: "System" },
@@ -169,6 +178,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       uploadDocuments: true,
       viewPayments: false,
       viewPayouts: true, // assigned contracts only (RLS)
+      viewBidding: true, // assigned bid opportunities only (API + RLS)
     },
     // Manager: assigned work only (RLS/views scope rows; labels say
     // "Assigned" in the UI). No Employees/Contractors roster, Team,
@@ -184,9 +194,11 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
       { label: "Assigned Contractors", href: "/contractors", group: "People" },
+      { label: "Contractor Bidding", href: "/bid-opportunities", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
       { label: "My Work", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
+      { label: "Assigned Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Assigned Quotes", href: "/quotes", group: "Finance" },
       { label: "Assigned Invoices", href: "/invoices", group: "Finance" },
       { label: "Approve Contractor Payouts", href: "/contracts/payment-approval", group: "Finance" },
@@ -223,6 +235,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
+      { label: "Assigned Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -246,6 +259,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Client Portal", href: "/client", group: "My Portal" },
       { label: "My Invoices", href: "/client/invoices", group: "My Portal" },
       { label: "My Requests", href: "/requests", group: "CRM & Requests" },
+      { label: "My Referrals", href: "/referrals", group: "My Portal" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -311,11 +325,16 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
     },
     sidebar: [
       { label: "Contractor Portal", href: "/contractor", group: "My Portal" },
+      { label: "Bid Opportunities", href: "/vendor/bids", group: "My Portal" },
+      { label: "My Team", href: "/vendor/team", group: "My Portal" },
       { label: "My Contracts", href: "/vendor/contracts", group: "My Portal" },
       { label: "My Payouts", href: "/vendor/payments", group: "My Portal" },
-      { label: "My Requests", href: "/requests", group: "My Portal" },
-      { label: "Client Portal", href: "/client", group: "My Portal" },
-      { label: "My Invoices", href: "/client/invoices", group: "My Portal" },
+      { label: "My Referrals", href: "/referrals", group: "My Portal" },
+      // Contractor isolation (0037): NO My Requests / Client Portal /
+      // My Invoices for vendor — a contractor sees only their own
+      // contract, assignments, documents, payouts and progress, never
+      // requests, proposals, invoices, inbox or other contractors.
+      // ClientShell enforces the same allowlist on direct URLs.
       { label: "Notifications", href: "/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
@@ -336,4 +355,81 @@ export function landingForRole(role: Role | string | null | undefined): string {
   if (role === "client") return "/client";
   if (role === "vendor" || role === "contractor") return "/contractor";
   return "/dashboard";
+}
+
+/** Contractor-isolated roles (0037). Mirrors lib/contractors/isolation. */
+export function isContractorRole(role: string | null | undefined): boolean {
+  return role === "vendor" || role === "contractor";
+}
+
+/**
+ * The ONLY protected paths a contractor login may open: their portal
+ * (own contract/assignments/documents/payouts/progress/profile/team),
+ * notifications and their own profile. Everything else — /client,
+ * /requests, /inbox, /crm, /proposals, /quotes, /invoices,
+ * /contractors, staff pages — redirects to /contractor in
+ * ClientShell before the page (and its queries) ever mounts.
+ */
+export function contractorPathAllowed(pathname: string): boolean {
+  const p = pathname.split("?")[0].split("#")[0];
+  return (
+    p === "/contractor" || p.startsWith("/contractor/") ||
+    p === "/vendor" || p.startsWith("/vendor/") ||
+    p === "/notifications" || p.startsWith("/notifications/") ||
+    // Own referrals only (0035): /api/referrals/admin + RLS scope a
+    // contractor to referrals they made; no one else's data.
+    p === "/referrals" || p.startsWith("/referrals/") ||
+    p === "/settings/profile"
+  );
+}
+
+/**
+ * Contractor notification allowlist (0037): a contractor login may
+ * only be notified about their own contract / assignment / payout /
+ * documents / agreement (and their own referral, if any). Proposal,
+ * invoice, quote, service-request, inbox, CRM, client-document,
+ * membership, timesheet and expense notifications are client/staff
+ * material and are dropped for contractor recipients — in
+ * createNotifications (new rows), on the Notifications page (old
+ * rows), and in the notifications RLS policy (0037).
+ */
+const CONTRACTOR_NOTIF_RELATED = new Set([
+  "contract", "contractor", "contractor_assignment", "contract_payment",
+  "vendor_payment", "contractor_document", "contractor_agreement",
+  "referral", "referral_partner",
+  // Own bid opportunities/bids only (0037): invitation, award and
+  // not-selected notices link into /vendor/bids, never admin pages.
+  "contractor_bid", "bid_opportunity", "bid_invitation",
+]);
+const CONTRACTOR_NOTIF_LINK_OK = [
+  "/contractor", "/vendor", "/notifications", "/settings/profile", "/referral", "/referrals",
+];
+export function contractorNotificationAllowed(n: {
+  relatedType?: string | null;
+  type?: string | null;
+  link?: string | null;
+  title?: string | null;
+  body?: string | null;
+}): boolean {
+  const related = (n.relatedType ?? "").toLowerCase();
+  const type = (n.type ?? "").toLowerCase();
+  const link = (n.link ?? "").toLowerCase();
+  if (type.endsWith("_access_link")) return false; // client signed links
+  if (
+    /^(proposal|invoice|quote|service_request|inbox|client_document|document_shared|crm|seller|membership|timesheet|expense|payment_received)/.test(type)
+  ) return false;
+  if (related && !CONTRACTOR_NOTIF_RELATED.has(related)) return false;
+  if (link && !CONTRACTOR_NOTIF_LINK_OK.some((p) => link === p || link.startsWith(p + "/") || link.startsWith(p + "?") || link.startsWith(p + "#"))) {
+    // A contract notification pointing at the staff/client contract
+    // page is rewritten by the caller to /vendor/contracts/<id>;
+    // anything else outside the contractor portal is dropped.
+    if (!(related === "contract" && (link.startsWith("/contracts/") || link === "/client" || link.startsWith("/client/")))) {
+      return false;
+    }
+  }
+  if (!related) {
+    const text = `${n.title ?? ""} ${n.body ?? ""}`.toLowerCase();
+    if (/\b(proposal|invoice|quote|inbox|service request|client document)\b/.test(text)) return false;
+  }
+  return true;
 }

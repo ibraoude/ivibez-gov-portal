@@ -49,6 +49,7 @@ import { captureError } from "@/lib/monitoring";
 import { createServiceClient } from "@/lib/supabase/service";
 import { issueAccessLink, type AccessResourceType } from "@/lib/access-links/token";
 import { isEmail } from "@/lib/security/validate";
+import { emailIsContractor, profileIsContractor } from "@/lib/contractors/isolation";
 
 export interface NotifyActor {
   id: string;
@@ -104,7 +105,7 @@ async function profileContact(svc: any, id: string | null | undefined) {
     .eq("id", id)
     .maybeSingle();
   if (!data?.email) return null;
-  return { id: data.id, email: String(data.email).toLowerCase(), name: displayName(data) };
+  return { id: data.id, email: String(data.email).toLowerCase(), name: displayName(data), role: data.role ?? null };
 }
 
 async function employeeContact(svc: any, employeeId: string | null | undefined) {
@@ -377,8 +378,14 @@ export async function notifyProposalStatus(
         ? p.client_email.trim().toLowerCase()
         : null;
     let clientResult: NotifyResult | null = null;
+    // Contractor isolation (0037): proposal client copy/link never
+    // goes to a contractor email or contractor client profile.
+    const clientIsContractor = clientEmail
+      ? (await emailIsContractor(svc, clientEmail)) ||
+        (p.client_profile_id ? await profileIsContractor(svc, p.client_profile_id) : false)
+      : false;
     if (
-      clientEmail &&
+      clientEmail && !clientIsContractor &&
       ["in_review", "submitted"].includes(p.status) &&
       clientEmail !== ownerEmail &&
       clientEmail !== (actor.email ?? "").trim().toLowerCase()
@@ -457,7 +464,16 @@ async function contractRecipient(
     const id = contract[field];
     if (!id || id === actor.id) continue;
     const contact = await profileContact(svc, id);
-    if (contact) return { ...contact, via: field };
+    if (!contact) continue;
+    // Contractor isolation (0037): a contractor recorded as the
+    // contract client never receives the client copy/link. If they
+    // are also this contract's vendor, they get the vendor copy;
+    // otherwise skip to the next recipient.
+    if (field === "client_id" && (await profileIsContractor(svc, id))) {
+      if (contract.vendor_id === id) return { ...contact, via: "vendor_id" as const };
+      continue;
+    }
+    return { ...contact, via: field };
   }
   return null;
 }
@@ -549,7 +565,10 @@ async function sendContractUpdate(
       relatedType: "contract", relatedId: contract.id,
       crmContactId: contract.crm_contact_id ?? contract.source_crm_contact_id ?? null,
       recipientUserId: recipient.id,
-      notificationLink: recipient.via === "client_id" ? "/client" : `/contracts/${contract.id}`,
+      notificationLink:
+        recipient.via === "client_id" ? "/client"
+        : recipient.via === "vendor_id" ? `/vendor/contracts/${contract.id}`
+        : `/contracts/${contract.id}`,
       organizationId: contract.org_id ?? null,
       actor,
       dedupeMs,
@@ -566,6 +585,7 @@ async function sendContractUpdate(
   const ownerContact = contract.owner_id ? await profileContact(svc, contract.owner_id) : null;
   if (
     clientEmail &&
+    !(await emailIsContractor(svc, clientEmail)) &&
     clientEmail !== vendorContact?.email &&
     clientEmail !== ownerContact?.email &&
     clientEmail !== recipient?.email &&
@@ -886,6 +906,12 @@ export async function notifyServiceRequestStatus(
     const recipientId = r.client_id ?? r.user_id ?? null;
     const contact = recipientId ? await profileContact(svc, recipientId) : null;
     const to = email ?? contact?.email ?? null;
+    // Contractor isolation (0037): request status mail + signed
+    // tracking link never go to a contractor requester identity.
+    if (to && ((await emailIsContractor(svc, to)) ||
+        (recipientId ? await profileIsContractor(svc, recipientId) : false))) {
+      return skipped("contractor_isolation");
+    }
     if (!to || to === (actor.email ?? "").trim().toLowerCase()) {
       return skipped("no_recipient");
     }

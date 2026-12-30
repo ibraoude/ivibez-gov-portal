@@ -8,10 +8,13 @@
 //   manager                          : only assigned_to = them
 //   member (employee)                : none
 //   client                           : own invoices, read + checkout only
+//   contractor (vendor/roster/team)  : none, ever (0037 isolation —
+//                                      even as the invoice's client)
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createUserClient } from "@/lib/supabase/user";
 import { createServiceClient } from "@/lib/supabase/service";
+import { isContractorLogin } from "@/lib/contractors/isolation";
 
 export type InvoiceAccess = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -25,6 +28,8 @@ export type InvoiceAccess = {
   isOrgAdmin: boolean;
   isManager: boolean;
   isClient: boolean;
+  /** Contractor-isolated login (0037): vendor role, roster or team. */
+  isContractor: boolean;
 };
 
 export async function authenticateInvoiceCaller(
@@ -64,6 +69,13 @@ export async function authenticateInvoiceCaller(
 
   const role: string | null = profile?.role ?? null;
   const organizationId: string | null = profile?.org_id ?? null;
+  const isPlatformAdmin = Boolean(pa || aa || au);
+  const isContractor = await isContractorLogin(svc, {
+    userId: user.id,
+    email: profile?.email ?? user.email ?? null,
+    role,
+    isPlatformAdmin,
+  });
   return {
     access: {
       svc,
@@ -71,10 +83,11 @@ export async function authenticateInvoiceCaller(
       profile,
       role,
       organizationId,
-      isPlatformAdmin: Boolean(pa || aa || au),
+      isPlatformAdmin,
       isOrgAdmin: Boolean(organizationId && ["owner", "admin"].includes(role ?? "")),
       isManager: Boolean(organizationId && role === "manager"),
-      isClient: role === "client",
+      isClient: role === "client" && !isContractor,
+      isContractor,
     },
   };
 }
@@ -98,8 +111,9 @@ export function canViewInvoiceRow(a: InvoiceAccess, invoice: any): boolean {
   // 0034: own-client access only for client-like roles — an
   // employee/contractor/manager recorded as client must not gain
   // invoice dollars through the dual-identity clause.
-  return invoice.client_profile_id === a.user.id
-    && !["member", "vendor", "manager", "auditor"].includes(a.role ?? "client");
+  return !a.isContractor
+    && invoice.client_profile_id === a.user.id
+    && !["member", "vendor", "contractor", "manager", "auditor"].includes(a.role ?? "client");
 }
 
 export const INVOICE_COLUMNS =

@@ -5,6 +5,17 @@
 // this table). Best-effort: never throws into the caller, and retries
 // without the 0029 columns (type/related_*/actor_id) so it works
 // before migration 0029 runs.
+//
+// Contractor isolation (0037): notifications about proposals,
+// invoices, quotes, service requests, inbox, CRM or client
+// documents are dropped for contractor recipients here, whatever
+// the caller — a contractor is only notified about their own
+// contract/assignments/payouts/documents/agreement. A contract
+// notification addressed to a contractor with a staff/client link
+// is rewritten to their vendor contract page.
+import { contractorNotificationAllowed } from "@/lib/permissions/roles";
+import { profileIsContractor } from "@/lib/contractors/isolation";
+
 export interface NotificationInput {
   orgId?: string | null;
   userIds: (string | null | undefined)[];
@@ -24,15 +35,36 @@ export async function createNotifications(
   input: NotificationInput
 ): Promise<number> {
   try {
-    const userIds = [...new Set(input.userIds.filter(Boolean) as string[])]
+    let userIds = [...new Set(input.userIds.filter(Boolean) as string[])]
       .filter((id) => id !== input.excludeUserId);
     if (!userIds.length || !input.title.trim()) return 0;
+    // Contractor isolation filter (see header). Only recipients who
+    // are contractor logins are filtered; staff/client unchanged.
+    const contractorFlags = await Promise.all(
+      userIds.map((id) => profileIsContractor(svc, id))
+    );
+    const linkByUser = new Map<string, string | null>();
+    userIds = userIds.filter((id, i) => {
+      if (!contractorFlags[i]) return true;
+      const ok = contractorNotificationAllowed({
+        relatedType: input.relatedType, type: input.type,
+        link: input.link, title: input.title, body: input.body,
+      });
+      if (!ok) return false;
+      const link = (input.link ?? "").toLowerCase();
+      if (input.relatedType === "contract" && input.relatedId &&
+          (link.startsWith("/contracts/") || link === "/client" || link.startsWith("/client/"))) {
+        linkByUser.set(id, `/vendor/contracts/${input.relatedId}`);
+      }
+      return true;
+    });
+    if (!userIds.length) return 0;
     const base = userIds.map((user_id) => ({
       user_id,
       org_id: input.orgId ?? null,
       title: input.title.slice(0, 300),
       body: input.body ? input.body.slice(0, 2000) : null,
-      link: input.link ?? null,
+      link: linkByUser.get(user_id) ?? input.link ?? null,
       is_read: false,
     }));
     const full = base.map((row) => ({

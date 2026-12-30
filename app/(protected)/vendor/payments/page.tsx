@@ -59,7 +59,7 @@ function PaymentsPage() {
         .eq("vendor_id", user.id)
         .order("created_at", { ascending: false }),
       own
-        ? supabase.from("contractor_assignments").select("*")
+        ? supabase.from("contractor_assignments").select("id,title,client_name,location,status,payout_status,payout_amount,amount,paid_at,end_date,start_date,contract_id")
             .eq("contractor_id", own.id)
             .order("start_date", { ascending: false, nullsFirst: false })
         : Promise.resolve({ data: [], error: null }),

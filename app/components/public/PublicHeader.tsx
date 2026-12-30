@@ -158,7 +158,6 @@ export default function PublicHeader() {
             {navLink("/#who-we-serve", "Who We Serve")}
             {navLink("/about", "About")}
             {navLink("/faq", "Resources / FAQ")}
-            {navLink("/request-service", "Request a Service")}
             {navLink("/contact", "Contact")}
             <li className="portals-li" onMouseEnter={() => setPortalsOpen(true)} onMouseLeave={() => setPortalsOpen(false)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setPortalsOpen(false); }}>
               <button type="button" className="nav-link" aria-expanded={portalsOpen} aria-controls="portals-menu" onClick={() => setPortalsOpen((v) => !v)}>
@@ -173,7 +172,8 @@ export default function PublicHeader() {
               )}
             </li>
             <li className="nav-cta">
-              <Link href="/request-service" className="btn btn-primary btn-sm">
+              <Link href="/request-service" className="btn btn-primary btn-sm"
+                aria-current={pathname === "/request-service" ? "page" : undefined}>
                 Request a Service
               </Link>
             </li>

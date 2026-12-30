@@ -141,3 +141,21 @@ Env var changes in Vercel require a redeploy to take effect.
   user sessions; rotating `REPORT_SIGNATURE_SECRET` invalidates
   previously signed report links.
 - Rotate on a schedule and whenever someone with access leaves.
+
+## Contractor team invites (0036)
+
+A contractor company's principal login (role `vendor`, linked via
+`contractors.profile_id`) can invite team members into **its own
+company only** from Contractor Portal → My Team (`/vendor/team`,
+API `/api/contractor-team`). There is no per-contractor organization:
+`organizations` is the iVIbeZ org, so a team invite is an
+`invitations` row with `contractor_id` set, `org_id` = the
+contractor's org, profile role forced to `vendor`, and scoped
+`contractor_team_role` (`team_member` | `team_lead` — a label only;
+only the principal manages invites). Accepting creates a
+`contractor_team_members` row, **not** a new contractor company, and
+lands on `/vendor/team`. Server API + the 0036 guard trigger enforce
+principal-only, own-company-only, and the role allowlist; invite
+emails are recorded in the Email Log. Run
+`supabase/migrations/0036_contractor_team_invites.sql` in ivibez-test
+first (parent may renumber/merge; do not edit 0035 for this).

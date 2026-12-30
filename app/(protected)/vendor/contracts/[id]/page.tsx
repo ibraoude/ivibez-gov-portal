@@ -1,8 +1,10 @@
 "use client";
 // Contractor contract detail — target of My Contracts list links.
-// Reads contracts_visible (0024): vendor_id = me OR contractor_id
-// linked to my profile. RLS/view is the authorization; a contract
-// not assigned to the signed-in contractor returns no row.
+// Reads contracts_visible (0024) scoped HERE to vendor_id = me OR
+// contractor_id = my contractor record (0037): being the client_id
+// on someone else's contract must never open it in the contractor
+// portal. Explicit safe columns only — no client email/ids,
+// proposal/request/CRM links or internal amounts.
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
@@ -34,10 +36,15 @@ function Detail({ id }: { id: string }) {
   useEffect(() => {
     (async () => {
       const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setState("missing"); return; }
+      const { data: own } = await supabase
+        .from("contractors").select("id").eq("profile_id", user.id).maybeSingle();
       const { data, error: err } = await supabase
         .from("contracts_visible")
-        .select("*")
+        .select("id,contract_number,title,description,contract_description,agreed_payout_amount,status,completion_status,payment_status,progress_percentage,period_start,period_end,location,entity_name,entity_type,gov_type,payment_terms,created_at")
         .eq("id", id)
+        .or(own ? `vendor_id.eq.${user.id},contractor_id.eq.${own.id}` : `vendor_id.eq.${user.id}`)
         .maybeSingle();
       if (err) { setError(err.message); setState("error"); return; }
       if (!data) { setState("missing"); return; }

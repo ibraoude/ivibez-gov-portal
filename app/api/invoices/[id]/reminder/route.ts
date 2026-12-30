@@ -12,6 +12,7 @@ import {
   UUID_RE,
 } from "@/lib/invoices/access";
 import { emailInvoiceLink } from "@/lib/invoices/email";
+import { emailIsContractor, profileIsContractor } from "@/lib/contractors/isolation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,6 +43,18 @@ export async function POST(
     }
     if (!invoice.billing_email) {
       return NextResponse.json({ error: "Invoice has no billing email" }, { status: 400 });
+    }
+
+    // Contractor isolation (0037): client invoices never go to a
+    // contractor billing identity.
+    if (
+      (await emailIsContractor(a.svc, invoice.billing_email)) ||
+      (invoice.client_profile_id && (await profileIsContractor(a.svc, invoice.client_profile_id)))
+    ) {
+      return NextResponse.json(
+        { error: "The billing recipient is a contractor. Client invoices are not sent to contractor logins." },
+        { status: 403 }
+      );
     }
 
     const { emailStatus, payUrl, expiresAt } = await emailInvoiceLink({

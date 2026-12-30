@@ -2,6 +2,12 @@
 
 // Client portal: own contracts, service requests, billing/payment status,
 // messages and documents, plus a request-service form.
+// CONTRACTOR ISOLATION (0037): vendor/contractor logins never use this
+// page — ClientShell redirects them to /contractor and the guard below
+// is defense-in-depth. There is deliberately NO proposals section here:
+// proposals are not shared through any portal (a client reviews a
+// proposal only via its signed link), so a contractor can never see
+// one through a dual client identity.
 // Scoping: contracts via contracts_visible by client_id = user only
 // (0034: final_amount/contractor cost/budget/profit are masked NULL
 // for clients — the client sees their quote/invoice amounts, never
@@ -13,6 +19,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   supabase, useProfile, input, btnGreen, card, Field,
   PageHeader, Stat, Badge, Empty, ErrorNote, money, fmtDate,
@@ -42,10 +49,6 @@ type Message = {
   message: string; status: string; created_at: string | null;
 };
 type Doc = { id: string; title: string; kind: string; url: string | null; created_at: string | null };
-type Proposal = {
-  id: string; title: string | null; status: string | null;
-  client_approval_status: string | null; created_at: string | null;
-};
 
 const escLike = (v: string) => v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 const httpUrl = (v: string | null | undefined) => (v && /^https?:\/\//i.test(v) ? v : null);
@@ -63,12 +66,16 @@ function stepIndex(r: ServiceRequest): number {
 
 export default function ClientPortalPage() {
   const { profile, loading } = useProfile();
+  const router = useRouter();
+  const isContractor = profile?.role === "vendor" || profile?.role === "contractor";
+  useEffect(() => {
+    if (isContractor) router.replace("/contractor");
+  }, [isContractor, router]);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
-  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [error, setError] = useState("");
@@ -81,7 +88,7 @@ export default function ClientPortalPage() {
   });
 
   const load = useCallback(async () => {
-    if (!profile) return;
+    if (!profile || profile.role === "vendor" || profile.role === "contractor") return;
     const contractQuery = supabase.from("contracts_visible")
       .select("id,contract_number,tracking_id,title,description,status,payment_status,progress_percentage,period_start,period_end,created_at")
       .eq("client_id", profile.id);
@@ -97,7 +104,7 @@ export default function ClientPortalPage() {
         : Promise.resolve({ data: [], error: null }),
       // Own messages by claimed profile link (0031 own-row RLS);
       // email match kept for rows RLS lets through pre-claim.
-      supabase.from("inbox_messages").select("*")
+      supabase.from("inbox_messages").select("id,subject,service,message,status,created_at")
         .eq("profile_id", profile.id)
         .order("created_at", { ascending: false }).limit(50),
     ]);
@@ -111,17 +118,10 @@ export default function ClientPortalPage() {
     // Messages: RLS may return none for client role today — empty state, no error banner.
     setMessages(m.error ? [] : (m.data ?? []));
 
-    // Proposals + shared documents claimed by email / linked to the
-    // account (signed-link parity: what the link showed, the portal
-    // shows). Proposals come from proposals_client_visible (0031):
-    // own rows only (profile id or email match, decided in the view),
-    // client-safe columns only — never notes/estimated/awarded value.
-    // The base proposals table has no client SELECT policy after 0031,
-    // so a direct PostgREST query cannot reach internal columns.
-    // Pre-0031 fallback: same safe columns off the base table (the old
-    // proposals_client_select policy still scopes rows there).
+    // Shared documents claimed by email / linked to the account
+    // (signed-link parity: what the link showed, the portal shows).
+    // No proposals are loaded here at all (0037 contractor isolation).
     {
-      const propCols = "id,title,status,client_approval_status,created_at";
       // 0031 document visibility columns, pre-migration fallback.
       // RLS enforces hidden rows never return; flag rechecked below,
       // storage-backed attachments open via the download route.
@@ -133,30 +133,12 @@ export default function ClientPortalPage() {
         if (r.error) r = await apply(supabase.from("client_documents").select(docColsLegacy));
         return r;
       };
-      const [propView, docsByClient, docsByEmail] = await Promise.all([
-        supabase.from("proposals_client_visible").select(propCols)
-          .order("created_at", { ascending: false }),
+      const [docsByClient, docsByEmail] = await Promise.all([
         docsQuery((q) => q.eq("client_id", profile.id)),
         profile.email
           ? docsQuery((q) => q.ilike("client_email", escLike(profile.email as string)))
           : Promise.resolve({ data: [], error: null }),
       ]);
-      const propMap = new Map<string, Proposal>();
-      if (!propView.error) {
-        for (const row of (propView.data ?? []) as Proposal[]) propMap.set(row.id, row);
-      } else if (/does not exist|schema cache|relation/i.test(propView.error.message)) {
-        const [byProfile, byEmail] = await Promise.all([
-          supabase.from("proposals").select(propCols).eq("client_profile_id", profile.id),
-          profile.email
-            ? supabase.from("proposals").select(propCols)
-                .ilike("client_email", escLike(profile.email))
-            : Promise.resolve({ data: [], error: null }),
-        ]);
-        for (const r of [byProfile, byEmail]) {
-          if (!r.error) for (const row of (r.data ?? []) as Proposal[]) propMap.set(row.id, row);
-        }
-      }
-      setProposals([...propMap.values()]);
       const sharedDocs: Doc[] = [];
       const seenDoc = new Set<string>();
       for (const r of [docsByClient, docsByEmail]) {
@@ -189,9 +171,9 @@ export default function ClientPortalPage() {
     const ids = ownContracts.map((x) => x.id);
     if (ids.length) {
       const [d1, d2] = await Promise.all([
-        supabase.from("contract_completion_documents").select("*").in("contract_id", ids)
+        supabase.from("contract_completion_documents").select("id,file_name,document_type,file_url,file_path,created_at").in("contract_id", ids)
           .order("created_at", { ascending: false }),
-        supabase.from("contract_deliverables").select("*").in("contract_id", ids)
+        supabase.from("contract_deliverables").select("id,description,file_path,created_at").in("contract_id", ids)
           .order("created_at", { ascending: false }),
       ]);
       const merged: Doc[] = [
@@ -270,6 +252,7 @@ export default function ClientPortalPage() {
   }
 
   if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
+  if (isContractor) return <p className="p-8 text-slate-500">Redirecting to your contractor portal…</p>;
   if (!profile) return <div className="w-full min-w-0"><Empty text="Sign in to see your client portal." /></div>;
 
   return (
@@ -383,22 +366,6 @@ export default function ClientPortalPage() {
                   })}
                 </ul>}
           </section>
-
-          {proposals.length > 0 && (
-            <section className={card} aria-labelledby="client-proposals">
-              <h2 id="client-proposals" className="font-bold text-[#0a1f44]">Proposals shared with you</h2>
-              <ul className="mt-4 space-y-3">
-                {proposals.map((p) => (
-                  <li key={p.id} className="flex flex-wrap items-center gap-2 rounded border border-slate-200 p-4">
-                    <span className="font-semibold text-[#0a1f44]">{p.title || "Proposal"}</span>
-                    {p.status && <Badge text={p.status} />}
-                    {p.client_approval_status && <Badge text={`client ${p.client_approval_status}`} />}
-                    <span className="ml-auto text-xs text-slate-500">{fmtDate(p.created_at)}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
 
           <section className={card} aria-labelledby="client-billing">
             <div className="flex flex-wrap items-center gap-2"><h2 id="client-billing" className="font-bold text-[#0a1f44]">Invoices &amp; payments</h2><Link href="/client/invoices" className="ml-auto text-sm text-emerald-700 underline">View &amp; pay invoices</Link></div>
