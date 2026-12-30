@@ -67,6 +67,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Client/staff isolation: never link a client (or staff/auditor)
+    // login to a contractor record — that would flip/dual-hat the
+    // account. The contractor needs their own login/email, or admin
+    // must deliberately change the account role first.
+    const { data: targetProfile } = await svc
+      .from("profiles").select("role").eq("id", userId).maybeSingle();
+    if (targetProfile && ["client", "manager", "member", "auditor"]
+      .includes(targetProfile.role ?? "")) {
+      return NextResponse.json(
+        { linked: false, error: `That email belongs to a ${targetProfile.role} account. A client/staff login cannot also be a contractor login — use a different email for the contractor, or change the account role deliberately first.` },
+        { status: 409 }
+      );
+    }
+
     const { data: other } = await svc
       .from("contractors").select("id, company_name").eq("profile_id", userId).maybeSingle();
     if (other && other.id !== contractor.id) {

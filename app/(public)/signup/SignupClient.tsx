@@ -83,6 +83,28 @@ const loginHref = inviteToken
   ? `/login?inviteToken=${encodeURIComponent(inviteToken)}`
   : "/login";
 
+// Account type: an explicit ?account_type=client|contractor wins, then
+// the returnTo portal (/client… vs /contractor… or /vendor…), then
+// client — the public signup links (request service, quote, services)
+// are client-facing, and contractors can switch with one tap below.
+// The choice is sent as account_type; /api/signup forwards only
+// "client" into auth metadata. A staff role can never be chosen here.
+type AccountType = "client" | "contractor";
+const queryAccountType = (
+  searchParams.get("account_type") ??
+  searchParams.get("accountType") ??
+  searchParams.get("type") ??
+  ""
+).trim().toLowerCase();
+const defaultAccountType: AccountType =
+  queryAccountType === "client" ? "client"
+  : queryAccountType === "contractor" || queryAccountType === "vendor"
+    ? "contractor"
+  : explicitReturnTo?.startsWith("/contractor") ||
+      explicitReturnTo?.startsWith("/vendor")
+    ? "contractor"
+    : "client";
+
 // Backup copy of the token: if the verification/login round-trip drops
 // the query string, LoginForm can still recover it from localStorage.
 useEffect(() => {
@@ -99,6 +121,7 @@ const [errors,setErrors] = useState<Errors>({});
 const [formError,setFormError] = useState("");
 const [notice,setNotice] = useState("");
 
+const [accountType,setAccountType] = useState<AccountType>(defaultAccountType);
 const [showPassword,setShowPassword] = useState(false);
 const [showConfirmPassword,setShowConfirmPassword] = useState(false);
 
@@ -279,7 +302,7 @@ if (inviteToken) {
 const res = await fetch("/api/signup",{
 method:"POST",
 headers:{ "Content-Type":"application/json" },
-body:JSON.stringify({ recaptchaToken,...formData, returnTo: effectiveReturnTo })
+body:JSON.stringify({ recaptchaToken,...formData, account_type: accountType, returnTo: effectiveReturnTo })
 });
 
 const data = await res.json().catch(()=>({}));
@@ -303,7 +326,7 @@ if(data?.verification_required){
 const baseNotice = data?.message || "Account created. Check your email and click the verification link to confirm your address before signing in.";
 setNotice(inviteToken
   ? `${baseNotice} Your invitation will be completed after you verify your email and log in — use the same email address the invitation was sent to.`
-  : baseNotice);
+  : `${baseNotice} You will land in your ${accountType === "client" ? "client" : "contractor"} portal.`);
 return;
 }
 
@@ -332,7 +355,7 @@ if (inviteAcceptPath) {
   router.push(inviteAcceptPath);
   return;
 }
-router.push(explicitReturnTo || "/dashboard");
+router.push(explicitReturnTo || (accountType === "client" ? "/client" : "/contractor"));
 
 }
 catch(err){
@@ -381,6 +404,44 @@ handleSignup();
 }}
 className="grid md:grid-cols-2 gap-6"
 >
+
+<fieldset className="md:col-span-2">
+<legend className="mb-2 text-sm font-medium">
+I am signing up as <span aria-hidden="true">*</span><span className="sr-only">(required)</span>
+</legend>
+<div className="grid gap-3 sm:grid-cols-2">
+{([
+  { value: "client", title: "Client",
+    detail: "Request service and track quotes, contracts, invoices and documents. No organization needed." },
+  { value: "contractor", title: "Contractor",
+    detail: "Work with iVIbeZ: assignments, documents, compliance and payouts." },
+] as const).map((option) => (
+  <label key={option.value}
+    className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${
+      accountType === option.value
+        ? "border-green-700 bg-emerald-50 dark:border-green-500 dark:bg-emerald-950"
+        : "border-gray-300 hover:border-gray-400 dark:border-slate-600"}`}>
+    <input
+      type="radio"
+      name="account_type"
+      value={option.value}
+      checked={accountType === option.value}
+      onChange={() => setAccountType(option.value)}
+      className="mt-1 h-4 w-4 shrink-0 accent-green-700"
+    />
+    <span>
+      <span className="block font-semibold">{option.title}</span>
+      <span className="block text-sm text-gray-600 dark:text-slate-300">{option.detail}</span>
+    </span>
+  </label>
+))}
+</div>
+{inviteToken && (
+<p className="mt-2 text-sm text-gray-600 dark:text-slate-300">
+Your invitation sets your final access when you accept it, whichever option you pick here.
+</p>
+)}
+</fieldset>
 
 <Input
 label="First Name"

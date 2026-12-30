@@ -77,6 +77,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Clients", href: "/clients", group: "CRM & Requests" },
       { label: "Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
@@ -99,6 +100,13 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
+      { label: "Client Agreements (MSA/SOW)", href: "/contracts/client-agreements", group: "Operations" },
+      { label: "Client Reviews", href: "/contracts/client-reviews", group: "Operations" },
+      { label: "Compliance", href: "/contractors/compliance", group: "People" },
+      { label: "Insurance & Bonding", href: "/insurance", group: "System" },
+      { label: "Time Tracking", href: "/settings/time-tracking", group: "System" },
+      { label: "Document Retention", href: "/settings/document-retention", group: "System" },
+      { label: "System Health & Backups", href: "/settings/system-health", group: "System" },
       { label: "Onboarding", href: "/dashboard/onboarding", group: "Overview" },
       { label: "Analytics", href: "/dashboard/analytics", group: "Overview" },
       { label: "Audit Logs", href: "/audit", group: "System" },
@@ -106,6 +114,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -133,6 +142,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Clients", href: "/clients", group: "CRM & Requests" },
       { label: "Referrals", href: "/referrals", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
@@ -154,12 +164,20 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Membership Requests", href: "/dashboard/membership-requests", group: "People" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
+      { label: "Client Agreements (MSA/SOW)", href: "/contracts/client-agreements", group: "Operations" },
+      { label: "Client Reviews", href: "/contracts/client-reviews", group: "Operations" },
+      { label: "Compliance", href: "/contractors/compliance", group: "People" },
+      { label: "Insurance & Bonding", href: "/insurance", group: "System" },
+      { label: "Time Tracking", href: "/settings/time-tracking", group: "System" },
+      { label: "Document Retention", href: "/settings/document-retention", group: "System" },
+      { label: "System Health & Backups", href: "/settings/system-health", group: "System" },
       { label: "Reports", href: "/reports", group: "Finance" },
       { label: "Organizations", href: "/settings/organizations", group: "System" },
       { label: "Review Contractor Applications", href: "/contractor-applications", group: "People" },
       { label: "Email Log", href: "/email-log", group: "System" },
       { label: "Team", href: "/team", group: "People" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -188,11 +206,15 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Inbox", href: "/inbox", group: "Overview" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Assigned Clients", href: "/clients", group: "CRM & Requests" },
       { label: "Seller Leads", href: "/dashboard#seller-leads", group: "CRM & Requests" },
       { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Proposals", href: "/proposals", group: "Operations" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Completion Reviews", href: "/contracts/completion-review", group: "Operations" },
+      { label: "Assigned Agreements", href: "/contracts/client-agreements", group: "Operations" },
+      { label: "Assigned Reviews", href: "/contracts/client-reviews", group: "Operations" },
+      { label: "Assigned Compliance", href: "/contractors/compliance", group: "People" },
       { label: "Assigned Contractors", href: "/contractors", group: "People" },
       { label: "Contractor Bidding", href: "/bid-opportunities", group: "Operations" },
       { label: "Reports", href: "/reports", group: "Finance" },
@@ -204,6 +226,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Approve Contractor Payouts", href: "/contracts/payment-approval", group: "Finance" },
       { label: "Timesheets", href: "/my-work#timesheet-approvals", group: "Finance" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -233,10 +256,13 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "My Work", href: "/my-work", group: "Finance" },
       { label: "Expenses", href: "/expenses", group: "Finance" },
       { label: "CRM", href: "/crm", group: "CRM & Requests" },
+      { label: "Assigned Clients", href: "/clients", group: "CRM & Requests" },
       { label: "Contracts", href: "/contracts", group: "Operations" },
       { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
       { label: "Assigned Referrals", href: "/referrals", group: "CRM & Requests" },
+      { label: "Clock In / Out", href: "/my-work/clock", group: "Finance" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -255,13 +281,26 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       uploadDocuments: false,
       viewPayments: true, // own payouts/invoices only (RLS own-id)
     },
+    // Client portal (2026-12-30): every section is a full-width
+    // /client/* page over own/company records only. No inbox,
+    // proposals, CRM or staff pages (clientPathAllowed below enforces
+    // the same boundary on direct URLs); no organization required —
+    // Company/Team are the optional shared workspace (0039).
     sidebar: [
-      { label: "Client Portal", href: "/client", group: "My Portal" },
+      { label: "Dashboard", href: "/client", group: "My Portal" },
+      { label: "My Requests", href: "/client/requests", group: "My Portal" },
+      { label: "My Quotes", href: "/client/quotes", group: "My Portal" },
+      { label: "My Contracts", href: "/client/contracts", group: "My Portal" },
       { label: "My Invoices", href: "/client/invoices", group: "My Portal" },
-      { label: "My Requests", href: "/requests", group: "CRM & Requests" },
-      { label: "My Referrals", href: "/referrals", group: "My Portal" },
+      { label: "My Documents", href: "/client/documents", group: "My Portal" },
+      { label: "Agreements", href: "/client/agreements", group: "My Portal" },
+      { label: "Reviews", href: "/client/reviews", group: "My Portal" },
+      { label: "My Referrals", href: "/client/referrals", group: "My Portal" },
+      { label: "My Company", href: "/client/company", group: "My Portal" },
+      { label: "My Team", href: "/client/team", group: "My Portal" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
-      { label: "My Profile", href: "/settings/profile", group: "People" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
+      { label: "My Profile", href: "/client/profile", group: "People" },
     ],
   },
 
@@ -284,6 +323,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Audit Logs", href: "/audit", group: "System" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -305,6 +345,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
     sidebar: [
       { label: "Dashboard", href: "/dashboard", group: "Overview" },
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   },
@@ -329,6 +370,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       { label: "My Team", href: "/vendor/team", group: "My Portal" },
       { label: "My Contracts", href: "/vendor/contracts", group: "My Portal" },
       { label: "My Payouts", href: "/vendor/payments", group: "My Portal" },
+      { label: "My Compliance", href: "/contractor/compliance", group: "My Portal" },
       { label: "My Referrals", href: "/referrals", group: "My Portal" },
       // Contractor isolation (0037): NO My Requests / Client Portal /
       // My Invoices for vendor — a contractor sees only their own
@@ -336,6 +378,7 @@ export const ROLE_CONFIG: Record<Role, RoleConfig> = {
       // requests, proposals, invoices, inbox or other contractors.
       // ClientShell enforces the same allowlist on direct URLs.
       { label: "Notifications", href: "/notifications", group: "Overview" },
+      { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
       { label: "My Profile", href: "/settings/profile", group: "People" },
     ],
   }
@@ -379,8 +422,91 @@ export function contractorPathAllowed(pathname: string): boolean {
     // Own referrals only (0035): /api/referrals/admin + RLS scope a
     // contractor to referrals they made; no one else's data.
     p === "/referrals" || p.startsWith("/referrals/") ||
-    p === "/settings/profile"
+    p === "/settings/profile" || p === "/settings/notifications"
   );
+}
+
+/** Client-isolated role. Mirrors lib/clients/isolation. */
+export function isClientRole(role: string | null | undefined): boolean {
+  return role === "client";
+}
+
+/**
+ * The ONLY protected paths a client login may open: their own portal
+ * (/client/* — requests, quotes, contracts, invoices, documents,
+ * agreements, reviews, company/team), their own service requests
+ * (RLS own-rows), own referrals, notifications and their own
+ * profile. Everything else — the admin Clients command center
+ * (/clients), /crm, /contractors, /contractor, /vendor, /inbox,
+ * /proposals, /quotes, /invoices (admin billing), /dashboard,
+ * /employees, /team, /payments, /reports, /bid-opportunities and
+ * every other staff/contractor page — redirects to /client in
+ * ClientShell before the page (and its queries) ever mounts. This
+ * is the mirror image of contractorPathAllowed: one login, one hat.
+ */
+export function clientPathAllowed(pathname: string): boolean {
+  const p = pathname.split("?")[0].split("#")[0];
+  return (
+    p === "/client" || p.startsWith("/client/") ||
+    // Own service requests only (RLS scopes rows to the client);
+    // /client/requests is the portal home for these.
+    p === "/requests" || p.startsWith("/requests/") ||
+    p === "/notifications" || p.startsWith("/notifications/") ||
+    // Own referrals only (0035), same as contractor.
+    p === "/referrals" || p.startsWith("/referrals/") ||
+    p === "/settings/profile" || p === "/settings/notifications"
+  );
+}
+
+/**
+ * Client notification allowlist (mirror of the contractor one): a
+ * client login may only be notified about their own requests,
+ * quotes, contracts/progress, invoices, documents, agreements,
+ * reviews and referrals. Contractor (assignments, payouts, bids,
+ * compliance, contractor documents/agreements), staff (timesheet,
+ * expense, membership, audit, retention, system health, insurance,
+ * inbox/CRM/seller-lead admin alerts) notifications are dropped for
+ * client recipients — in createNotifications (new rows) and on the
+ * Notifications page (old rows). Links must stay inside the client
+ * allowlist; a contract/invoice admin link is rewritten by the
+ * caller to the client portal, anything else outside is dropped.
+ */
+const CLIENT_NOTIF_RELATED = new Set([
+  "contract", "service_request", "client_quote", "quote", "proposal",
+  "invoice", "client_document", "document", "client_agreement",
+  "client_review", "referral", "referral_partner", "client_company",
+  "client_team_member",
+]);
+const CLIENT_NOTIF_LINK_OK = [
+  "/client", "/requests", "/notifications", "/settings/profile",
+  "/referral", "/referrals", "/access", "/quote", "/invoice",
+  "/client-agreement", "/review",
+];
+export function clientNotificationAllowed(n: {
+  relatedType?: string | null;
+  type?: string | null;
+  link?: string | null;
+  title?: string | null;
+  body?: string | null;
+}): boolean {
+  const related = (n.relatedType ?? "").toLowerCase();
+  const type = (n.type ?? "").toLowerCase();
+  const link = (n.link ?? "").toLowerCase();
+  if (
+    /^(contractor|bid_|vendor|timesheet|expense|membership|audit|document_retention|system|health|backup|insurance|compliance|inbox|crm|seller|website_lead|payment_approval|payout|time_clock|time_tracking|push)/.test(type)
+  ) return false;
+  if (related && !CLIENT_NOTIF_RELATED.has(related)) return false;
+  if (link && !CLIENT_NOTIF_LINK_OK.some((p) => link === p || link.startsWith(p + "/") || link.startsWith(p + "?") || link.startsWith(p + "#"))) {
+    // Admin contract/invoice/quote links are rewritten by the caller
+    // to /client (or /client/invoices); anything else outside the
+    // client portal (staff/contractor pages) is dropped.
+    if (!/^\/(contracts|invoices|quotes)(\/|$|\?|#)/.test(link)) return false;
+  }
+  if (!related) {
+    const text = `${n.title ?? ""} ${n.body ?? ""}`.toLowerCase();
+    if (/\b(contractor payout|bid opportunit|timesheet|expense report|membership request|audit log)\b/.test(text)) return false;
+  }
+  return true;
 }
 
 /**

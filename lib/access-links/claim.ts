@@ -18,6 +18,16 @@
 // default-signup case: it may still claim client records and be
 // promoted to client below (a real contractor always has a roster
 // row, team row or vendor invitation creating one first).
+//
+// CLIENT ISOLATION (mirror): an explicit client login (role
+// 'client', no contractor identity) claims ONLY client records —
+// never employees, contractor_applications or a contractors roster
+// link, even when those rows carry the same email. Claiming them
+// was how a client login could surface in the contractor portal /
+// employee records. Staff/auditor likewise never link a contractor
+// roster by email (manager/member would gain contractor-document
+// "own" access); only a plain vendor/viewer signup or an existing
+// contractor identity links the roster.
 import { escapeFilterValue } from "@/lib/security/validate";
 import { linkContractorByEmail } from "@/lib/contractors/link-login";
 import { createNotifications } from "@/lib/notifications/create";
@@ -161,19 +171,36 @@ export async function claimRecordsForUser(
   const staffOrAuditor =
     ["owner", "admin", "super_admin", "manager", "member", "auditor"]
       .includes(role ?? "");
-  // Contractor: application only. Staff/auditor: employee +
-  // application identity only. Everyone else: full client claim.
+  const explicitClient = role === "client" && !contractorIdentity;
+  // Contractor: application only. Staff: employee identity only
+  // (auditor: nothing). Explicit client: client records only — no
+  // employees / contractor_applications. Ambiguous vendor/viewer
+  // signup: full claim, identity rows decide promotion below.
   const IDENTITY_KEYS = contractorIdentity
     ? ["contractor_applications"]
-    : ["employees", "contractor_applications"];
+    : role === "auditor"
+      ? []
+      : ["employees"];
+  const CLIENT_KEYS = [
+    "invoices", "service_requests", "contracts", "proposals",
+    "client_documents", "crm_contacts", "inbox_messages",
+    "seller_leads", "contact_submissions", "gov_submissions",
+    "realestate_submissions",
+  ];
   const specs = contractorIdentity || staffOrAuditor
     ? CLAIMS.filter((spec) => IDENTITY_KEYS.includes(spec.key))
-    : CLAIMS;
+    : explicitClient
+      ? CLAIMS.filter((spec) => CLIENT_KEYS.includes(spec.key))
+      : CLAIMS;
   const results = await Promise.all(specs.map((spec) => claimTable(svc, spec, userId, email)));
   const claimed: Record<string, number> = {};
   CLAIMS.forEach((spec) => { claimed[spec.key] = 0; });
   specs.forEach((spec, i) => { claimed[spec.key] = results[i].count; });
-  claimed.contractors = await linkContractorByEmail(svc, userId, email);
+  // Roster link: contractor identity or ambiguous signup only.
+  // Never for an explicit client, staff or auditor login.
+  claimed.contractors = explicitClient || staffOrAuditor
+    ? 0
+    : await linkContractorByEmail(svc, userId, email);
 
   // Close the loop for rows claimed above (or earlier) that never got
   // their CRM link — e.g. a form row saved before 0031, or a CRM

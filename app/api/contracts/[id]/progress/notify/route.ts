@@ -256,6 +256,19 @@ export async function POST(
           console.error("[progress/notify] notifications insert:", error.message);
         } else {
           notificationsInserted += rows.length;
+          // Web-push fan-out (Part C): this route inserts notifications
+          // directly instead of via lib/notifications/create, so mirror
+          // the push here. Best-effort; no-op when VAPID unconfigured.
+          try {
+            const { sendPushToUsers } = await import("@/lib/push/send");
+            await sendPushToUsers(
+              svc,
+              rows.map((r) => r.user_id),
+              { title, body: bodyText, link, tag: "contract_progress" }
+            );
+          } catch (e) {
+            console.error("[progress/notify] push fan-out:", (e as Error).message);
+          }
         }
       } catch (e) {
         console.error("[progress/notify] notifications insert:", (e as Error).message);

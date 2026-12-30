@@ -8,6 +8,8 @@ import { sendRenderedEmail } from '@/lib/email/send';
 import { logAudit } from '@/lib/audit/log-audit';
 import { isUuid } from '@/lib/security/validate';
 import { generateInvitationToken, updateInvitationToken } from '@/lib/invitations/token';
+import { emailIsContractor } from '@/lib/contractors/isolation';
+import { emailIsClient } from '@/lib/clients/isolation';
 
 export const runtime = 'nodejs';
 
@@ -68,6 +70,16 @@ export async function POST(req: NextRequest,context: IdRouteContext) {
       const isPlatformAdmin = adminChecks.some((r) => r.data);
       if (!isPlatformAdmin && profile.org_id !== inv.org_id) {
         return NextResponse.json({ error: 'You can only resend invitations for your own organization' }, { status: 403 });
+      }
+
+      // Client/contractor isolation: never resend a client invite to
+      // a contractor email, or a vendor invite to a client email
+      // (mirrors invitations/create; accept guards are the backstop).
+      if (inv.role === 'client' && await emailIsContractor(supabase, inv.email)) {
+        return NextResponse.json({ error: 'That email belongs to a contractor login. Client invitations cannot go to contractor accounts.' }, { status: 409 });
+      }
+      if (inv.role === 'vendor' && await emailIsClient(supabase, inv.email)) {
+        return NextResponse.json({ error: 'That email belongs to a client login. Contractor invitations cannot go to client accounts.' }, { status: 409 });
       }
 
       // Only resend for pending/expired (not accepted/revoked)

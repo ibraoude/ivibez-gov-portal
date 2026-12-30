@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCallback, useEffect, useState } from "react";
-import { contractorPathAllowed, getSidebarLinks, isContractorRole, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
+import { clientPathAllowed, contractorPathAllowed, getSidebarLinks, isClientRole, isContractorRole, SIDEBAR_GROUP_ORDER, type Role, type SidebarGroup, type SidebarItem } from "@/lib/permissions/roles";
 import ThemeToggle from "@/components/ThemeToggle";
 import GlobalSearch from "@/app/components/backoffice/GlobalSearch";
 import { Avatar } from "@/app/components/backoffice/profile-photo";
@@ -32,11 +32,14 @@ const ROLE_LABEL: Record<Role, string> = {
 const EMPLOYEE_NAV: SidebarItem[] = [
   { label: "Dashboard", href: "/dashboard", group: "Overview" },
   { label: "My Work", href: "/my-work", group: "Finance" },
+  { label: "Clock In / Out", href: "/my-work/clock", group: "Finance" },
   { label: "Expenses", href: "/expenses", group: "Finance" },
   { label: "CRM", href: "/crm", group: "CRM & Requests" },
+  { label: "Assigned Clients", href: "/clients", group: "CRM & Requests" },
   { label: "Contracts", href: "/contracts", group: "Operations" },
   { label: "Service Requests", href: "/requests", group: "CRM & Requests" },
   { label: "Notifications", href: "/notifications", group: "Overview" },
+  { label: "Notification Settings", href: "/settings/notifications", group: "Overview" },
   { label: "My Profile", href: "/settings/profile", group: "People" },
 ];
 
@@ -137,6 +140,28 @@ export default function ClientShell({ children }: { children: React.ReactNode })
               roster = Boolean(team?.length);
             }
             if (roster) effective = "vendor";
+            else if (effective !== "client") {
+              // Client isolation (mirror of 0037): an active
+              // client-company team membership (0039) makes a plain
+              // viewer/vendor-default login a client — client nav +
+              // path allowlist below, never staff/contractor pages.
+              // Contractor roster above wins over a stale client
+              // identity; staff roles never reach this branch.
+              try {
+                const { data: cTeam } = await supabase
+                  .from("client_company_members").select("id")
+                  .eq("profile_id", data.user.id).eq("status", "active").limit(1);
+                let clientTeam = Boolean(cTeam?.length);
+                if (!clientTeam && loginEmail) {
+                  const { data: cByEmail } = await supabase
+                    .from("client_company_members").select("id")
+                    .ilike("email", loginEmail.replace(/[%_\\]/g, "\\$&"))
+                    .eq("status", "active").limit(1);
+                  clientTeam = Boolean(cByEmail?.length);
+                }
+                if (clientTeam) effective = "client";
+              } catch { /* pre-0039: role alone decides */ }
+            }
           } catch { /* pre-0016: role alone decides */ }
         }
         if (!cancelled) {
@@ -265,6 +290,18 @@ export default function ClientShell({ children }: { children: React.ReactNode })
     if (contractorBlocked) router.replace("/contractor");
   }, [contractorBlocked, router]);
 
+  // Client isolation (mirror of contractor 0037): direct URLs
+  // outside the client allowlist (admin Clients/CRM, contractors,
+  // vendor portal, inbox, proposals, admin quotes/invoices,
+  // dashboard, employees/team, payments, reports, bidding, staff
+  // settings) redirect to the client portal. Children are not
+  // rendered for a blocked path, so the page's queries never fire.
+  const clientBlocked =
+    !loading && isClientRole(role) && !clientPathAllowed(pathname);
+  useEffect(() => {
+    if (clientBlocked) router.replace("/client");
+  }, [clientBlocked, router]);
+
   if (loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 text-slate-500">
@@ -277,6 +314,9 @@ export default function ClientShell({ children }: { children: React.ReactNode })
   const nav = inEmployeeView ? EMPLOYEE_NAV : getSidebarLinks(role);
   const isActive = (href: string) => {
     const base = href.split("#")[0];
+    // Portal dashboards are exact-only, or they stay highlighted on
+    // every /client/* (or /contractor/*) subpage.
+    if (base === "/client" || base === "/contractor") return pathname === base;
     return pathname === base || pathname.startsWith(base + "/");
   };
   const groupedNav = SIDEBAR_GROUP_ORDER
@@ -284,7 +324,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
     .filter((g) => g.items.length > 0);
   const groupHasActive = (items: SidebarItem[]) => items.some((i) => isActive(i.href));
   const isGroupOpen = (group: SidebarGroup, items: SidebarItem[]) =>
-    openGroups[group] ?? (group === "Overview" || groupHasActive(items));
+    openGroups[group] ?? (group === "Overview" || group === "My Portal" || groupHasActive(items));
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 md:flex-row">
@@ -371,7 +411,7 @@ export default function ClientShell({ children }: { children: React.ReactNode })
         <div className="px-6 pb-4 pt-2 md:pt-0">
           {(fullName || role || email) && (
             <Link
-              href="/settings/profile"
+              href={role === "client" ? "/client/profile" : "/settings/profile"}
               className="mt-4 flex min-h-11 items-center gap-3 rounded-lg hover:bg-white/10"
               aria-label="Open my profile"
             >
@@ -523,6 +563,8 @@ export default function ClientShell({ children }: { children: React.ReactNode })
       <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         {contractorBlocked ? (
           <p className="text-sm text-slate-500">Redirecting to your contractor portal…</p>
+        ) : clientBlocked ? (
+          <p className="text-sm text-slate-500">Redirecting to your client portal…</p>
         ) : (
           children
         )}

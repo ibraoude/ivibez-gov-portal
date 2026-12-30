@@ -65,8 +65,12 @@ export async function GET(
     const callerEmail = (a.profile?.email ?? a.user.email ?? "")
       .trim()
       .toLowerCase();
+    // Own-client access only for client-like roles — an employee/
+    // manager/auditor recorded as the document's client must not
+    // gain it through the dual-identity clause (mirrors invoices).
     const isClient =
       !a.isContractor &&
+      !["member", "vendor", "contractor", "manager", "auditor"].includes(a.role ?? "client") &&
       doc.client_visible === true &&
       (doc.client_id === a.user.id ||
         (Boolean(callerEmail) &&

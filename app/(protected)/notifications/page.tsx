@@ -12,7 +12,8 @@ import Link from "next/link";
 import {
   supabase, useProfile, btnGhost, card, PageHeader, Badge, Empty, fmtDate,
 } from "@/app/components/backoffice/shared";
-import { contractorNotificationAllowed } from "@/lib/permissions/roles";
+import { clientNotificationAllowed, contractorNotificationAllowed } from "@/lib/permissions/roles";
+import PushNotificationsCard from "@/app/components/pwa/PushNotificationsCard";
 
 type Msg = {
   id: string; name: string; company: string | null; email: string;
@@ -87,6 +88,21 @@ export default function NotificationsPage() {
             isContractor = Boolean(byEmail?.length);
           }
         } catch { /* pre-0016 */ }
+      }
+      if (!staff && !isContractor && profile.role === "client") {
+        // Client isolation (mirror): old contractor/staff
+        // notifications must not surface for a client login.
+        rows = rows
+          .filter((n) => clientNotificationAllowed({
+            relatedType: n.related_type, type: n.type, link: n.link,
+            title: n.title, body: n.body,
+          }))
+          .map((n) => {
+            const link = (n.link ?? "").toLowerCase();
+            if (/^\/(contracts|quotes)(\/|$|\?|#)/.test(link)) return { ...n, link: "/client" };
+            if (/^\/invoices(\/|$|\?|#)/.test(link)) return { ...n, link: "/client/invoices" };
+            return n;
+          });
       }
       if (isContractor) {
         rows = rows
@@ -227,6 +243,7 @@ export default function NotificationsPage() {
   return (
     <div className="w-full min-w-0">
       <PageHeader title="Notifications" sub="Recent messages and the status of your invitations and applications." />
+      <PushNotificationsCard />
       {error && (
         <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}

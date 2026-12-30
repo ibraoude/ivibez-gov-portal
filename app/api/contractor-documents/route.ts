@@ -74,7 +74,11 @@ function accessLevel(a: InvoiceAccess, contractor: any): "admin" | "own" | null 
   if (a.isPlatformAdmin) return "admin";
   if (a.isOrgAdmin && contractor.org_id && contractor.org_id === a.organizationId)
     return "admin";
-  if (contractor.profile_id && contractor.profile_id === a.user.id) return "own";
+  // Client/staff isolation: "own" is a vendor/contractor login only.
+  // A client/member/manager login linked to the roster row by a
+  // legacy claim does not gain contractor documents (W-9/TIN).
+  if (contractor.profile_id && contractor.profile_id === a.user.id &&
+      ["vendor", "contractor"].includes(a.role ?? "")) return "own";
   return null;
 }
 

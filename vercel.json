@@ -1,1 +1,21 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","crons":[{"path":"/api/cron/invoice-reminders","schedule":"0 14 * * *"}]}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/api/cron/recurring-compliance",
+      "schedule": "0 13 * * *"
+    },
+    {
+      "path": "/api/cron/invoice-reminders",
+      "schedule": "0 14 * * *"
+    },
+    {
+      "path": "/api/cron/health-check",
+      "schedule": "30 12 * * *"
+    },
+    {
+      "path": "/api/cron/client-review-requests",
+      "schedule": "0 15 * * *"
+    }
+  ]
+}

@@ -264,22 +264,31 @@ export default function ContractProgress({
     return () => { cancelled = true; };
   }, [mode, contractId, supabase, scopeChanges]);
 
+  // Client mode is client-visible ONLY (0039): an update/milestone
+  // the contractor did not mark client-visible never renders, even
+  // if RLS let the row through; scope changes show once approved.
   const visibleUpdates = mode === "client"
-    ? updates.filter((u) => u.client_visible !== false)
+    ? updates.filter((u) => u.client_visible === true)
     : updates;
   const visibleMilestones = mode === "client"
-    ? milestones.filter((m) => m.client_visible !== false)
+    ? milestones.filter((m) => m.client_visible === true)
     : milestones;
+  const visibleScopeChanges = mode === "client"
+    ? scopeChanges.filter((x) => x.status === "approved")
+    : scopeChanges;
   const latestPct = visibleUpdates.find((u) => u.percent_complete != null)?.percent_complete ?? null;
   const photosByUpdate = useMemo(() => {
     const map = new Map<string, Photo[]>();
+    const visibleIds = mode === "client"
+      ? new Set(visibleUpdates.map((u) => u.id)) : null;
     for (const p of photos) {
+      if (visibleIds && !visibleIds.has(p.update_id)) continue;
       const list = map.get(p.update_id) ?? [];
       list.push(p);
       map.set(p.update_id, list);
     }
     return map;
-  }, [photos]);
+  }, [photos, mode, visibleUpdates]);
 
   function notify(kind: "update" | "scope_requested" | "scope_decided", recordId: string) {
     // Best-effort: never surface or block on a notify failure.
@@ -738,14 +747,14 @@ export default function ContractProgress({
                             Not client-visible
                           </span>
                         )}
-                        {u.author_name && (
+                        {mode !== "client" && u.author_name && (
                           <span className="text-xs text-slate-500 dark:text-slate-400">by {u.author_name}</span>
                         )}
                       </div>
                       {u.summary && (
                         <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-200">{u.summary}</p>
                       )}
-                      {(u.hours_worked != null || u.crew_count != null) && (
+                      {mode !== "client" && (u.hours_worked != null || u.crew_count != null) && (
                         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                           {[
                             u.hours_worked != null ? `${u.hours_worked} hrs worked` : null,
@@ -1009,13 +1018,13 @@ export default function ContractProgress({
               </form>
             )}
 
-            {scopeChanges.length === 0 ? (
+            {visibleScopeChanges.length === 0 ? (
               <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
                 No scope changes requested.
               </p>
             ) : (
               <ul className="mt-4 space-y-3" aria-label="Scope change requests">
-                {scopeChanges.map((sc) => {
+                {visibleScopeChanges.map((sc) => {
                   const status = (sc.status ?? "pending").toLowerCase();
                   const isPending = status === "pending";
                   return (
@@ -1024,7 +1033,7 @@ export default function ContractProgress({
                         <span className="font-medium text-[#0a1f44] dark:text-white">{sc.title}</span>
                         <StatusBadge status={status} />
                         <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">
-                          {[sc.requested_by_name ? `Requested by ${sc.requested_by_name}` : null,
+                          {[mode !== "client" && sc.requested_by_name ? `Requested by ${sc.requested_by_name}` : null,
                             fmtDate(sc.created_at)].filter(Boolean).join(" · ")}
                         </span>
                       </div>

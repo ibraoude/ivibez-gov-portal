@@ -305,7 +305,12 @@ export default function AwardKickoffPanel({
     setKickoff(kickoffRows);
     setKickoffMissing(kickoffGone);
     setScheduleMissing(isMissingTable(scheduleRes.error));
-    setSchedule(scheduleRes.error ? [] : ((scheduleRes.data ?? []) as Row[]));
+    // Unified schedule table (0033+0038): recurring-billing rows
+    // (recurring_id set) belong to the Billing panel, not the award
+    // schedule. Filter client-side so a pre-0038 database (no
+    // recurring_id column) still loads its award rows.
+    setSchedule(scheduleRes.error ? [] : ((scheduleRes.data ?? []) as Row[])
+      .filter((r) => r.recurring_id == null));
     setComplianceMissing(isMissingTable(complianceRes.error));
     setCompliance(complianceRes.error ? [] : ((complianceRes.data ?? []) as Row[]));
     setInvoices(invoiceRes.error ? [] : ((invoiceRes.data ?? []) as Row[]));

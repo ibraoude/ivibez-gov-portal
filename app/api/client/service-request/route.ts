@@ -85,6 +85,21 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
+    // Client-company viewer role (0039) is read-only: it cannot
+    // submit requests for the company. Degrades pre-0039.
+    try {
+      const { data: team } = await svc.from("client_company_members")
+        .select("team_role,role,status").eq("profile_id", user.id)
+        .eq("status", "active").limit(5);
+      const viewerOnly = (team ?? []).length > 0 && (team ?? []).every(
+        (m: any) => (m.team_role ?? m.role) === "viewer");
+      if (viewerOnly) {
+        return NextResponse.json(
+          { error: "Your client-company role is view-only. Ask your company admin to submit this request." },
+          { status: 403 }
+        );
+      }
+    } catch { /* pre-0039 */ }
     // Client's org when set; otherwise the operating org (the helper
     // resolves it) so inbox/CRM still file somewhere staff triage.
     let orgId: string | null = profile?.org_id ?? null;

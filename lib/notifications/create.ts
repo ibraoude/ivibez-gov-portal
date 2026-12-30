@@ -13,8 +13,15 @@
 // contract/assignments/payouts/documents/agreement. A contract
 // notification addressed to a contractor with a staff/client link
 // is rewritten to their vendor contract page.
-import { contractorNotificationAllowed } from "@/lib/permissions/roles";
+//
+// Client isolation (mirror): contractor/staff notifications
+// (assignments, payouts, bids, timesheets, expenses, membership,
+// audit/system, inbox/CRM admin alerts) are dropped for client
+// recipients; an admin contract/invoice/quote link addressed to a
+// client is rewritten to their client portal.
+import { clientNotificationAllowed, contractorNotificationAllowed } from "@/lib/permissions/roles";
 import { profileIsContractor } from "@/lib/contractors/isolation";
+import { profileIsClient } from "@/lib/clients/isolation";
 
 export interface NotificationInput {
   orgId?: string | null;
@@ -43,8 +50,22 @@ export async function createNotifications(
     const contractorFlags = await Promise.all(
       userIds.map((id) => profileIsContractor(svc, id))
     );
+    const clientFlags = await Promise.all(
+      userIds.map((id, i) => contractorFlags[i] ? Promise.resolve(false) : profileIsClient(svc, id))
+    );
     const linkByUser = new Map<string, string | null>();
     userIds = userIds.filter((id, i) => {
+      if (clientFlags[i]) {
+        const okClient = clientNotificationAllowed({
+          relatedType: input.relatedType, type: input.type,
+          link: input.link, title: input.title, body: input.body,
+        });
+        if (!okClient) return false;
+        const link = (input.link ?? "").toLowerCase();
+        if (/^\/(contracts|quotes)(\/|$|\?|#)/.test(link)) linkByUser.set(id, "/client");
+        else if (/^\/invoices(\/|$|\?|#)/.test(link)) linkByUser.set(id, "/client/invoices");
+        return true;
+      }
       if (!contractorFlags[i]) return true;
       const ok = contractorNotificationAllowed({
         relatedType: input.relatedType, type: input.type,
@@ -82,6 +103,25 @@ export async function createNotifications(
     if (error) {
       console.error("[notifications] insert failed:", error.message);
       return 0;
+    }
+    // Web-push fan-out (Part C PWA): best-effort, no-op when VAPID is
+    // unconfigured. Dynamic import keeps this module light for callers
+    // that never notify. Recipients/links here are already contractor-
+    // filtered above, so push inherits the same isolation.
+    try {
+      const { sendPushToUsers } = await import("@/lib/push/send");
+      await Promise.all(
+        userIds.map((id) =>
+          sendPushToUsers(svc, [id], {
+            title: input.title,
+            body: input.body ?? null,
+            link: linkByUser.get(id) ?? input.link ?? null,
+            tag: input.type ?? "ivibez-notification",
+          })
+        )
+      );
+    } catch (e) {
+      console.error("[notifications] push fan-out failed:", (e as Error).message);
     }
     return userIds.length;
   } catch (e) {
