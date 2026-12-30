@@ -18,12 +18,22 @@ export function relatedHref(
     case "membership_request": return "/dashboard/membership-requests";
     case "contractor_application": return "/contractor-applications";
     case "invoice": return "/invoices";
+    case "quote": return "/quotes";
     case "proposal": return "/proposals";
     case "crm_contact": return "/crm";
     case "inbox_message": return "/inbox";
     case "expense": return "/expenses";
     case "referral": return `/referrals/${relatedId}`;
     case "bid_opportunity": return `/bid-opportunities/${relatedId}`;
+    // Part A: client MSA/SOW + satisfaction reviews (admin tracking
+    // pages highlight the record from the query param).
+    case "client_agreement":
+      return `/contracts/client-agreements?agreementId=${relatedId}`;
+    case "client_review":
+      return `/contracts/client-reviews?reviewId=${relatedId}`;
+    case "client_review_request": return "/contracts/client-reviews";
+    // Part B: insurance tracker + compliance list are list pages.
+    case "insurance_policy": return "/insurance";
     default: return null;
   }
 }

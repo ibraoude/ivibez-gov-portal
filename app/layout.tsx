@@ -1,6 +1,6 @@
 
 // app/layout.tsx
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
@@ -10,8 +10,17 @@ import AuthHashRedirect from "./components/AuthHashRedirect";
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
+export const viewport: Viewport = {
+  themeColor: "#0a1f44",
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.ivibezsolutions.com"),
+  // PWA (Part C): installable + web-push. The service worker is only
+  // registered from the signed-in notifications UI on opt-in, never
+  // for public visitors, and it does no caching.
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "iVIbeZ", statusBarStyle: "default" },
   title: {
     default:
       "iVIbeZ Solutions LLC | Janitorial, Facility Support & Government Contracting",

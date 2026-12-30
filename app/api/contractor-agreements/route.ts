@@ -33,6 +33,7 @@ import { contractorAgreementSentEmail, siteBaseUrl } from "@/lib/email/templates
 import { sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isEmail, isUuid } from "@/lib/security/validate";
+import { emailIsClient } from "@/lib/clients/isolation";
 import { fillAgreementVariables } from "@/lib/agreement-pdf";
 import { agreementPdfAttachment } from "@/lib/agreement-attachment";
 import {
@@ -122,6 +123,18 @@ async function loadTemplate(svc: any, orgId: string | null) {
     .maybeSingle();
   if (error) throw new Error(migrationHint(error.message));
   return data ?? null;
+}
+
+/** Client isolation: a subcontractor signing link is never sent to
+ *  a client login address (mirror of client links vs contractors). */
+async function clientRecipientError(a: InvoiceAccess, contractor: any): Promise<NextResponse | null> {
+  if (contractor.email && await emailIsClient(a.svc, contractor.email)) {
+    return NextResponse.json(
+      { error: "That contractor email belongs to a client login. A client cannot also sign as a contractor — use a different email for the contractor record." },
+      { status: 409 }
+    );
+  }
+  return null;
 }
 
 async function issueAndEmail(
@@ -320,6 +333,8 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    const clientErr = await clientRecipientError(a, contractor);
+    if (clientErr) return clientErr;
     const prime = parsePrimeSignature(body);
     if ("error" in prime) {
       return NextResponse.json({ error: prime.error }, { status: 400 });
@@ -439,7 +454,9 @@ export async function PATCH(req: NextRequest) {
     // resend — legacy agreements sent before prime-sign-first must be
     // signed for iVIbeZ in this same request before re-emailing.
     if (!agreement.prime_signed_at) {
-      const prime = parsePrimeSignature(body);
+      const clientErr = await clientRecipientError(a, contractor);
+    if (clientErr) return clientErr;
+    const prime = parsePrimeSignature(body);
       if ("error" in prime) {
         return NextResponse.json({ error: prime.error }, { status: 400 });
       }
@@ -469,6 +486,8 @@ export async function PATCH(req: NextRequest) {
         { status: 400 }
       );
     }
+    const clientErr = await clientRecipientError(a, contractor);
+    if (clientErr) return clientErr;
     const { emailStatus, expiresAt } = await issueAndEmail(a, agreement, contractor);
     return NextResponse.json({ ok: true, status: "sent", emailStatus, expiresAt });
   } catch (e) {

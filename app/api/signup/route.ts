@@ -34,7 +34,28 @@ export async function POST(req: Request) {
       country,
       country_code,
       returnTo,
+      account_type,
+      accountType,
     } = body ?? {};
+
+    // Public signup can only ever create a client or a contractor
+    // (vendor) login. Only the exact value "client" is forwarded to
+    // auth metadata (0039 handle_new_user turns it into role 'client',
+    // org_id NULL); "contractor"/"vendor" keeps the vendor default.
+    // Staff/platform roles are never accepted from self-signup.
+    const rawAccountType = String(account_type ?? accountType ?? "")
+      .trim().toLowerCase();
+    if (
+      rawAccountType &&
+      !["client", "contractor", "vendor"].includes(rawAccountType)
+    ) {
+      return fail(
+        "Choose whether you are signing up as a client or a contractor.",
+        400, "account_type", "invalid_account_type"
+      );
+    }
+    const isClientSignup = rawAccountType === "client";
+    const signupRole = isClientSignup ? "client" : "vendor";
 
     /* ===============================
        BASIC VALIDATION
@@ -124,7 +145,11 @@ return fail("Security verification did not complete. Refresh the page and try ag
           country_code: capString(country_code, 10),
 
           company: null,
-          role: "vendor"
+          // 0039: account_type is forwarded ONLY for client signups;
+          // contractor signups carry no account_type and default to
+          // vendor in handle_new_user. Never a staff role either way.
+          ...(isClientSignup ? { account_type: "client" } : {}),
+          role: signupRole
         }
       });
 
@@ -149,7 +174,7 @@ return fail("Security verification did not complete. Refresh the page and try ag
       {
         id: userId,
         email: String(email).toLowerCase(),
-        role: "vendor",
+        role: signupRole,
         first_name: capString(first_name, 100),
         last_name: capString(last_name, 100),
         phone: capString(phone, 40),
@@ -167,6 +192,24 @@ return fail("Security verification did not complete. Refresh the page and try ag
       console.error("PROFILE CREATE ERROR:", profileErr);
       await supabase.auth.admin.deleteUser(userId).catch(() => {});
 return fail("Your account could not be finished. Please try again.", 500, undefined, "profile_failed");
+    }
+
+    // Reconcile the profile role with the chosen account type. The
+    // upsert above is ignoreDuplicates, so when the DB trigger created
+    // the row first (pre-0039 triggers always create 'vendor') it wins
+    // and a client signup would land in the contractor portal. Service
+    // role only, org-less low roles only — this can never grant staff
+    // access or move the account into an organization.
+    const { error: roleErr } = await supabase
+      .from("profiles")
+      .update({ role: signupRole })
+      .eq("id", userId)
+      .is("org_id", null)
+      .in("role", ["client", "vendor", "viewer"]);
+    if (roleErr) {
+      console.error("PROFILE ROLE RECONCILE ERROR:", roleErr);
+      await supabase.auth.admin.deleteUser(userId).catch(() => {});
+      return fail("Your account could not be finished. Please try again.", 500, undefined, "profile_failed");
     }
 
     /* ===============================
@@ -263,6 +306,7 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
         captcha_score: captcha.score,
         captcha_action: captcha.action,
         email_verification_status: emailStatus,
+        account_type: isClientSignup ? "client" : "contractor",
       },
     });
 
@@ -270,6 +314,8 @@ return fail("Your account could not be finished. Please try again.", 500, undefi
       {
         success: true,
         user_id: userId,
+        account_type: isClientSignup ? "client" : "contractor",
+        landing: isClientSignup ? "/client" : "/contractor",
         verification_required: true,
         email_status: emailStatus,
         message:

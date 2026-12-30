@@ -37,6 +37,14 @@
 // separate contractor company. They land on /vendor/team. A login that
 // is already a contractor principal, or an active team member of a
 // different company, cannot accept a team invite.
+//
+// Client TEAM invites (0039, invitations.client_company_id set) mirror
+// that: the invitee joins the inviting client company with the scoped
+// client_team_role (client_company_members row, profile role "client",
+// org_id unchanged — a client needs no organization and no org
+// membership is created). Guards mirror accept_client_company_
+// invitation(): staff/contractor-linked logins and active members of
+// another client company cannot accept; they land on /client/team.
 import { createUserClient } from "@/lib/supabase/user";
 import { logAudit } from "@/lib/audit/log-audit";
 import {
@@ -61,7 +69,7 @@ export type InvitationRow = {
   id: string;
   email: string;
   role: string | null;
-  org_id: string;
+  org_id: string | null;
   expires_at: string | null;
   accepted_at: string | null;
   revoked_at: string | null;
@@ -71,6 +79,11 @@ export type InvitationRow = {
   // role. Null/absent on ordinary org invitations (and pre-0036).
   contractor_id?: string | null;
   contractor_team_role?: string | null;
+  // 0039 client team invite: client company being joined + scoped
+  // team role. org_id may be NULL for these (company org, staff
+  // scoping only). Null/absent on ordinary invitations (pre-0039).
+  client_company_id?: string | null;
+  client_team_role?: string | null;
   invited_by?: string | null;
   // Exact stored token values, selected only so a failed apply can roll
   // the claim back faithfully. Never returned to clients or logged.
@@ -135,6 +148,8 @@ const INVITATION_OPTIONAL_COLUMNS = [
   "invitee_name",
   "contractor_id",
   "contractor_team_role",
+  "client_company_id",
+  "client_team_role",
 ];
 
 /**
@@ -156,6 +171,8 @@ export async function lookupInvitationForAccept(supabase: any, token: string) {
               invitee_name: null,
               contractor_id: null,
               contractor_team_role: null,
+              client_company_id: null,
+              client_team_role: null,
               ...result.data,
             }
           : null,
@@ -204,6 +221,8 @@ export async function findPendingInvitationByEmail(supabase: any, email: string)
               invitee_name: null,
               contractor_id: null,
               contractor_team_role: null,
+              client_company_id: null,
+              client_team_role: null,
               token_hash: null,
               ...data,
             }
@@ -459,6 +478,103 @@ async function ensureTeamMembership(
   return { id: null, error: error ?? new Error("team membership insert failed") };
 }
 
+const CLIENT_TEAM_ROLES = ["team_lead", "team_member", "billing", "viewer"];
+
+/**
+ * Activate a client-team invitee's membership (0039), mirroring
+ * accept_client_company_invitation(): the pending member row created
+ * by invite_client_team_member() (matched by invitation id, else by
+ * email in that company) becomes active with this login; a missing
+ * row is inserted. An already-active row for this company keeps its
+ * role (idempotent repair). Profile role/org are handled by the
+ * caller (role -> "client", org unchanged).
+ */
+async function ensureClientTeamMembership(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  inv: InvitationRow,
+  user: { id: string; email: string }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<{ id: string; error: null } | { id: null; error: any }> {
+  const teamRole = CLIENT_TEAM_ROLES.includes(inv.client_team_role ?? "")
+    ? inv.client_team_role!
+    : "team_member";
+  const now = new Date().toISOString();
+
+  const memberCols = "id, status, team_role, joined_at";
+  const [byInvite, byEmail] = await Promise.all([
+    supabase
+      .from("client_company_members")
+      .select(memberCols)
+      .eq("client_company_id", inv.client_company_id)
+      .eq("invitation_id", inv.id)
+      .in("status", ["invited", "active"])
+      .limit(5),
+    supabase
+      .from("client_company_members")
+      .select(memberCols)
+      .eq("client_company_id", inv.client_company_id)
+      .ilike("email", escLike(user.email.trim()))
+      .in("status", ["invited", "active"])
+      .limit(5),
+  ]);
+  const rowsErr = byInvite.error || byEmail.error;
+  if (rowsErr) return { id: null, error: rowsErr };
+  const rows = [...(byInvite.data ?? []), ...(byEmail.data ?? [])];
+  const existing =
+    rows.find((r: { status: string }) => r.status === "active") ??
+    rows[0] ??
+    null;
+
+  if (existing) {
+    const { data: updated, error } = await supabase
+      .from("client_company_members")
+      .update({
+        profile_id: user.id,
+        status: "active",
+        team_role: existing.status === "active" ? existing.team_role : teamRole,
+        invitation_id: inv.id,
+        joined_at: existing.joined_at ?? now,
+        updated_at: now,
+      })
+      .eq("id", existing.id)
+      .select("id")
+      .maybeSingle();
+    if (error) return { id: null, error };
+    if (updated) return { id: updated.id, error: null };
+    return { id: null, error: new Error("client team membership not found to activate") };
+  }
+
+  const { data: inserted, error } = await supabase
+    .from("client_company_members")
+    .insert({
+      client_company_id: inv.client_company_id,
+      org_id: inv.org_id,
+      profile_id: user.id,
+      email: user.email.trim().toLowerCase(),
+      display_name: clean(inv.invitee_name),
+      team_role: teamRole,
+      status: "active",
+      invited_by: inv.invited_by ?? null,
+      invitation_id: inv.id,
+      joined_at: now,
+    })
+    .select("id")
+    .single();
+  if (!error && inserted) return { id: inserted.id, error: null };
+  if (error?.code === "23505") {
+    const retry = await supabase
+      .from("client_company_members")
+      .select("id")
+      .eq("profile_id", user.id)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (!retry.error && retry.data) return { id: retry.data.id, error: null };
+  }
+  return { id: null, error: error ?? new Error("client team membership insert failed") };
+}
+
 /**
  * Create or link the employees record for a staff invitee
  * (member/manager/admin), mirroring ensureContractorRecord for
@@ -577,11 +693,17 @@ export async function applyInvitation({
   // this at write time) — a team invite can never grant staff/client/
   // admin access.
   const isTeamInvite = Boolean(inv.contractor_id);
+  // Client team invite (0039): profile role is forced to "client" no
+  // matter what the row says (the 0039 guard trigger enforces the same
+  // at write time) — it can never grant staff/contractor access.
+  const isClientTeamInvite = Boolean(inv.client_company_id);
   const role = isTeamInvite
     ? "vendor"
-    : ACCEPTABLE_ROLES.includes(inv.role ?? "")
-      ? inv.role!
-      : "viewer";
+    : isClientTeamInvite
+      ? "client"
+      : ACCEPTABLE_ROLES.includes(inv.role ?? "")
+        ? inv.role!
+        : "viewer";
 
   // No-downgrade / no-move guard, checked BEFORE claiming so a rejected
   // apply does not burn the invitation.
@@ -657,8 +779,92 @@ export async function applyInvitation({
     }
   }
 
+  if (isClientTeamInvite) {
+    // Mirror accept_client_company_invitation() guards BEFORE claiming
+    // so a rejected apply does not burn the invitation: company still
+    // active, invitee is a client-side login (client/viewer/vendor,
+    // never staff), not contractor-linked, not an active member of a
+    // different client company, and profile org is NULL or the
+    // company org (0039 member guard).
+    if (!["client", "viewer", "vendor"].includes(String(profile.role ?? "viewer"))) {
+      return fail(
+        409,
+        "This account cannot join a client team. Sign in with a client account, or ask iVIbeZ admin.",
+        "already_member"
+      );
+    }
+    const [company, asContractor, contractorTeam, clientTeam] = await Promise.all([
+      supabase
+        .from("client_companies")
+        .select("id, org_id, status")
+        .eq("id", inv.client_company_id)
+        .maybeSingle(),
+      supabase
+        .from("contractors")
+        .select("id")
+        .eq("profile_id", user.id)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("contractor_team_members")
+        .select("id")
+        .eq("profile_id", user.id)
+        .eq("status", "active")
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("client_company_members")
+        .select("id, client_company_id")
+        .eq("profile_id", user.id)
+        .eq("status", "active")
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    const guardErr =
+      company.error || asContractor.error || contractorTeam.error || clientTeam.error;
+    if (guardErr) {
+      console.error(
+        "[invitations/apply] client team invite guard lookup failed:",
+        guardErr.message
+      );
+      return fail(500, "Server error", "server");
+    }
+    if (!company.data || company.data.status !== "active") {
+      return fail(
+        409,
+        "This team invitation is no longer valid. Ask the company to send a new one.",
+        "already_member"
+      );
+    }
+    if (asContractor.data || contractorTeam.data) {
+      return fail(
+        409,
+        "A contractor login cannot join a client team.",
+        "already_member"
+      );
+    }
+    if (clientTeam.data && clientTeam.data.client_company_id !== inv.client_company_id) {
+      return fail(
+        409,
+        "You already belong to a client company, so you cannot join another one.",
+        "already_member"
+      );
+    }
+    if (profile.org_id && profile.org_id !== company.data.org_id) {
+      return fail(
+        409,
+        "This account is attached to a different organization and cannot join this client team. Ask iVIbeZ admin.",
+        "already_member"
+      );
+    }
+  }
+
   let alreadyAttached = false;
-  if (profile.org_id) {
+  if (isClientTeamInvite) {
+    // No org attach for client team invites: only the role flips to
+    // "client" (org_id stays exactly as it is, usually NULL).
+    alreadyAttached = profile.role === "client";
+  } else if (profile.org_id) {
     const existingRank = ROLE_RANK[String(profile.role ?? "")] ?? 0;
     const invitedRank = ROLE_RANK[role] ?? 0;
     const sameOrg = profile.org_id === inv.org_id;
@@ -758,7 +964,12 @@ export async function applyInvitation({
   if (!alreadyAttached) {
     const { data: updatedProfile, error: profileErr } = await supabase
       .from("profiles")
-      .update({ org_id: inv.org_id, role, updated_at: new Date().toISOString() })
+      .update({
+        // Client team invite: role only — never attach to an org.
+        ...(isClientTeamInvite ? {} : { org_id: inv.org_id }),
+        role,
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", user.id)
       .select("id")
       .maybeSingle();
@@ -811,6 +1022,18 @@ export async function applyInvitation({
     contractorId = ensured.id;
   }
 
+  if (isClientTeamInvite) {
+    const ensuredClientTeam = await ensureClientTeamMembership(supabase, inv, user);
+    if (ensuredClientTeam.error || !ensuredClientTeam.id) {
+      console.error(
+        "[invitations/apply] client team membership failed:",
+        ensuredClientTeam.error?.message ?? "unknown error"
+      );
+      await rollback();
+      return fail(500, "Server error", "server");
+    }
+  }
+
   await logAudit({
     supabase,
     org_id: inv.org_id,
@@ -826,6 +1049,12 @@ export async function applyInvitation({
       ...(isTeamInvite
         ? { contractor_team_role: inv.contractor_team_role ?? "team_member" }
         : {}),
+      ...(isClientTeamInvite
+        ? {
+            client_company_id: inv.client_company_id,
+            client_team_role: inv.client_team_role ?? "team_member",
+          }
+        : {}),
     },
   });
 
@@ -835,7 +1064,11 @@ export async function applyInvitation({
     // Team members land on their company's team page inside the
     // contractor portal (their login has no contractors row of its
     // own for /contractor to resolve — see 0036 header).
-    landing: isTeamInvite ? "/vendor/team" : landingForRole(role),
+    landing: isTeamInvite
+      ? "/vendor/team"
+      : isClientTeamInvite
+        ? "/client/team"
+        : landingForRole(role),
     contractorId,
     alreadyAttached,
   };

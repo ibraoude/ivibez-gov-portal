@@ -127,6 +127,159 @@ export type Database = {
           },
         ]
       }
+      // 0039 client system (hand-added; regenerate types after applying
+      // 0039 in Supabase). Client company profile is optional; members
+      // carry scoped roles principal/team_lead/team_member/billing/viewer.
+      client_companies: {
+        Row: {
+          address_line1: string | null
+          address_line2: string | null
+          archived_at: string | null
+          billing_address: string | null
+          billing_email: string | null
+          billing_name: string | null
+          cage_code: string | null
+          city: string | null
+          country: string | null
+          created_at: string
+          created_by: string | null
+          crm_contact_id: string | null
+          dba: string | null
+          email: string | null
+          entity_type: string | null
+          id: string
+          industry: string | null
+          legal_name: string | null
+          logo_url: string | null
+          name: string
+          org_id: string | null
+          phone: string | null
+          postal_code: string | null
+          principal_profile_id: string | null
+          state: string | null
+          status: string
+          uei: string | null
+          updated_at: string
+          website: string | null
+        }
+        Insert: {
+          address_line1?: string | null
+          address_line2?: string | null
+          archived_at?: string | null
+          billing_address?: string | null
+          billing_email?: string | null
+          billing_name?: string | null
+          cage_code?: string | null
+          city?: string | null
+          country?: string | null
+          created_at?: string
+          created_by?: string | null
+          crm_contact_id?: string | null
+          dba?: string | null
+          email?: string | null
+          entity_type?: string | null
+          id?: string
+          industry?: string | null
+          legal_name?: string | null
+          logo_url?: string | null
+          name: string
+          org_id?: string | null
+          phone?: string | null
+          postal_code?: string | null
+          principal_profile_id?: string | null
+          state?: string | null
+          status?: string
+          uei?: string | null
+          updated_at?: string
+          website?: string | null
+        }
+        Update: {
+          address_line1?: string | null
+          address_line2?: string | null
+          archived_at?: string | null
+          billing_address?: string | null
+          billing_email?: string | null
+          billing_name?: string | null
+          cage_code?: string | null
+          city?: string | null
+          country?: string | null
+          created_at?: string
+          created_by?: string | null
+          crm_contact_id?: string | null
+          dba?: string | null
+          email?: string | null
+          entity_type?: string | null
+          id?: string
+          industry?: string | null
+          legal_name?: string | null
+          logo_url?: string | null
+          name?: string
+          org_id?: string | null
+          phone?: string | null
+          postal_code?: string | null
+          principal_profile_id?: string | null
+          state?: string | null
+          status?: string
+          uei?: string | null
+          updated_at?: string
+          website?: string | null
+        }
+        Relationships: []
+      }
+      client_company_members: {
+        Row: {
+          client_company_id: string
+          created_at: string
+          display_name: string | null
+          email: string
+          id: string
+          invitation_id: string | null
+          invited_by: string | null
+          joined_at: string | null
+          org_id: string | null
+          profile_id: string | null
+          removed_at: string | null
+          removed_by: string | null
+          status: string
+          team_role: string
+          updated_at: string
+        }
+        Insert: {
+          client_company_id: string
+          created_at?: string
+          display_name?: string | null
+          email: string
+          id?: string
+          invitation_id?: string | null
+          invited_by?: string | null
+          joined_at?: string | null
+          org_id?: string | null
+          profile_id?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          status?: string
+          team_role?: string
+          updated_at?: string
+        }
+        Update: {
+          client_company_id?: string
+          created_at?: string
+          display_name?: string | null
+          email?: string
+          id?: string
+          invitation_id?: string | null
+          invited_by?: string | null
+          joined_at?: string | null
+          org_id?: string | null
+          profile_id?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          status?: string
+          team_role?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       contact_submissions: {
         Row: {
           created_at: string | null
@@ -719,7 +872,9 @@ export type Database = {
           approved_for_payment: boolean
           awarded_at: string | null
           awarded_by: string | null
+          client_company_id: string | null
           client_id: string | null
+          client_user_id: string | null
           completion_status: string | null
           contract_description: string | null
           contract_number: string
@@ -767,7 +922,9 @@ export type Database = {
           approved_for_payment?: boolean
           awarded_at?: string | null
           awarded_by?: string | null
+          client_company_id?: string | null
           client_id?: string | null
+          client_user_id?: string | null
           completion_status?: string | null
           contract_description?: string | null
           contract_number?: string | null
@@ -815,7 +972,9 @@ export type Database = {
           approved_for_payment?: boolean
           awarded_at?: string | null
           awarded_by?: string | null
+          client_company_id?: string | null
           client_id?: string | null
+          client_user_id?: string | null
           completion_status?: string | null
           contract_description?: string | null
           contract_number?: string
@@ -989,9 +1148,14 @@ export type Database = {
         }
         Relationships: []
       }
+      // 0039: invitations.org_id is nullable in DB for client-company
+      // invites only; typed string here until types are regenerated so
+      // existing org-invite code keeps compiling.
       invitations: {
         Row: {
           accepted_at: string | null
+          client_company_id: string | null
+          client_team_role: string | null
           created_at: string | null
           email: string
           expires_at: string | null
@@ -1008,6 +1172,8 @@ export type Database = {
         }
         Insert: {
           accepted_at?: string | null
+          client_company_id?: string | null
+          client_team_role?: string | null
           created_at?: string | null
           email: string
           expires_at?: string | null
@@ -1024,6 +1190,8 @@ export type Database = {
         }
         Update: {
           accepted_at?: string | null
+          client_company_id?: string | null
+          client_team_role?: string | null
           created_at?: string | null
           email?: string
           expires_at?: string | null
@@ -1609,6 +1777,7 @@ export type Database = {
         Row: {
           admin_status: string | null
           awarded: boolean | null
+          client_company_id: string | null
           client_id: string | null
           created_at: string
           description: string | null
@@ -1627,6 +1796,7 @@ export type Database = {
         Insert: {
           admin_status?: string | null
           awarded?: boolean | null
+          client_company_id?: string | null
           client_id?: string | null
           created_at?: string
           description?: string | null
@@ -1645,6 +1815,7 @@ export type Database = {
         Update: {
           admin_status?: string | null
           awarded?: boolean | null
+          client_company_id?: string | null
           client_id?: string | null
           created_at?: string
           description?: string | null
@@ -1720,6 +1891,74 @@ export type Database = {
       }
     }
     Functions: {
+      // 0039 client system RPCs/helpers (hand-added).
+      accept_client_company_invitation: {
+        Args: { p_invitation_id?: string; p_token?: string }
+        Returns: Database["public"]["Tables"]["client_company_members"]["Row"]
+      }
+      claim_client_account: { Args: never; Returns: string }
+      client_can: {
+        Args: { p_capability: string; p_company_id: string }
+        Returns: boolean
+      }
+      client_company_role: {
+        Args: { p_company_id: string }
+        Returns: string
+      }
+      create_client_company: {
+        Args: {
+          p_address_line1?: string
+          p_billing_email?: string
+          p_city?: string
+          p_country?: string
+          p_email?: string
+          p_entity_type?: string
+          p_legal_name?: string
+          p_name: string
+          p_org_id?: string
+          p_phone?: string
+          p_postal_code?: string
+          p_state?: string
+          p_website?: string
+        }
+        Returns: Database["public"]["Tables"]["client_companies"]["Row"]
+      }
+      invite_client_team_member: {
+        Args: {
+          p_company_id: string
+          p_display_name?: string
+          p_email: string
+          p_team_role?: string
+        }
+        Returns: {
+          expires_at: string
+          invitation_id: string
+          member_id: string
+          token: string
+        }[]
+      }
+      is_client_login: { Args: never; Returns: boolean }
+      link_client_company_records: {
+        Args: { p_company_id: string }
+        Returns: Json
+      }
+      my_client_company_id: { Args: never; Returns: string }
+      my_client_membership: {
+        Args: never
+        Returns: {
+          client_company_id: string
+          member_id: string
+          team_role: string
+        }[]
+      }
+      remove_client_team_member: {
+        Args: { p_member_id: string }
+        Returns: Database["public"]["Tables"]["client_company_members"]["Row"]
+      }
+      set_client_team_member_role: {
+        Args: { p_member_id: string; p_team_role: string }
+        Returns: Database["public"]["Tables"]["client_company_members"]["Row"]
+      }
       current_org_id: { Args: never; Returns: string }
       current_role: { Args: never; Returns: string }
       custom_access_token_hook: { Args: { event: Json }; Returns: Json }

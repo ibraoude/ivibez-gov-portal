@@ -68,9 +68,15 @@ export default function PostWinCounts({ canSeeValues }: { canSeeValues: boolean 
         specs.map(async (s) => {
           const { data, error } = await supabase.from(s.table).select("*").limit(500);
           if (error) return null; // pre-0033 / no access: card omitted silently
+          // Unified schedule table: count award-planned rows only
+          // (recurring-billing rows have recurring_id set; pre-0038
+          // rows have no such column and count as award rows).
+          const rows = s.key === "schedule"
+            ? ((data ?? []) as Row[]).filter((r) => r.recurring_id == null)
+            : (data ?? []);
           return {
             key: s.key, label: s.label, icon: s.icon, window: `next ${s.days} days`,
-            ...summarize((data ?? []) as Row[], s.days),
+            ...summarize(rows as Row[], s.days),
           } satisfies Card;
         }),
       );

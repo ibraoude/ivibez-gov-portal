@@ -33,6 +33,7 @@ import {
 import { ADMIN_EMAIL, sendRenderedEmail } from "@/lib/email/send";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { capString, isUuid } from "@/lib/security/validate";
+import { emailIsClient } from "@/lib/clients/isolation";
 import { agreementPdfAttachment } from "@/lib/agreement-attachment";
 import {
   agreementPdfInputFor,
@@ -127,7 +128,11 @@ export async function POST(req: NextRequest) {
         .select("id,profile_id")
         .eq("id", data.contractor_id)
         .maybeSingle();
-      if (!contractor || contractor.profile_id !== auth.access.user.id) {
+      // Client isolation: only a vendor/contractor login may sign
+      // in-portal — a client/staff login linked to the roster row
+      // by a legacy claim does not gain the contractor agreement.
+      if (!contractor || contractor.profile_id !== auth.access.user.id ||
+          !["vendor", "contractor"].includes(auth.access.role ?? "")) {
         return NextResponse.json({ error: "Agreement not found" }, { status: 404 });
       }
       agreement = data;
@@ -140,6 +145,11 @@ export async function POST(req: NextRequest) {
       .select("id,org_id,company_name,contact_name,email,phone,trade")
       .eq("id", agreement.contractor_id)
       .maybeSingle();
+    // Client isolation: a signing link issued before the recipient
+    // became (or was recognised as) a client login stops resolving.
+    if (token && await emailIsClient(svc, agreement.recipient_email ?? contractor?.email)) {
+      return NextResponse.json({ error: GENERIC_INVALID }, { status: 404 });
+    }
     const publicView = {
       id: agreement.id,
       title: agreement.title,

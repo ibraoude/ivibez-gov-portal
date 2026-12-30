@@ -22335,3 +22335,5725 @@ create policy bid_attachments_storage_delete on storage.objects
 --   select public.award_contractor_bid('<bid-id>');
 -- End of 0037_contractor_bidding.sql
 -- ============================================================================
+
+-- ===== 0038_gaps_batch (appended) =====
+-- 0038_gaps_batch.sql — iVIbeZ gaps: MSA/SOW e-sign, reviews, recurring billing, compliance/insurance, time clock, retention, push, health/backups
+-- Run in ivibez-test FIRST. Idempotent. Depends on 0017/0020/0021/0032/0033/0034/0035/0037.
+-- CORRECTION (2026-12-30): section B.2 reconciles contract_invoice_schedule
+-- with the table 0033 already created (original run failed 42703:
+-- column "scheduled_date" does not exist). Re-run this WHOLE corrected
+-- file; no cleanup/drop needed, earlier sections are idempotent.
+
+-- ===== A: client MSA/SOW + reviews =====
+-- ============================================================================
+-- Part A (gaps batch): Client MSA/SOW e-sign + client satisfaction/review.
+-- FRAGMENT for parent to append into the next migration (0038+). Idempotent:
+-- safe to re-run. Run in ivibez-test first, then production.
+--
+-- Tables:
+--   client_agreement_templates  editable MSA/SOW text (content only;
+--                               branding/formatting locked in
+--                               lib/client-agreements/pdf.ts)
+--   client_agreements           one sent MSA/SOW snapshot per client/
+--                               contract; admin (iVIbeZ) signs FIRST,
+--                               client countersigns via signed link
+--                               (/client-agreement/<token>, no login) or
+--                               the client portal. Raw token only in the
+--                               emailed URL; SHA-256 hash stored (same
+--                               pattern as lib/access-links/token.ts and
+--                               contractor_agreements 0021/0022).
+--   client_review_requests      one satisfaction/review request per
+--                               completed contract / paid invoice; asked
+--                               of EVERY client the same way (no gating
+--                               on expected rating). Signed link
+--                               (/review/<token>) + client portal.
+--   client_reviews              the submitted star rating/comment.
+--                               Public display ONLY when the client
+--                               consented AND an admin approved; never
+--                               invented/seeded by this migration.
+--   client_documents            + client_agreement_id (final signed copy
+--                               filed to client documents, one per
+--                               agreement).
+--
+-- Visibility (RLS below, mirrored server-side in the API routes):
+--   platform admin / org owner-admin : all rows in the org
+--   manager                          : assigned_to = them only
+--   member (employee)                : none (MSA/SOW can carry dollars)
+--   client                           : own rows only
+--                                      (client_profile_id = auth.uid()
+--                                      or verified profile email match)
+--   contractor (vendor/roster/team)  : none, ever (0037 isolation) —
+--                                      is_contractor_login() excluded in
+--                                      every policy, even as "the client"
+--   anon                             : none. Public reviews are served by
+--                                      GET /api/client-reviews/public
+--                                      (service role, safe columns only),
+--                                      so no anon policy can leak emails.
+-- Writes go through the API routes (service role, own auth checks); the
+-- authenticated insert/update/delete policies are admin/assigned-manager
+-- cleanup paths only, so a client/contractor login can never forge a
+-- signature or a review directly via PostgREST.
+-- Depends on helpers from earlier migrations: is_platform_admin(),
+-- is_org_admin(), current_org_id(), current_role_name(),
+-- is_contractor_login() (0035), set_updated_at().
+-- ============================================================================
+
+-- ============================ Templates =====================================
+
+create table if not exists public.client_agreement_templates (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  doc_kind text not null check (doc_kind in ('msa','sow')),
+  title text not null,
+  body text not null check (btrim(body) <> ''),
+  version integer not null default 1,
+  prime_signer_name text,               -- suggested iVIbeZ signer (prefill)
+  prime_signer_title text,
+  updated_by uuid,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null,
+  constraint client_agreement_templates_org_kind_key unique (org_id, doc_kind)
+);
+
+alter table public.client_agreement_templates enable row level security;
+revoke all on public.client_agreement_templates from anon, public;
+grant select, insert, update, delete
+  on public.client_agreement_templates to authenticated;
+grant all on public.client_agreement_templates to service_role;
+
+drop policy if exists client_agreement_templates_select
+  on public.client_agreement_templates;
+create policy client_agreement_templates_select
+  on public.client_agreement_templates for select to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())));
+drop policy if exists client_agreement_templates_insert
+  on public.client_agreement_templates;
+create policy client_agreement_templates_insert
+  on public.client_agreement_templates for insert to authenticated
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())));
+drop policy if exists client_agreement_templates_update
+  on public.client_agreement_templates;
+create policy client_agreement_templates_update
+  on public.client_agreement_templates for update to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())))
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())));
+drop policy if exists client_agreement_templates_delete
+  on public.client_agreement_templates;
+create policy client_agreement_templates_delete
+  on public.client_agreement_templates for delete to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())));
+
+drop trigger if exists trg_client_agreement_templates_updated_at
+  on public.client_agreement_templates;
+create trigger trg_client_agreement_templates_updated_at
+  before update on public.client_agreement_templates
+  for each row execute function public.set_updated_at();
+
+-- ============================ Sent MSA/SOW ==================================
+
+create table if not exists public.client_agreements (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete cascade,
+  contract_id uuid references public.contracts(id) on delete set null,
+  crm_contact_id uuid references public.crm_contacts(id) on delete set null,
+  client_profile_id uuid references public.profiles(id) on delete set null,
+  template_id uuid references public.client_agreement_templates(id)
+    on delete set null,
+  doc_kind text not null default 'msa' check (doc_kind in ('msa','sow')),
+  title text not null,
+  body text not null,                   -- snapshot as sent (variables filled)
+  -- Prefilled client/company/contract snapshot (shown in PDF parties box)
+  client_company text,
+  client_contact text,
+  client_email text,
+  client_phone text,
+  contract_title text,
+  contract_number text,
+  status text not null default 'draft'
+    check (status in ('draft','sent','signed','declined','revoked')),
+  assigned_to uuid,                     -- manager scope (contract owner)
+  -- iVIbeZ signature, stamped BEFORE the email goes out (admin signs first)
+  prime_signer_name text,
+  prime_signer_title text,
+  prime_signer_email text,
+  prime_signed_by uuid,
+  prime_signed_at timestamptz,
+  prime_signed_ip text,
+  -- Client countersignature
+  recipient_email text,
+  sent_by uuid,
+  sent_at timestamptz,
+  signer_name text,                     -- typed full legal name
+  signer_title text,
+  signer_email text,
+  signed_at timestamptz,
+  signed_ip text,
+  signed_user_agent text,
+  decline_note text,
+  token_hash text unique,               -- SHA-256 hex; raw token only in email
+  token_expires_at timestamptz,
+  -- Final fully-signed PDF filed into client documents
+  final_document_id uuid references public.client_documents(id)
+    on delete set null,
+  final_storage_path text,
+  final_filed_at timestamptz,
+  created_by uuid,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+-- Same columns for a pre-existing table (partial earlier run).
+alter table public.client_agreements
+  add column if not exists assigned_to uuid;
+alter table public.client_agreements
+  add column if not exists final_document_id uuid
+    references public.client_documents(id) on delete set null;
+alter table public.client_agreements
+  add column if not exists final_storage_path text;
+alter table public.client_agreements
+  add column if not exists final_filed_at timestamptz;
+
+create index if not exists idx_client_agreements_org_status
+  on public.client_agreements(org_id, status, created_at desc);
+create index if not exists idx_client_agreements_contract
+  on public.client_agreements(contract_id, created_at desc)
+  where contract_id is not null;
+create index if not exists idx_client_agreements_crm
+  on public.client_agreements(crm_contact_id, created_at desc)
+  where crm_contact_id is not null;
+create index if not exists idx_client_agreements_client_profile
+  on public.client_agreements(client_profile_id, created_at desc)
+  where client_profile_id is not null;
+create index if not exists idx_client_agreements_recipient
+  on public.client_agreements(lower(recipient_email))
+  where recipient_email is not null;
+create index if not exists idx_client_agreements_assigned
+  on public.client_agreements(assigned_to, created_at desc)
+  where assigned_to is not null;
+
+comment on table public.client_agreements is
+  'Client MSA/SOW e-sign: admin signs for iVIbeZ first, client countersigns via /client-agreement/<token> signed link (no login) or client portal. Body is a snapshot; token_hash is SHA-256 of the emailed token. Final signed PDF filed in client_documents (client_agreement_id).';
+
+-- Final-copy link on client_documents: one filed copy per agreement.
+alter table public.client_documents
+  add column if not exists client_agreement_id uuid
+    references public.client_agreements(id) on delete set null;
+create unique index if not exists uq_client_documents_client_agreement
+  on public.client_documents(client_agreement_id)
+  where client_agreement_id is not null;
+
+-- Guard: no send/countersign without the iVIbeZ signature first, and a
+-- signed agreement is immutable except final-copy filing fields.
+create or replace function public.client_agreement_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.status in ('sent','signed')
+     and (new.prime_signer_name is null or btrim(new.prime_signer_name) = ''
+          or new.prime_signed_at is null) then
+    raise exception 'client agreement cannot be sent before iVIbeZ signs first';
+  end if;
+  if tg_op = 'UPDATE' and old.status = 'signed' then
+    if new.status <> 'signed'
+       or new.body is distinct from old.body
+       or new.title is distinct from old.title
+       or new.signer_name is distinct from old.signer_name
+       or new.signed_at is distinct from old.signed_at
+       or new.prime_signer_name is distinct from old.prime_signer_name
+       or new.prime_signed_at is distinct from old.prime_signed_at then
+      raise exception 'a signed client agreement is immutable';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.client_agreement_guard() from public;
+
+drop trigger if exists trg_client_agreements_guard
+  on public.client_agreements;
+create trigger trg_client_agreements_guard
+  before insert or update on public.client_agreements
+  for each row execute function public.client_agreement_guard();
+
+alter table public.client_agreements enable row level security;
+revoke all on public.client_agreements from anon, public;
+grant select, insert, update, delete on public.client_agreements
+  to authenticated;
+grant all on public.client_agreements to service_role;
+
+-- Own-client match: profile link, or the signed-in profile's email equals
+-- the recipient/client email (claim parity). Contractor logins excluded
+-- by the caller policies via is_contractor_login().
+create or replace function public.is_own_client_email(p_email text)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_email is not null and auth.uid() is not null and exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and p.email is not null and btrim(p.email) <> ''
+      and lower(p.email) = lower(p_email)
+      and coalesce(p.role, 'client') not in
+          ('member','vendor','contractor','manager','auditor'))
+$$;
+revoke all on function public.is_own_client_email(text) from public;
+grant execute on function public.is_own_client_email(text)
+  to authenticated, service_role;
+
+drop policy if exists client_agreements_select on public.client_agreements;
+create policy client_agreements_select on public.client_agreements
+  for select to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())
+              or client_profile_id = auth.uid()
+              or public.is_own_client_email(recipient_email)
+              or public.is_own_client_email(client_email)));
+-- Writes via API (service role). Direct authenticated writes: admin, or
+-- assigned manager (resend/revoke cleanup) — never client/employee/
+-- contractor, so signatures cannot be forged via PostgREST.
+drop policy if exists client_agreements_insert on public.client_agreements;
+create policy client_agreements_insert on public.client_agreements
+  for insert to authenticated
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())));
+drop policy if exists client_agreements_update on public.client_agreements;
+create policy client_agreements_update on public.client_agreements
+  for update to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())))
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())
+                   or (org_id = public.current_org_id()
+                       and public.current_role_name() = 'manager'
+                       and assigned_to = auth.uid())));
+drop policy if exists client_agreements_delete on public.client_agreements;
+create policy client_agreements_delete on public.client_agreements
+  for delete to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())));
+
+drop trigger if exists trg_client_agreements_updated_at
+  on public.client_agreements;
+create trigger trg_client_agreements_updated_at
+  before update on public.client_agreements
+  for each row execute function public.set_updated_at();
+
+-- ============================ Review requests ===============================
+
+create table if not exists public.client_review_requests (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete cascade,
+  contract_id uuid references public.contracts(id) on delete set null,
+  invoice_id uuid references public.invoices(id) on delete set null,
+  crm_contact_id uuid references public.crm_contacts(id) on delete set null,
+  client_profile_id uuid references public.profiles(id) on delete set null,
+  client_company text,
+  client_contact text,
+  client_email text,
+  contract_title text,
+  trigger_source text not null default 'manual'
+    check (trigger_source in ('contract_completed','invoice_paid','manual')),
+  status text not null default 'sent'
+    check (status in ('sent','submitted','revoked')),
+  assigned_to uuid,                     -- manager scope
+  recipient_email text,
+  requested_by uuid,                    -- null = cron/system
+  requested_at timestamptz default now() not null,
+  reminder_count integer not null default 0,
+  last_reminder_at timestamptz,
+  submitted_at timestamptz,
+  token_hash text unique,               -- SHA-256 hex; raw token only in email
+  token_expires_at timestamptz,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null,
+  constraint client_review_requests_target_check
+    check (contract_id is not null or invoice_id is not null
+           or crm_contact_id is not null)
+);
+
+-- One live request per contract / per invoice (idempotent triggers: the
+-- completion + paid-invoice paths and the cron scan can all fire safely;
+-- a revoked request does not block a fresh ask).
+create unique index if not exists uq_client_review_requests_contract
+  on public.client_review_requests(contract_id)
+  where contract_id is not null and status <> 'revoked';
+create unique index if not exists uq_client_review_requests_invoice
+  on public.client_review_requests(invoice_id)
+  where invoice_id is not null and status <> 'revoked'
+    and contract_id is null;
+create index if not exists idx_client_review_requests_org_status
+  on public.client_review_requests(org_id, status, created_at desc);
+create index if not exists idx_client_review_requests_client_profile
+  on public.client_review_requests(client_profile_id, created_at desc)
+  where client_profile_id is not null;
+create index if not exists idx_client_review_requests_recipient
+  on public.client_review_requests(lower(recipient_email))
+  where recipient_email is not null;
+create index if not exists idx_client_review_requests_assigned
+  on public.client_review_requests(assigned_to, created_at desc)
+  where assigned_to is not null;
+
+comment on table public.client_review_requests is
+  'Satisfaction/review ask sent to EVERY client after contract completion / invoice paid (no gating). Signed link /review/<token> (no login) + client portal. One live request per contract/invoice.';
+
+alter table public.client_review_requests enable row level security;
+revoke all on public.client_review_requests from anon, public;
+grant select, insert, update, delete on public.client_review_requests
+  to authenticated;
+grant all on public.client_review_requests to service_role;
+
+drop policy if exists client_review_requests_select
+  on public.client_review_requests;
+create policy client_review_requests_select on public.client_review_requests
+  for select to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())
+              or client_profile_id = auth.uid()
+              or public.is_own_client_email(recipient_email)
+              or public.is_own_client_email(client_email)));
+drop policy if exists client_review_requests_insert
+  on public.client_review_requests;
+create policy client_review_requests_insert on public.client_review_requests
+  for insert to authenticated
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())
+                   or (org_id = public.current_org_id()
+                       and public.current_role_name() = 'manager'
+                       and assigned_to = auth.uid())));
+drop policy if exists client_review_requests_update
+  on public.client_review_requests;
+create policy client_review_requests_update on public.client_review_requests
+  for update to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())))
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())
+                   or (org_id = public.current_org_id()
+                       and public.current_role_name() = 'manager'
+                       and assigned_to = auth.uid())));
+drop policy if exists client_review_requests_delete
+  on public.client_review_requests;
+create policy client_review_requests_delete on public.client_review_requests
+  for delete to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())));
+
+drop trigger if exists trg_client_review_requests_updated_at
+  on public.client_review_requests;
+create trigger trg_client_review_requests_updated_at
+  before update on public.client_review_requests
+  for each row execute function public.set_updated_at();
+
+-- ============================ Submitted reviews =============================
+
+create table if not exists public.client_reviews (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete cascade,
+  request_id uuid references public.client_review_requests(id)
+    on delete set null,
+  contract_id uuid references public.contracts(id) on delete set null,
+  invoice_id uuid references public.invoices(id) on delete set null,
+  crm_contact_id uuid references public.crm_contacts(id) on delete set null,
+  client_profile_id uuid references public.profiles(id) on delete set null,
+  client_company text,
+  client_contact text,
+  client_email text,
+  contract_title text,
+  rating integer not null check (rating between 1 and 5),
+  comment text,
+  -- Public display: BOTH required. Consent is the client's choice at
+  -- submit time; approval is an admin decision afterwards.
+  public_consent boolean not null default false,
+  public_approved boolean not null default false,
+  public_approved_by uuid,
+  public_approved_at timestamptz,
+  display_name text,                    -- as shown publicly if approved
+  assigned_to uuid,                     -- manager scope (from request)
+  submitted_via text not null default 'signed_link'
+    check (submitted_via in ('signed_link','portal')),
+  submitted_ip text,
+  submitted_user_agent text,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+-- One review per request.
+create unique index if not exists uq_client_reviews_request
+  on public.client_reviews(request_id) where request_id is not null;
+create index if not exists idx_client_reviews_org_created
+  on public.client_reviews(org_id, created_at desc);
+create index if not exists idx_client_reviews_public
+  on public.client_reviews(public_approved_at desc)
+  where public_approved and public_consent;
+create index if not exists idx_client_reviews_client_profile
+  on public.client_reviews(client_profile_id, created_at desc)
+  where client_profile_id is not null;
+create index if not exists idx_client_reviews_assigned
+  on public.client_reviews(assigned_to, created_at desc)
+  where assigned_to is not null;
+
+comment on table public.client_reviews is
+  'Client satisfaction reviews (1-5 stars + comment). Never seeded/invented. Public only when public_consent (client) AND public_approved (admin); served via /api/client-reviews/public with safe columns only.';
+
+-- Guard: public approval is admin-only for direct authenticated writes
+-- (service-role API enforces the same; auth.uid() is null there).
+create or replace function public.client_review_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' and new.public_approved
+     and auth.uid() is not null
+     and not (public.is_platform_admin()
+              or (new.org_id = public.current_org_id()
+                  and public.is_org_admin())) then
+    raise exception 'only an admin can approve a review for public display';
+  end if;
+  if tg_op = 'UPDATE'
+     and new.public_approved is distinct from old.public_approved
+     and auth.uid() is not null
+     and not (public.is_platform_admin()
+              or (new.org_id = public.current_org_id()
+                  and public.is_org_admin())) then
+    raise exception 'only an admin can approve a review for public display';
+  end if;
+  if new.public_approved and not new.public_consent then
+    raise exception 'a review cannot be shown publicly without client consent';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.client_review_guard() from public;
+
+drop trigger if exists trg_client_reviews_guard on public.client_reviews;
+create trigger trg_client_reviews_guard
+  before insert or update on public.client_reviews
+  for each row execute function public.client_review_guard();
+
+alter table public.client_reviews enable row level security;
+revoke all on public.client_reviews from anon, public;
+grant select, insert, update, delete on public.client_reviews
+  to authenticated;
+grant all on public.client_reviews to service_role;
+
+drop policy if exists client_reviews_select on public.client_reviews;
+create policy client_reviews_select on public.client_reviews
+  for select to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())
+              or client_profile_id = auth.uid()
+              or public.is_own_client_email(client_email)));
+-- Submits go through the API (service role, token/portal auth). Direct
+-- authenticated writes: admin cleanup + assigned-manager note-level
+-- updates only; approval additionally guarded by the trigger above.
+drop policy if exists client_reviews_insert on public.client_reviews;
+create policy client_reviews_insert on public.client_reviews
+  for insert to authenticated
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())));
+drop policy if exists client_reviews_update on public.client_reviews;
+create policy client_reviews_update on public.client_reviews
+  for update to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())))
+  with check (not public.is_contractor_login()
+              and (public.is_platform_admin()
+                   or (org_id = public.current_org_id()
+                       and public.is_org_admin())));
+drop policy if exists client_reviews_delete on public.client_reviews;
+create policy client_reviews_delete on public.client_reviews
+  for delete to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())));
+
+drop trigger if exists trg_client_reviews_updated_at
+  on public.client_reviews;
+create trigger trg_client_reviews_updated_at
+  before update on public.client_reviews
+  for each row execute function public.set_updated_at();
+
+-- ============================================================================
+-- Verification (run after, in ivibez-test first):
+--   select table_name from information_schema.tables
+--    where table_schema = 'public' and table_name in
+--      ('client_agreement_templates','client_agreements',
+--       'client_review_requests','client_reviews') order by 1;  -- 4 rows
+--   select column_name from information_schema.columns
+--    where table_schema = 'public' and table_name = 'client_documents'
+--      and column_name = 'client_agreement_id';                 -- 1 row
+--   select tablename, policyname from pg_policies
+--    where schemaname = 'public' and tablename like 'client_%'
+--    order by 1, 2;  -- select/insert/update/delete on each new table
+--   -- As a contractor login: select count(*) from public.client_agreements;
+--   --   -> 0. As anon: permission denied / 0 rows. As employee (member): 0.
+-- End of Part A fragment.
+-- ============================================================================
+
+-- ===== B: recurring billing + compliance + insurance =====
+-- ============================================================================
+-- b-recurring-compliance.sql — iVIbeZ gaps batch, PART B fragment.
+-- Parent agent: fold into the next migration (do NOT run as 0038 from
+-- here; this fragment was authored standalone). Idempotent: safe to
+-- re-run. Run in ivibez-test first, then production.
+--
+-- Adds:
+--   1. contract_recurring_billing  — recurrence config, 1:1 with a
+--      contract (weekly/biweekly/monthly/quarterly, amount, Net terms,
+--      deposit, auto-send toggle). Deliberately NOT columns on
+--      public.contracts: contracts rows are readable by the client /
+--      vendor on the contract and (masked view) by employees, and RLS
+--      cannot mask columns. A separate table keeps amounts admin +
+--      assigned-manager only.
+--   2. contract_invoice_schedule   — one row per period (deposit +
+--      recurring), reconciled into the 0033 award-schedule table of
+--      the same name (recurring_id IS NOT NULL = recurring row,
+--      IS NULL = 0033 award-planned row; see section 2). Cron claims
+--      due recurring rows only and creates DRAFT invoices.
+--      generation_key is UNIQUE = idempotent generation: re-running
+--      the cron, or two overlapping runs, can never double-invoice a
+--      period.
+--   3. invoice_reminder_events     — escalating payment reminders
+--      (before / on / after due date), UNIQUE (invoice_id, stage) so
+--      each stage emails at most once.
+--   4. contractor_compliance_reminders — W-9 / agreement / insurance /
+--      license expiry reminders at 30/14/7/0 days, UNIQUE
+--      (contractor_id, kind, expiry_date, stage) = deduped. A renewed
+--      document (new expiry_date) naturally gets a fresh set.
+--      Plus contractors.w9_expiry_date / agreement_expiry_date so an
+--      expiry can be tracked even when the approved document row has
+--      no expiry_date (insurance/license columns already exist, 0004).
+--   5. company_insurance_policies  — GL / auto / workers comp / bond
+--      tracker (carrier, policy number, limits, expiry, certificate
+--      in the PRIVATE 'company-insurance' bucket). ADMIN-ONLY: no
+--      manager/client/contractor/employee access at all (policy
+--      numbers + limits are not assigned-work data).
+--   6. company_insurance_alerts    — expiry alert dedupe, UNIQUE
+--      (policy_id, expiry_date, stage).
+--
+-- Needs: organizations/contracts/invoices/contractors (0001/0004/0017)
+-- and helpers is_platform_admin() / is_org_admin() / current_org_id()
+-- / current_role_name() (0015/0016), touch_updated_at() (0017).
+--
+-- ROLE MATRIX:
+--   recurring billing + schedule : platform / org owner-admin all;
+--     manager ONLY contracts assigned to them (contracts.owner_id =
+--     auth.uid()); member/client/vendor/auditor/viewer NONE (amounts).
+--     auto_send may only be flipped by owner/admin/platform — enforced
+--     in the API and by the guard trigger below (direct PostgREST too).
+--   invoice_reminder_events      : read follows the invoice (admin /
+--     manager assigned); writes service-role (cron) only.
+--   compliance reminders         : admin all; contractor own rows read;
+--     writes service-role only. (Manager assigned view is served by
+--     the API with a reduced field set; no direct table access —
+--     0021 precedent: managers lost direct document access, W-9 = PII.)
+--   insurance policies + alerts  : platform / org owner-admin ONLY.
+--     Certificate bucket likewise admin-only; downloads go through
+--     short-lived signed URLs issued by the API after an admin check.
+--   anon                         : no grants anywhere.
+-- ============================================================================
+
+
+-- ============================================================================
+-- 1. Recurring billing config (1:1 with contract)
+-- ============================================================================
+
+create table if not exists public.contract_recurring_billing (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  contract_id uuid not null unique
+    references public.contracts(id) on delete cascade,
+  enabled boolean not null default true,
+  frequency text not null default 'monthly'
+    check (frequency in ('weekly','biweekly','monthly','quarterly')),
+  -- Amount per period, integer cents (0017 money convention).
+  amount_cents bigint not null check (amount_cents > 0),
+  description text not null default 'Recurring services'
+    check (length(trim(description)) > 0),
+  quantity numeric(12,3) not null default 1 check (quantity > 0),
+  tax_rate_bps integer not null default 0
+    check (tax_rate_bps >= 0 and tax_rate_bps <= 10000),
+  discount_cents bigint not null default 0 check (discount_cents >= 0),
+  currency text not null default 'usd' check (currency ~ '^[a-z]{3}$'),
+  -- Net terms: due_date = issue_date + payment_terms_days (30 = Net 30).
+  payment_terms_days integer not null default 30
+    check (payment_terms_days in (0, 7, 14, 15, 30, 45, 60, 90)),
+  start_date date not null default current_date,
+  end_date date,
+  next_invoice_date date,
+  occurrences_total integer check (occurrences_total is null or occurrences_total > 0),
+  -- Admin-only toggle (guard trigger + API): cron emails the invoice
+  -- (signed pay link) right after generating it instead of leaving a
+  -- draft for review. Default OFF.
+  auto_send boolean not null default false,
+  -- Deposit: 'none' | fixed cents | percent (basis points of one
+  -- period amount, 5000 = 50%). Generated once as its own invoice.
+  deposit_type text not null default 'none'
+    check (deposit_type in ('none','fixed','percent')),
+  deposit_amount_cents bigint check (deposit_amount_cents is null or deposit_amount_cents > 0),
+  deposit_percent_bps integer
+    check (deposit_percent_bps is null or (deposit_percent_bps > 0 and deposit_percent_bps <= 10000)),
+  deposit_invoice_id uuid references public.invoices(id) on delete set null,
+  -- Billing snapshot overrides; null = resolve from contract client /
+  -- CRM contact at generation time (same inheritance as invoice create).
+  billing_name text,
+  billing_email text,
+  billing_address text,
+  notes text,  -- client-visible invoice notes template
+  assigned_to uuid,  -- manager responsible (invoice assigned_to mirror)
+  created_by uuid,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null,
+  constraint contract_recurring_billing_dates
+    check (end_date is null or end_date >= start_date),
+  constraint contract_recurring_billing_deposit
+    check ((deposit_type = 'none')
+        or (deposit_type = 'fixed' and deposit_amount_cents is not null)
+        or (deposit_type = 'percent' and deposit_percent_bps is not null))
+);
+
+create index if not exists idx_recurring_billing_due
+  on public.contract_recurring_billing(next_invoice_date)
+  where enabled;
+create index if not exists idx_recurring_billing_org
+  on public.contract_recurring_billing(org_id);
+
+drop trigger if exists contract_recurring_billing_touch
+  on public.contract_recurring_billing;
+create trigger contract_recurring_billing_touch
+  before update on public.contract_recurring_billing
+  for each row execute function public.touch_updated_at();
+
+-- auto_send is admin-only even via direct PostgREST: a manager who can
+-- edit the rest of the row cannot flip (or clear) the toggle.
+create or replace function public.guard_recurring_auto_send()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' and new.auto_send
+     and not (public.is_platform_admin()
+              or (new.org_id = public.current_org_id() and public.is_org_admin())) then
+    raise exception 'auto_send can only be enabled by an owner/admin';
+  end if;
+  if tg_op = 'UPDATE' and new.auto_send is distinct from old.auto_send
+     and not (public.is_platform_admin()
+              or (new.org_id = public.current_org_id() and public.is_org_admin())) then
+    raise exception 'auto_send can only be changed by an owner/admin';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists contract_recurring_billing_auto_send_guard
+  on public.contract_recurring_billing;
+create trigger contract_recurring_billing_auto_send_guard
+  before insert or update on public.contract_recurring_billing
+  for each row execute function public.guard_recurring_auto_send();
+
+
+-- ============================================================================
+-- 2. Invoice schedule rows (deposit + each recurring period)
+--    RECONCILED with the 0033 award schedule — ONE table, two row kinds:
+--      recurring_id IS NULL     = 0033 award-planned row (label,
+--                                 seed_key, status draft/scheduled/
+--                                 invoiced/paid/void; client reads own)
+--      recurring_id IS NOT NULL = 0038 recurring row (kind deposit/
+--                                 recurring, generation_key, status
+--                                 scheduled/generated/skipped/
+--                                 cancelled/failed; staff only)
+--    0033 already created this table, so the CREATE below no-ops on a
+--    real database (that no-op + an index on the then-missing
+--    scheduled_date column was the original 42703 failure). The ALTERs
+--    after it add whichever columns the existing shape lacks, backfill
+--    legacy rows, and merge the check constraints into the union of
+--    both vocabularies. Safe on: legacy 0033 table with seeded rows, a
+--    fresh database, and a partial earlier run of this file.
+-- ============================================================================
+
+create table if not exists public.contract_invoice_schedule (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  contract_id uuid not null references public.contracts(id) on delete cascade,
+  recurring_id uuid not null
+    references public.contract_recurring_billing(id) on delete cascade,
+  kind text not null default 'recurring'
+    check (kind in ('deposit','recurring')),
+  period_start date not null,
+  period_end date,
+  scheduled_date date not null,  -- issue date the cron generates on
+  due_date date not null,
+  amount_cents bigint not null check (amount_cents > 0),
+  description text not null,
+  status text not null default 'scheduled'
+    check (status in ('scheduled','generated','skipped','cancelled','failed')),
+  invoice_id uuid unique references public.invoices(id) on delete set null,
+  -- Idempotency: one schedule row per contract/kind/period, ever.
+  generation_key text not null unique,
+  generated_at timestamptz,
+  auto_sent_at timestamptz,
+  error text,
+  created_by uuid,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+-- 0038 recurring columns onto a pre-existing 0033 table. All nullable:
+-- legacy award rows have no recurring config / generation key, and
+-- recurring_id IS NULL is exactly how the app tells the two apart.
+alter table public.contract_invoice_schedule
+  add column if not exists recurring_id uuid,
+  add column if not exists kind text,
+  add column if not exists scheduled_date date,
+  add column if not exists description text,
+  add column if not exists generation_key text,
+  add column if not exists generated_at timestamptz,
+  add column if not exists auto_sent_at timestamptz,
+  add column if not exists error text;
+-- 0033 award columns onto a fresh 0038-shaped table (same convergence
+-- from the other direction).
+alter table public.contract_invoice_schedule
+  add column if not exists proposal_id uuid,
+  add column if not exists label text,
+  add column if not exists currency text default 'usd',
+  add column if not exists sort_order integer default 0,
+  add column if not exists seed_key text,
+  add column if not exists notes text;
+
+-- Relax NOT NULLs that only one shape had. org_id stays nullable
+-- (0033 legacy rows may have it null; the guard trigger stamps it from
+-- the contract on every write, and the backfill below fills old rows).
+-- label/recurring_id/kind/period_start/scheduled_date/due_date/
+-- description/generation_key are each required by one feature and
+-- absent in the other, so neither side may demand them table-wide;
+-- the app + guard trigger fill them per row kind.
+alter table public.contract_invoice_schedule
+  alter column org_id drop not null,
+  alter column recurring_id drop not null,
+  alter column kind drop not null,
+  alter column kind drop default,
+  alter column label drop not null,
+  alter column period_start drop not null,
+  alter column scheduled_date drop not null,
+  alter column due_date drop not null,
+  alter column description drop not null,
+  alter column generation_key drop not null,
+  alter column currency set default 'usd',
+  alter column sort_order set default 0,
+  -- Converged default is the 0033 one ('draft' = planned, not yet
+  -- issued). Recurring inserts set status='scheduled' explicitly and
+  -- the guard trigger maps a recurring 'draft' to 'scheduled', so the
+  -- cron vocabulary never depends on this default.
+  alter column status set default 'draft',
+  alter column amount_cents set default 0;
+
+-- Backfills (null-only, so re-runs and live rows are untouched).
+-- kind/generation_key deliberately stay NULL on legacy rows: kind null
+-- + recurring_id null is the award-row marker, and a fabricated
+-- generation_key would pollute the recurring idempotency namespace
+-- (the unique index below treats NULLs as distinct).
+update public.contract_invoice_schedule s
+   set org_id = c.org_id
+  from public.contracts c
+ where c.id = s.contract_id and s.org_id is null;
+update public.contract_invoice_schedule
+   set description = label
+ where description is null and label is not null;
+update public.contract_invoice_schedule
+   set label = description
+ where (label is null or btrim(label) = '') and description is not null;
+update public.contract_invoice_schedule
+   set scheduled_date = coalesce(due_date, period_start)
+ where scheduled_date is null;
+update public.contract_invoice_schedule
+   set currency = 'usd' where currency is null;
+update public.contract_invoice_schedule
+   set sort_order = 0 where sort_order is null;
+
+-- Merge check constraints into the union of both vocabularies. The
+-- existing constraint names may be auto-generated
+-- (contract_invoice_schedule_status_check etc.), so find every check
+-- mentioning the column and replace it with one named constraint.
+-- amount_cents keeps >= 0 (0033 seed rows may be 0; recurring amounts
+-- are validated > 0 in the API) — never tightened to the 0038 > 0.
+do $$
+declare
+  r record;
+  v_col text;
+begin
+  foreach v_col in array array['status','amount_cents','label','kind','currency']
+  loop
+    for r in
+      select con.conname
+        from pg_constraint con
+        join pg_class rel on rel.oid = con.conrelid
+        join pg_namespace nsp on nsp.oid = rel.relnamespace
+       where nsp.nspname = 'public'
+         and rel.relname = 'contract_invoice_schedule'
+         and con.contype = 'c'
+         and pg_get_constraintdef(con.oid) ~ ('\m' || v_col || '\M')
+    loop
+      execute format(
+        'alter table public.contract_invoice_schedule drop constraint %I',
+        r.conname);
+    end loop;
+  end loop;
+end $$;
+
+alter table public.contract_invoice_schedule
+  add constraint contract_invoice_schedule_status_check
+    check (status in ('draft','scheduled','invoiced','paid','void',
+                      'generated','skipped','cancelled','failed')),
+  add constraint contract_invoice_schedule_amount_cents_check
+    check (amount_cents >= 0),
+  add constraint contract_invoice_schedule_label_check
+    check (label is null or btrim(label) <> ''),
+  add constraint contract_invoice_schedule_kind_check
+    check (kind is null or kind in ('deposit','recurring')),
+  add constraint contract_invoice_schedule_currency_check
+    check (currency ~ '^[a-z]{3}$');
+
+-- Period sanity (0033 had it named; add on the fresh shape).
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'contract_invoice_schedule_period_check'
+       and conrelid = 'public.contract_invoice_schedule'::regclass
+  ) then
+    alter table public.contract_invoice_schedule
+      add constraint contract_invoice_schedule_period_check
+        check (period_start is null or period_end is null
+               or period_end >= period_start);
+  end if;
+end $$;
+
+-- Foreign keys for the columns added by ALTER (guarded by the
+-- auto-generated names the fresh CREATE would have used).
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'contract_invoice_schedule_recurring_id_fkey'
+       and conrelid = 'public.contract_invoice_schedule'::regclass
+  ) then
+    alter table public.contract_invoice_schedule
+      add constraint contract_invoice_schedule_recurring_id_fkey
+        foreign key (recurring_id)
+        references public.contract_recurring_billing(id)
+        on delete cascade;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'contract_invoice_schedule_proposal_id_fkey'
+       and conrelid = 'public.contract_invoice_schedule'::regclass
+  ) then
+    alter table public.contract_invoice_schedule
+      add constraint contract_invoice_schedule_proposal_id_fkey
+        foreign key (proposal_id)
+        references public.proposals(id)
+        on delete set null;
+  end if;
+end $$;
+
+-- generation_key uniqueness = recurring idempotency. FULL unique index
+-- (not partial): PostgREST upsert onConflict='generation_key' needs a
+-- plain unique index to infer; NULL generation_keys (award rows) are
+-- distinct, so legacy rows never collide. Skipped when the fresh
+-- CREATE's unique constraint already covers the column.
+do $$
+begin
+  if not exists (
+    select 1
+      from pg_index i
+      join pg_class rel on rel.oid = i.indrelid
+      join pg_namespace nsp on nsp.oid = rel.relnamespace
+     where nsp.nspname = 'public'
+       and rel.relname = 'contract_invoice_schedule'
+       and i.indisunique
+       and i.indpred is null
+       and i.indnatts = 1
+       and (select a.attname from pg_attribute a
+             where a.attrelid = rel.oid and a.attnum = i.indkey[0])
+           = 'generation_key'
+  ) then
+    create unique index uq_invoice_schedule_generation_key
+      on public.contract_invoice_schedule(generation_key);
+  end if;
+end $$;
+
+-- One generated invoice per recurring row. Partial on recurring rows
+-- only: legacy award rows may legitimately share an invoice_id in old
+-- data, and a table-wide unique could fail this migration on them.
+create unique index if not exists uq_invoice_schedule_recurring_invoice
+  on public.contract_invoice_schedule(invoice_id)
+  where invoice_id is not null and recurring_id is not null;
+
+create index if not exists idx_invoice_schedule_due
+  on public.contract_invoice_schedule(scheduled_date)
+  where status = 'scheduled' and recurring_id is not null;
+-- NOT idx_invoice_schedule_contract: 0033 already owns that name for
+-- (contract_id, sort_order); reusing it would silently no-op.
+create index if not exists idx_invoice_schedule_contract_scheduled
+  on public.contract_invoice_schedule(contract_id, scheduled_date);
+create index if not exists idx_invoice_schedule_recurring
+  on public.contract_invoice_schedule(recurring_id, scheduled_date)
+  where recurring_id is not null;
+-- 0033 indexes, ensured on the fresh shape too (no-ops on legacy).
+create unique index if not exists idx_invoice_schedule_seed_unique
+  on public.contract_invoice_schedule(contract_id, seed_key)
+  where seed_key is not null;
+create index if not exists idx_invoice_schedule_contract
+  on public.contract_invoice_schedule(contract_id, sort_order);
+create index if not exists idx_invoice_schedule_org_due
+  on public.contract_invoice_schedule(org_id, due_date)
+  where status in ('draft','scheduled');
+create index if not exists idx_invoice_schedule_invoice
+  on public.contract_invoice_schedule(invoice_id)
+  where invoice_id is not null;
+
+comment on table public.contract_invoice_schedule is
+  'Unified invoice schedule: recurring_id IS NULL = 0033 award-planned rows (label/seed_key, draft/scheduled/invoiced/paid/void, client reads own); recurring_id IS NOT NULL = 0038 recurring-billing rows (kind/generation_key, scheduled/generated/skipped/cancelled/failed, staff only, cron generates draft invoices). Admin/manager-owner manage; employee and contractor get nothing (dollars).';
+
+-- Guard trigger: 0033 behaviour preserved (org stamped from contract,
+-- only owner/admin/manager may update, linked invoice must belong to
+-- the same contract) plus per-kind field reconciliation so neither
+-- feature's inserts can fail on the other feature's columns.
+create or replace function public.contract_invoice_schedule_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  select c.org_id into new.org_id
+    from public.contracts c where c.id = new.contract_id;
+  new.updated_at := now();
+  if tg_op = 'UPDATE'
+     and auth.uid() is not null and not public.is_service_role()
+     and not public.can_manage_contract_ops(old.contract_id) then
+    raise exception
+      'only an owner/admin/manager can change the invoice schedule'
+      using errcode = '42501';
+  end if;
+  -- A linked invoice must belong to the same contract (or be unlinked
+  -- to any contract); never point a schedule row at another
+  -- contract's invoice.
+  if new.invoice_id is not null and exists (
+       select 1 from public.invoices i
+       where i.id = new.invoice_id
+         and i.contract_id is not null
+         and i.contract_id is distinct from new.contract_id) then
+    raise exception 'invoice belongs to a different contract'
+      using errcode = '23514';
+  end if;
+  -- label (0033) and description (0038) mirror each other.
+  if (new.label is null or btrim(new.label) = '')
+     and new.description is not null then
+    new.label := new.description;
+  end if;
+  if new.description is null and new.label is not null then
+    new.description := new.label;
+  end if;
+  if new.scheduled_date is null then
+    new.scheduled_date := coalesce(new.due_date, new.period_start);
+  end if;
+  if new.recurring_id is not null then
+    if new.kind is null then
+      new.kind := 'recurring';
+    end if;
+    -- Recurring vocabulary has no 'draft'; a recurring row landing on
+    -- the converged table default means 'scheduled' (cron-eligible).
+    if new.status is null or new.status = 'draft' then
+      new.status := 'scheduled';
+    end if;
+  elsif new.status is null then
+    new.status := 'draft';
+  end if;
+  return new;
+end $$;
+revoke all on function public.contract_invoice_schedule_guard()
+  from public;
+drop trigger if exists trg_invoice_schedule_guard
+  on public.contract_invoice_schedule;
+create trigger trg_invoice_schedule_guard
+  before insert or update on public.contract_invoice_schedule
+  for each row execute function public.contract_invoice_schedule_guard();
+
+drop trigger if exists contract_invoice_schedule_touch
+  on public.contract_invoice_schedule;
+create trigger contract_invoice_schedule_touch
+  before update on public.contract_invoice_schedule
+  for each row execute function public.touch_updated_at();
+
+
+-- ============================================================================
+-- 3. Escalating payment-reminder dedupe
+-- ============================================================================
+
+create table if not exists public.invoice_reminder_events (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  invoice_id uuid not null references public.invoices(id) on delete cascade,
+  -- before_7 | before_3 | due_today | after_3 | after_7 | after_14 |
+  -- after_30 | after_45 | after_60 ... (lib/billing/payment-reminders)
+  stage text not null,
+  email_status text,  -- sent | failed | not_configured
+  sent_at timestamptz default now() not null,
+  constraint invoice_reminder_events_once unique (invoice_id, stage)
+);
+
+create index if not exists idx_invoice_reminder_events_invoice
+  on public.invoice_reminder_events(invoice_id, sent_at desc);
+
+
+-- ============================================================================
+-- 4. Contractor compliance expiry reminders
+-- ============================================================================
+
+alter table public.contractors
+  add column if not exists w9_expiry_date date,
+  add column if not exists agreement_expiry_date date;
+
+comment on column public.contractors.w9_expiry_date is
+  'Optional W-9 expiry/refresh date tracked for compliance reminders (Part B). Null = no expiry tracked; the approved w9 document expiry_date is also honoured.';
+comment on column public.contractors.agreement_expiry_date is
+  'Optional subcontractor-agreement expiry/renewal date for compliance reminders (Part B). Null = no expiry tracked; the approved agreement document expiry_date is also honoured.';
+
+create table if not exists public.contractor_compliance_reminders (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete cascade,
+  contractor_id uuid not null references public.contractors(id) on delete cascade,
+  kind text not null
+    check (kind in ('w9','agreement','insurance','license','cert')),
+  expiry_date date not null,
+  stage text not null check (stage in ('30','14','7','0')),
+  contractor_email_status text,  -- sent | failed | not_configured | no_email
+  admin_email_status text,
+  sent_at timestamptz default now() not null,
+  constraint contractor_compliance_reminders_once
+    unique (contractor_id, kind, expiry_date, stage)
+);
+
+create index if not exists idx_compliance_reminders_contractor
+  on public.contractor_compliance_reminders(contractor_id, sent_at desc);
+
+
+-- ============================================================================
+-- 5. Company insurance / bonding tracker (admin-only)
+-- ============================================================================
+
+create table if not exists public.company_insurance_policies (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  policy_type text not null
+    check (policy_type in ('general_liability','auto','workers_comp',
+                           'bond','professional_liability','umbrella','other')),
+  carrier text not null check (length(trim(carrier)) > 0),
+  policy_number text,  -- admin-only table; never in capability summary
+  -- Limits as entered (cents). each_occurrence / aggregate are the two
+  -- numbers capability statements quote; other limits go in notes.
+  each_occurrence_cents bigint check (each_occurrence_cents is null or each_occurrence_cents >= 0),
+  aggregate_cents bigint check (aggregate_cents is null or aggregate_cents >= 0),
+  deductible_cents bigint check (deductible_cents is null or deductible_cents >= 0),
+  premium_cents bigint check (premium_cents is null or premium_cents >= 0),
+  effective_date date,
+  expiry_date date,
+  status text not null default 'active'
+    check (status in ('active','expired','cancelled','pending')),
+  agent_name text,
+  agent_email text,
+  agent_phone text,
+  -- Certificate of insurance in the private bucket below:
+  -- {org_id}/{policy_id}/{file}. Never a public URL.
+  certificate_path text,
+  certificate_file_name text,
+  certificate_mime_type text,
+  certificate_size_bytes bigint
+    check (certificate_size_bytes is null
+           or (certificate_size_bytes >= 0 and certificate_size_bytes <= 10485760)),
+  notes text,  -- admin-only internal notes
+  created_by uuid,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null,
+  constraint company_insurance_policies_dates
+    check (expiry_date is null or effective_date is null
+           or expiry_date >= effective_date)
+);
+
+create index if not exists idx_company_insurance_org_expiry
+  on public.company_insurance_policies(org_id, expiry_date)
+  where status = 'active';
+
+drop trigger if exists company_insurance_policies_touch
+  on public.company_insurance_policies;
+create trigger company_insurance_policies_touch
+  before update on public.company_insurance_policies
+  for each row execute function public.touch_updated_at();
+
+create table if not exists public.company_insurance_alerts (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  policy_id uuid not null
+    references public.company_insurance_policies(id) on delete cascade,
+  expiry_date date not null,
+  stage text not null check (stage in ('60','30','14','7','0')),
+  email_status text,
+  sent_at timestamptz default now() not null,
+  constraint company_insurance_alerts_once
+    unique (policy_id, expiry_date, stage)
+);
+
+-- Private certificate bucket (PDF/JPG/PNG/WEBP/DOC/DOCX, 10 MB) —
+-- same shape as contractor-documents (0021). public = false, always.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('company-insurance', 'company-insurance', false, 10485760,
+        array['application/pdf',
+              'image/jpeg', 'image/png', 'image/webp',
+              'application/msword',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])
+on conflict (id) do update
+  set public = false,
+      file_size_limit = 10485760,
+      allowed_mime_types =
+        array['application/pdf',
+              'image/jpeg', 'image/png', 'image/webp',
+              'application/msword',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+
+
+-- ============================================================================
+-- 6. RLS helpers + policies + grants
+-- ============================================================================
+
+-- Recurring amounts: platform / org admin / manager the contract is
+-- assigned to (contracts.owner_id). Member, client and vendor are
+-- excluded even on their own contract — amounts are staff-only here.
+create or replace function public.can_access_recurring_billing(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and exists (
+    select 1 from public.contracts c
+    where c.id = p_contract_id
+      and (public.is_platform_admin()
+           or (c.org_id = public.current_org_id() and public.is_org_admin())
+           or (c.org_id = public.current_org_id()
+               and public.current_role_name() = 'manager'
+               and c.owner_id = auth.uid())))
+$$;
+
+revoke all on function public.can_access_recurring_billing(uuid) from public;
+grant execute on function public.can_access_recurring_billing(uuid)
+  to authenticated, service_role;
+
+alter table public.contract_recurring_billing enable row level security;
+alter table public.contract_invoice_schedule enable row level security;
+alter table public.invoice_reminder_events enable row level security;
+alter table public.contractor_compliance_reminders enable row level security;
+alter table public.company_insurance_policies enable row level security;
+alter table public.company_insurance_alerts enable row level security;
+
+-- Recurring config: read/write follow the contract assignment;
+-- delete admin-only (managers disable instead).
+drop policy if exists contract_recurring_billing_select on public.contract_recurring_billing;
+create policy contract_recurring_billing_select on public.contract_recurring_billing
+  for select to authenticated
+  using (public.can_access_recurring_billing(contract_id)
+         and (public.is_platform_admin() or org_id = public.current_org_id()));
+drop policy if exists contract_recurring_billing_insert on public.contract_recurring_billing;
+create policy contract_recurring_billing_insert on public.contract_recurring_billing
+  for insert to authenticated
+  with check (public.can_access_recurring_billing(contract_id)
+              and (public.is_platform_admin() or org_id = public.current_org_id()));
+drop policy if exists contract_recurring_billing_update on public.contract_recurring_billing;
+create policy contract_recurring_billing_update on public.contract_recurring_billing
+  for update to authenticated
+  using (public.can_access_recurring_billing(contract_id))
+  with check (public.can_access_recurring_billing(contract_id)
+              and (public.is_platform_admin() or org_id = public.current_org_id()));
+drop policy if exists contract_recurring_billing_delete on public.contract_recurring_billing;
+create policy contract_recurring_billing_delete on public.contract_recurring_billing
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Schedule rows (unified 0033+0038 table): ONE policy set. The 0033
+-- policies were named invoice_schedule_* and the original 0038 draft
+-- added contract_invoice_schedule_* alongside them — permissive
+-- policies OR together, which would have let the client read
+-- recurring rows (error/generation internals) too. Drop both naming
+-- sets and recreate: admin all, manager assigned-contract only,
+-- client reads OWN award-planned rows only (recurring_id IS NULL),
+-- employee/contractor nothing. Generation itself is cron / API
+-- (service role); these policies are the direct-PostgREST net.
+drop policy if exists invoice_schedule_select on public.contract_invoice_schedule;
+drop policy if exists invoice_schedule_insert on public.contract_invoice_schedule;
+drop policy if exists invoice_schedule_update on public.contract_invoice_schedule;
+drop policy if exists invoice_schedule_delete on public.contract_invoice_schedule;
+drop policy if exists contract_invoice_schedule_select on public.contract_invoice_schedule;
+create policy contract_invoice_schedule_select on public.contract_invoice_schedule
+  for select to authenticated
+  using (public.can_manage_contract_ops(contract_id)
+         or (recurring_id is null
+             and public.is_contract_client(contract_id)));
+drop policy if exists contract_invoice_schedule_insert on public.contract_invoice_schedule;
+create policy contract_invoice_schedule_insert on public.contract_invoice_schedule
+  for insert to authenticated
+  with check (public.can_manage_contract_ops(contract_id));
+drop policy if exists contract_invoice_schedule_update on public.contract_invoice_schedule;
+create policy contract_invoice_schedule_update on public.contract_invoice_schedule
+  for update to authenticated
+  using (public.can_manage_contract_ops(contract_id))
+  with check (public.can_manage_contract_ops(contract_id));
+drop policy if exists contract_invoice_schedule_delete on public.contract_invoice_schedule;
+create policy contract_invoice_schedule_delete on public.contract_invoice_schedule
+  for delete to authenticated
+  using (public.can_decide_scope_change(contract_id));
+
+-- Reminder events: read follows invoice manage scope (0017 helper:
+-- admin / manager assigned; client excluded — reminder cadence is
+-- internal). No authenticated writes: cron service role only.
+drop policy if exists invoice_reminder_events_select on public.invoice_reminder_events;
+create policy invoice_reminder_events_select on public.invoice_reminder_events
+  for select to authenticated
+  using (public.can_manage_invoice(invoice_id));
+
+-- Compliance reminders: admin all; contractor reads ONLY their own
+-- (profile link or login email match, same identity rule as 0021).
+-- No authenticated writes: cron service role only.
+drop policy if exists contractor_compliance_reminders_select
+  on public.contractor_compliance_reminders;
+create policy contractor_compliance_reminders_select
+  on public.contractor_compliance_reminders
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or exists (
+           select 1 from public.contractors c
+           where c.id = contractor_compliance_reminders.contractor_id
+             and (c.profile_id = auth.uid()
+                  or (c.email is not null
+                      and lower(c.email) = lower(coalesce(
+                        (select p.email from public.profiles p
+                          where p.id = auth.uid()), ''))))));
+
+-- Insurance: ADMIN-ONLY, every verb. No manager-assigned view.
+drop policy if exists company_insurance_policies_select on public.company_insurance_policies;
+create policy company_insurance_policies_select on public.company_insurance_policies
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists company_insurance_policies_insert on public.company_insurance_policies;
+create policy company_insurance_policies_insert on public.company_insurance_policies
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists company_insurance_policies_update on public.company_insurance_policies;
+create policy company_insurance_policies_update on public.company_insurance_policies
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists company_insurance_policies_delete on public.company_insurance_policies;
+create policy company_insurance_policies_delete on public.company_insurance_policies
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+drop policy if exists company_insurance_alerts_select on public.company_insurance_alerts;
+create policy company_insurance_alerts_select on public.company_insurance_alerts
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+-- alerts: no authenticated writes (cron service role only).
+
+-- Certificate storage: admin-only, path {org_id}/{policy_id}/{file}.
+drop policy if exists company_insurance_storage_select on storage.objects;
+create policy company_insurance_storage_select on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'company-insurance'
+    and (public.is_platform_admin()
+         or ((storage.foldername(name))[1] = public.current_org_id()::text
+             and public.is_org_admin()))
+  );
+drop policy if exists company_insurance_storage_insert on storage.objects;
+create policy company_insurance_storage_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'company-insurance'
+    and (public.is_platform_admin()
+         or ((storage.foldername(name))[1] = public.current_org_id()::text
+             and public.is_org_admin()))
+  );
+drop policy if exists company_insurance_storage_update on storage.objects;
+create policy company_insurance_storage_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'company-insurance'
+    and (public.is_platform_admin()
+         or ((storage.foldername(name))[1] = public.current_org_id()::text
+             and public.is_org_admin()))
+  )
+  with check (
+    bucket_id = 'company-insurance'
+    and (public.is_platform_admin()
+         or ((storage.foldername(name))[1] = public.current_org_id()::text
+             and public.is_org_admin()))
+  );
+drop policy if exists company_insurance_storage_delete on storage.objects;
+create policy company_insurance_storage_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'company-insurance'
+    and (public.is_platform_admin()
+         or ((storage.foldername(name))[1] = public.current_org_id()::text
+             and public.is_org_admin()))
+  );
+
+revoke all on public.contract_recurring_billing,
+  public.contract_invoice_schedule, public.invoice_reminder_events,
+  public.contractor_compliance_reminders,
+  public.company_insurance_policies, public.company_insurance_alerts
+  from anon, public;
+grant select, insert, update, delete
+  on public.contract_recurring_billing, public.contract_invoice_schedule,
+     public.company_insurance_policies
+  to authenticated;
+grant select on public.invoice_reminder_events,
+  public.contractor_compliance_reminders, public.company_insurance_alerts
+  to authenticated;
+grant all on public.contract_recurring_billing,
+  public.contract_invoice_schedule, public.invoice_reminder_events,
+  public.contractor_compliance_reminders,
+  public.company_insurance_policies, public.company_insurance_alerts
+  to service_role;
+
+-- ============================================================================
+-- Verification (ivibez-test first):
+-- select tablename, policyname, cmd from pg_policies
+--  where schemaname = 'public' and tablename in
+--    ('contract_recurring_billing','contract_invoice_schedule',
+--     'invoice_reminder_events','contractor_compliance_reminders',
+--     'company_insurance_policies','company_insurance_alerts')
+--  order by tablename, policyname;
+--   -- recurring/schedule/insurance: 4 each; reminder events,
+--   -- compliance reminders, insurance alerts: SELECT only.
+-- select id, public from storage.buckets where id = 'company-insurance';
+--   -- company-insurance | false
+-- Role spot checks (app/PostgREST JWTs; SQL editor bypasses RLS):
+--   member/vendor/client: select count(*) from
+--     public.contract_recurring_billing;                 -- 0
+--   manager: select count(*) from public.contract_invoice_schedule s
+--     where not public.can_access_recurring_billing(s.contract_id); -- 0
+--   client: select count(*) from public.contract_invoice_schedule
+--     where recurring_id is not null;  -- 0 (own award rows only)
+--   select status, count(*) from public.contract_invoice_schedule
+--     group by 1;  -- award draft/invoiced + recurring scheduled/...
+--   manager/member/vendor/client: select count(*) from
+--     public.company_insurance_policies;                 -- 0
+-- End of b-recurring-compliance.sql
+-- ============================================================================
+
+-- ===== C: time clock + retention + push + health =====
+-- ============================================================================
+-- Part C gaps fragment: self-perform time tracking (feature-flagged OFF),
+-- document retention / audit export support, PWA web-push subscriptions,
+-- system-health cron runs / backup records / alert dedupe.
+--
+-- FRAGMENT ONLY: parent integrates this into the next migration (0038+).
+-- Do NOT run standalone against production without the parent migration
+-- wrapper. Idempotent: create table/index if not exists, add column if not
+-- exists, drop policy/trigger if exists + recreate. Safe to re-run.
+-- Test in ivibez-test first, then production.
+--
+-- Depends on existing helpers (0001/0016/0030/0033):
+--   public.current_org_id(), public.current_role_name(),
+--   public.is_platform_admin(), public.is_org_admin(),
+--   public.can_manage_contract(uuid), public.is_own_employee(uuid),
+--   public.contract_employee_assignments (0033),
+--   public.timesheets.contract_id (0032).
+--
+-- Visibility model enforced here (API routes re-check the same rules;
+-- service-role routes bypass RLS so their checks are load-bearing):
+--   * owner/admin: everything in their org (+ platform admin: all orgs)
+--   * manager: time segments/geofences only for contracts assigned to
+--     them (contracts.owner_id = manager); no retention/system tables
+--   * employee (member): own time segments + own push subscriptions;
+--     no dollar columns exist on any table in this fragment
+--   * client / vendor (contractor) / auditor / viewer: nothing here,
+--     except auditor keeps existing audit_logs SELECT (0030) for export
+-- ============================================================================
+
+-- ============================================================================
+-- 1. Time tracking settings (per org, OFF by default)
+-- ============================================================================
+-- Clock-in/out was previously brainstorming-only; it ships dark. No row =
+-- disabled. An owner/admin must explicitly enable it per org (Settings ->
+-- Time Tracking) before any employee can clock in. The guard trigger in
+-- section 3 enforces this even for service-role API writes.
+
+create table if not exists public.time_tracking_settings (
+  org_id uuid not null primary key
+    references public.organizations(id) on delete cascade,
+  clock_enabled boolean not null default false,
+  -- off: never check location; warn: record + require acknowledgement
+  -- when outside the fence (default); enforce: hard-block outside.
+  geofence_mode text not null default 'warn'
+    check (geofence_mode in ('off','warn','enforce')),
+  -- When true, clock in/out without browser coordinates is rejected
+  -- (only meaningful when the contract has a geofence; see trigger).
+  require_location boolean not null default false,
+  updated_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+comment on table public.time_tracking_settings is
+  'Per-org self-perform clock in/out feature flag (Part C). clock_enabled defaults false; admin enables. geofence_mode warn = warn+acknowledge, enforce = hard block.';
+
+-- ============================================================================
+-- 2. Contract site geofences
+-- ============================================================================
+-- Separate table (not contracts columns) so site coordinates never ride
+-- along in contracts_visible / client or contractor contract payloads.
+
+create table if not exists public.contract_site_geofences (
+  contract_id uuid not null primary key
+    references public.contracts(id) on delete cascade,
+  org_id uuid references public.organizations(id) on delete cascade,
+  site_label text,
+  latitude double precision not null
+    check (latitude >= -90 and latitude <= 90),
+  longitude double precision not null
+    check (longitude >= -180 and longitude <= 180),
+  radius_m integer not null default 200
+    check (radius_m >= 25 and radius_m <= 5000),
+  geofence_enabled boolean not null default true,
+  updated_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_contract_site_geofences_org
+  on public.contract_site_geofences(org_id);
+
+comment on table public.contract_site_geofences is
+  'Optional job-site geofence per contract (Part C). Admin/manager-assigned read; employees never read coordinates directly (API returns label/radius + server-computed in/out).';
+
+-- ============================================================================
+-- 3. Time clock segments
+-- ============================================================================
+-- One row per clock-in -> clock-out segment against an assigned contract.
+-- On clock-out the API writes draft timesheet row(s) (split by ET date,
+-- entry_type=work, contract_id set) and links them via
+-- time_clock_segment_timesheets. Saturday-submit / Tuesday-approval /
+-- no-self-approval stay entirely in the existing timesheets guard (0013);
+-- segments themselves are never submitted or approved.
+-- No pay-rate / dollar columns anywhere here (employee-visible).
+
+create table if not exists public.time_clock_segments (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete cascade,
+  employee_id uuid not null
+    references public.employees(id) on delete cascade,
+  profile_id uuid not null,               -- employee login (profiles.id)
+  contract_id uuid not null
+    references public.contracts(id) on delete cascade,
+  assignment_id uuid
+    references public.contract_employee_assignments(id) on delete set null,
+  clock_in_at timestamptz not null default now(),
+  clock_out_at timestamptz,
+  status text not null default 'open'
+    check (status in ('open','closed','corrected','void')),
+  source text not null default 'clock'
+    check (source in ('clock','admin_correction')),
+  clock_in_latitude double precision
+    check (clock_in_latitude is null
+           or (clock_in_latitude >= -90 and clock_in_latitude <= 90)),
+  clock_in_longitude double precision
+    check (clock_in_longitude is null
+           or (clock_in_longitude >= -180 and clock_in_longitude <= 180)),
+  clock_in_accuracy_m double precision
+    check (clock_in_accuracy_m is null or clock_in_accuracy_m >= 0),
+  clock_out_latitude double precision
+    check (clock_out_latitude is null
+           or (clock_out_latitude >= -90 and clock_out_latitude <= 90)),
+  clock_out_longitude double precision
+    check (clock_out_longitude is null
+           or (clock_out_longitude >= -180 and clock_out_longitude <= 180)),
+  clock_out_accuracy_m double precision
+    check (clock_out_accuracy_m is null or clock_out_accuracy_m >= 0),
+  -- in | out | unknown (no coords) | not_configured (no fence / mode off)
+  clock_in_geofence_status text not null default 'unknown'
+    check (clock_in_geofence_status in ('in','out','unknown','not_configured')),
+  clock_in_distance_m double precision,
+  clock_in_warning_acknowledged boolean not null default false,
+  clock_out_geofence_status text
+    check (clock_out_geofence_status is null
+           or clock_out_geofence_status in ('in','out','unknown','not_configured')),
+  clock_out_distance_m double precision,
+  clock_out_warning_acknowledged boolean not null default false,
+  note text,
+  -- Admin correction audit (originals preserved on first correction).
+  corrected_by uuid,
+  corrected_at timestamptz,
+  correction_reason text,
+  original_clock_in_at timestamptz,
+  original_clock_out_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint time_clock_segments_period_check
+    check (clock_out_at is null or clock_out_at > clock_in_at),
+  constraint time_clock_segments_open_check
+    check (status <> 'open' or clock_out_at is null)
+);
+
+-- Same columns for a pre-existing table (partial earlier run).
+alter table public.time_clock_segments
+  add column if not exists assignment_id uuid,
+  add column if not exists clock_in_warning_acknowledged boolean not null default false,
+  add column if not exists clock_out_warning_acknowledged boolean not null default false,
+  add column if not exists corrected_by uuid,
+  add column if not exists corrected_at timestamptz,
+  add column if not exists correction_reason text,
+  add column if not exists original_clock_in_at timestamptz,
+  add column if not exists original_clock_out_at timestamptz;
+
+-- One open segment per employee, enforced in the DB (double clock-in race).
+create unique index if not exists idx_time_clock_segments_one_open
+  on public.time_clock_segments(employee_id)
+  where status = 'open';
+create index if not exists idx_time_clock_segments_org_in
+  on public.time_clock_segments(org_id, clock_in_at desc);
+create index if not exists idx_time_clock_segments_employee_in
+  on public.time_clock_segments(employee_id, clock_in_at desc);
+create index if not exists idx_time_clock_segments_contract_in
+  on public.time_clock_segments(contract_id, clock_in_at desc);
+create index if not exists idx_time_clock_segments_profile
+  on public.time_clock_segments(profile_id, clock_in_at desc);
+
+comment on table public.time_clock_segments is
+  'Self-perform clock in/out segments (Part C, feature-flagged off by default). Closed segments feed draft timesheets; no dollar columns.';
+
+-- Segment -> draft timesheet row(s) it created (split by ET date).
+create table if not exists public.time_clock_segment_timesheets (
+  segment_id uuid not null
+    references public.time_clock_segments(id) on delete cascade,
+  timesheet_id uuid not null
+    references public.timesheets(id) on delete cascade,
+  work_date date not null,
+  hours numeric(6,2) not null check (hours > 0 and hours <= 24),
+  created_at timestamptz not null default now(),
+  primary key (segment_id, timesheet_id)
+);
+
+create index if not exists idx_time_clock_segment_timesheets_ts
+  on public.time_clock_segment_timesheets(timesheet_id);
+
+-- Haversine distance in metres.
+create or replace function public.geo_distance_m(
+  p_lat1 double precision, p_lng1 double precision,
+  p_lat2 double precision, p_lng2 double precision)
+returns double precision
+language sql immutable as $$
+  select 6371000.0 * 2 * asin(sqrt(
+    power(sin(radians(p_lat2 - p_lat1) / 2), 2)
+    + cos(radians(p_lat1)) * cos(radians(p_lat2))
+      * power(sin(radians(p_lng2 - p_lng1) / 2), 2)))
+$$;
+
+revoke all on function public.geo_distance_m(double precision,double precision,double precision,double precision) from public;
+grant execute on function public.geo_distance_m(double precision,double precision,double precision,double precision)
+  to authenticated, service_role;
+
+-- Guard: feature flag, assignment, geofence warn/enforce, employee
+-- immutability. Runs for service-role writes too (auth.uid() is null
+-- there, so actor checks are skipped but flag/assignment/geofence are not).
+create or replace function public.time_clock_segments_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_settings public.time_tracking_settings%rowtype;
+  v_fence public.contract_site_geofences%rowtype;
+  v_has_settings boolean;
+  v_has_fence boolean;
+  v_is_admin boolean;
+  v_et_today date := (now() at time zone 'America/New_York')::date;
+begin
+  new.updated_at := now();
+
+  select * into v_settings from public.time_tracking_settings
+   where org_id = new.org_id;
+  v_has_settings := found;
+
+  -- Feature flag: clock-sourced segments require the org opt-in.
+  if tg_op = 'INSERT' and new.source = 'clock'
+     and not (v_has_settings and v_settings.clock_enabled) then
+    raise exception 'Time tracking is not enabled for this organization. An admin must enable it in Settings.'
+      using errcode = '42501';
+  end if;
+
+  -- Assignment: employee must be assigned to the contract (assigned/active,
+  -- within start/end dates), or be the contract owner (manager/admin
+  -- self-performing their own contract).
+  if tg_op = 'INSERT' and new.source = 'clock' then
+    if not exists (
+      select 1 from public.contract_employee_assignments a
+       where a.contract_id = new.contract_id
+         and a.employee_id = new.employee_id
+         and a.status in ('assigned','active')
+         and (a.start_date is null or a.start_date <= v_et_today)
+         and (a.end_date is null or a.end_date >= v_et_today)
+    ) and not exists (
+      select 1 from public.contracts c
+       where c.id = new.contract_id and c.owner_id = new.profile_id
+    ) then
+      raise exception 'You are not assigned to this contract.'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  -- Geofence evaluation (clock source only; admin corrections keep the
+  -- recorded statuses and are never blocked by location).
+  if new.source = 'clock' then
+    select * into v_fence from public.contract_site_geofences
+     where contract_id = new.contract_id and geofence_enabled;
+    v_has_fence := found;
+
+    if tg_op = 'INSERT'
+       or new.clock_in_latitude is distinct from old.clock_in_latitude
+       or new.clock_in_longitude is distinct from old.clock_in_longitude then
+      if not v_has_fence or not v_has_settings
+         or v_settings.geofence_mode = 'off' then
+        new.clock_in_geofence_status := 'not_configured';
+        new.clock_in_distance_m := null;
+      elsif new.clock_in_latitude is null or new.clock_in_longitude is null then
+        if v_settings.require_location then
+          raise exception 'Location is required to clock in on this contract. Allow location access and try again.'
+            using errcode = '42501';
+        end if;
+        new.clock_in_geofence_status := 'unknown';
+        new.clock_in_distance_m := null;
+      else
+        new.clock_in_distance_m := public.geo_distance_m(
+          v_fence.latitude, v_fence.longitude,
+          new.clock_in_latitude, new.clock_in_longitude);
+        new.clock_in_geofence_status :=
+          case when new.clock_in_distance_m <= v_fence.radius_m
+               then 'in' else 'out' end;
+        if new.clock_in_geofence_status = 'out' then
+          if v_settings.geofence_mode = 'enforce' then
+            raise exception 'You appear to be outside the job-site area for this contract. Clock-in is blocked by your admin''s geofence setting.'
+              using errcode = '42501';
+          elsif not new.clock_in_warning_acknowledged then
+            raise exception 'GEOFENCE_WARNING: outside job-site area; acknowledgement required.'
+              using errcode = '42501';
+          end if;
+        end if;
+      end if;
+    end if;
+
+    if new.clock_out_at is not null
+       and (tg_op = 'INSERT' or old.clock_out_at is null
+            or new.clock_out_latitude is distinct from old.clock_out_latitude
+            or new.clock_out_longitude is distinct from old.clock_out_longitude) then
+      if not v_has_fence or not v_has_settings
+         or v_settings.geofence_mode = 'off' then
+        new.clock_out_geofence_status := 'not_configured';
+        new.clock_out_distance_m := null;
+      elsif new.clock_out_latitude is null or new.clock_out_longitude is null then
+        if v_settings.require_location then
+          raise exception 'Location is required to clock out on this contract. Allow location access and try again.'
+            using errcode = '42501';
+        end if;
+        new.clock_out_geofence_status := 'unknown';
+        new.clock_out_distance_m := null;
+      else
+        new.clock_out_distance_m := public.geo_distance_m(
+          v_fence.latitude, v_fence.longitude,
+          new.clock_out_latitude, new.clock_out_longitude);
+        new.clock_out_geofence_status :=
+          case when new.clock_out_distance_m <= v_fence.radius_m
+               then 'in' else 'out' end;
+        if new.clock_out_geofence_status = 'out' then
+          if v_settings.geofence_mode = 'enforce' then
+            raise exception 'You appear to be outside the job-site area for this contract. Clock-out is blocked by your admin''s geofence setting.'
+              using errcode = '42501';
+          elsif not new.clock_out_warning_acknowledged then
+            raise exception 'GEOFENCE_WARNING: outside job-site area; acknowledgement required.'
+              using errcode = '42501';
+          end if;
+        end if;
+      end if;
+    end if;
+  end if;
+
+  -- Direct authenticated writes (not service role): a non-admin may only
+  -- close their own open segment; identity/clock-in fields are immutable.
+  -- Admin time changes must carry a correction reason.
+  if tg_op = 'UPDATE' and auth.uid() is not null then
+    v_is_admin := public.is_platform_admin()
+      or (new.org_id = public.current_org_id() and public.is_org_admin());
+    if not v_is_admin then
+      if old.profile_id <> auth.uid() or old.status <> 'open'
+         or new.profile_id is distinct from old.profile_id
+         or new.employee_id is distinct from old.employee_id
+         or new.contract_id is distinct from old.contract_id
+         or new.org_id is distinct from old.org_id
+         or new.clock_in_at is distinct from old.clock_in_at
+         or new.status not in ('open','closed') then
+        raise exception 'Only an admin can correct a time segment.'
+          using errcode = '42501';
+      end if;
+    elsif (new.clock_in_at is distinct from old.clock_in_at
+           or new.clock_out_at is distinct from old.clock_out_at
+           or new.status is distinct from old.status)
+          and coalesce(btrim(new.correction_reason), '') = '' then
+      raise exception 'A correction reason is required.'
+        using errcode = '23514';
+    end if;
+  end if;
+
+  return new;
+end $$;
+
+revoke all on function public.time_clock_segments_guard() from public;
+
+drop trigger if exists trg_time_clock_segments_guard on public.time_clock_segments;
+create trigger trg_time_clock_segments_guard
+  before insert or update on public.time_clock_segments
+  for each row execute function public.time_clock_segments_guard();
+
+-- ============================================================================
+-- 4. Document retention policies + archive/delete queue (admin only)
+-- ============================================================================
+-- Scan only QUEUES items; nothing is ever auto-archived or auto-deleted.
+-- An admin approves each queue item, legal hold blocks execution, and
+-- every execution is audit-logged by the API.
+
+create table if not exists public.document_retention_policies (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null
+    references public.organizations(id) on delete cascade,
+  -- Source table the policy scans (allowlisted in lib/retention/sources.ts).
+  source_table text not null check (source_table in (
+    'contractor_documents','client_documents','proposal_files',
+    'contractor_agreements','email_logs','audit_logs')),
+  -- Document type within the source ('*' = all types in that source).
+  doc_type text not null default '*',
+  retention_days integer not null check (retention_days >= 30),
+  action text not null default 'review'
+    check (action in ('review','archive','delete')),
+  enabled boolean not null default true,
+  -- Policy-level legal hold: scan skips this doc type entirely.
+  legal_hold boolean not null default false,
+  legal_hold_reason text,
+  notes text,
+  created_by uuid,
+  updated_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (org_id, source_table, doc_type)
+);
+
+create index if not exists idx_retention_policies_org
+  on public.document_retention_policies(org_id, enabled);
+
+comment on table public.document_retention_policies is
+  'Retention policy per source table + doc type (Part C). Admin only. Scan queues items; execution is always a separate admin approval.';
+
+create table if not exists public.document_retention_queue (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid not null
+    references public.organizations(id) on delete cascade,
+  policy_id uuid
+    references public.document_retention_policies(id) on delete set null,
+  source_table text not null,
+  source_id text not null,
+  doc_type text,
+  title text,
+  storage_bucket text,
+  storage_path text,
+  archive_bucket text,
+  archive_path text,
+  document_created_at timestamptz,
+  eligible_at timestamptz,
+  action text not null default 'review'
+    check (action in ('review','archive','delete')),
+  status text not null default 'pending'
+    check (status in ('pending','approved','archived','deleted',
+                      'skipped','failed')),
+  legal_hold boolean not null default false,
+  legal_hold_reason text,
+  reviewed_by uuid,
+  reviewed_at timestamptz,
+  executed_by uuid,
+  executed_at timestamptz,
+  error text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  -- One queue row per document per action: re-scans never duplicate, and
+  -- a skipped/archived/deleted item is never silently re-queued.
+  unique (org_id, source_table, source_id, action)
+);
+
+create index if not exists idx_retention_queue_org_status
+  on public.document_retention_queue(org_id, status, created_at desc);
+
+comment on table public.document_retention_queue is
+  'Archive/delete review queue (Part C). Admin only; legal_hold blocks execution; nothing auto-executes.';
+
+-- Private archive bucket: archived files move here ({org_id}/{source}/...),
+-- original object removed, source row storage pointer cleared by the API.
+insert into storage.buckets (id, name, public)
+values ('document-archive', 'document-archive', false)
+on conflict (id) do update set public = false;
+
+drop policy if exists document_archive_storage_select on storage.objects;
+create policy document_archive_storage_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'document-archive'
+         and (public.is_platform_admin()
+              or ((storage.foldername(name))[1] = public.current_org_id()::text
+                  and public.is_org_admin())));
+drop policy if exists document_archive_storage_insert on storage.objects;
+create policy document_archive_storage_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'document-archive'
+         and (public.is_platform_admin()
+              or ((storage.foldername(name))[1] = public.current_org_id()::text
+                  and public.is_org_admin())));
+drop policy if exists document_archive_storage_update on storage.objects;
+create policy document_archive_storage_update on storage.objects
+  for update to authenticated
+  using (bucket_id = 'document-archive'
+         and (public.is_platform_admin()
+              or ((storage.foldername(name))[1] = public.current_org_id()::text
+                  and public.is_org_admin())))
+  with check (bucket_id = 'document-archive'
+         and (public.is_platform_admin()
+              or ((storage.foldername(name))[1] = public.current_org_id()::text
+                  and public.is_org_admin())));
+drop policy if exists document_archive_storage_delete on storage.objects;
+create policy document_archive_storage_delete on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'document-archive'
+         and (public.is_platform_admin()
+              or ((storage.foldername(name))[1] = public.current_org_id()::text
+                  and public.is_org_admin())));
+
+-- ============================================================================
+-- 5. Web-push subscriptions (own rows only)
+-- ============================================================================
+-- Endpoint + keys are per-browser push credentials: treat like tokens.
+-- Only the owner reads/writes them via RLS; the server sender uses the
+-- service role and prunes endpoints the push service reports gone (410).
+
+create table if not exists public.push_subscriptions (
+  id uuid default gen_random_uuid() not null primary key,
+  user_id uuid not null,                  -- profiles.id / auth user
+  org_id uuid references public.organizations(id) on delete set null,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  device_label text,
+  is_active boolean not null default true,
+  failure_count integer not null default 0,
+  last_success_at timestamptz,
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_push_subscriptions_user
+  on public.push_subscriptions(user_id, is_active);
+
+comment on table public.push_subscriptions is
+  'Web-push subscriptions (Part C PWA). Own-row RLS only; endpoint/keys are credentials, never expose to other users.';
+
+-- ============================================================================
+-- 6. System health: cron runs, backup records, alert dedupe
+-- ============================================================================
+
+create table if not exists public.cron_runs (
+  id uuid default gen_random_uuid() not null primary key,
+  job_name text not null,
+  status text not null default 'running'
+    check (status in ('running','success','failed')),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  details jsonb not null default '{}'::jsonb,
+  error text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_cron_runs_job_started
+  on public.cron_runs(job_name, started_at desc);
+
+comment on table public.cron_runs is
+  'Cron execution log (Part C system health). Written by cron routes via service role; admin-read.';
+
+create table if not exists public.backup_records (
+  id uuid default gen_random_uuid() not null primary key,
+  -- Null = platform-level backup (whole Supabase project).
+  org_id uuid references public.organizations(id) on delete set null,
+  backup_type text not null default 'manual_export'
+    check (backup_type in ('manual_export','pg_dump','supabase_managed',
+                           'storage_export','other')),
+  status text not null default 'completed'
+    check (status in ('completed','failed','in_progress')),
+  performed_at timestamptz not null default now(),
+  performed_by uuid,
+  size_bytes bigint check (size_bytes is null or size_bytes >= 0),
+  -- Where it lives, in words only (e.g. "admin laptop, encrypted drive").
+  -- NEVER store credentials, connection strings or signed URLs here.
+  location_note text,
+  notes text,
+  next_due_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_backup_records_org_performed
+  on public.backup_records(org_id, performed_at desc);
+
+comment on table public.backup_records is
+  'Manual backup log (Part C). Supabase free plan has no automated backups/PITR; admins record each manual export/pg_dump here. No secrets in location_note.';
+
+create table if not exists public.health_alert_state (
+  check_key text not null primary key,
+  status text not null default 'ok' check (status in ('ok','failing')),
+  -- Sorted failing check names; a changed signature re-alerts immediately,
+  -- an unchanged one re-alerts at most every 24h (API-enforced).
+  failure_signature text,
+  last_checked_at timestamptz,
+  last_alerted_at timestamptz,
+  last_recovered_at timestamptz,
+  details jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+comment on table public.health_alert_state is
+  'Health-alert dedupe state (Part C). One row per check suite; service-role written, admin-read.';
+
+-- ============================================================================
+-- 7. RLS
+-- ============================================================================
+
+alter table public.time_tracking_settings enable row level security;
+alter table public.contract_site_geofences enable row level security;
+alter table public.time_clock_segments enable row level security;
+alter table public.time_clock_segment_timesheets enable row level security;
+alter table public.document_retention_policies enable row level security;
+alter table public.document_retention_queue enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.cron_runs enable row level security;
+alter table public.backup_records enable row level security;
+alter table public.health_alert_state enable row level security;
+
+revoke all on public.time_tracking_settings, public.contract_site_geofences,
+  public.time_clock_segments, public.time_clock_segment_timesheets,
+  public.document_retention_policies, public.document_retention_queue,
+  public.push_subscriptions, public.cron_runs, public.backup_records,
+  public.health_alert_state
+  from public, anon;
+grant select, insert, update, delete on
+  public.time_tracking_settings, public.contract_site_geofences,
+  public.time_clock_segments, public.time_clock_segment_timesheets,
+  public.document_retention_policies, public.document_retention_queue,
+  public.push_subscriptions, public.cron_runs, public.backup_records,
+  public.health_alert_state
+  to authenticated, service_role;
+
+-- Settings: staff read own org (employee must see the flag), admin writes.
+drop policy if exists gaps_time_settings_select on public.time_tracking_settings;
+create policy gaps_time_settings_select on public.time_tracking_settings
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id()
+             and public.current_role_name() in ('owner','admin','manager','member')));
+drop policy if exists gaps_time_settings_insert on public.time_tracking_settings;
+create policy gaps_time_settings_insert on public.time_tracking_settings
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists gaps_time_settings_update on public.time_tracking_settings;
+create policy gaps_time_settings_update on public.time_tracking_settings
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists gaps_time_settings_delete on public.time_tracking_settings;
+create policy gaps_time_settings_delete on public.time_tracking_settings
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Geofences: admin org-wide; manager only contracts assigned to them
+-- (can_manage_contract = org admin or manager owner). Employees get
+-- label/radius via the API, never coordinates. Writes admin only.
+drop policy if exists gaps_geofences_select on public.contract_site_geofences;
+create policy gaps_geofences_select on public.contract_site_geofences
+  for select to authenticated
+  using (public.can_manage_contract(contract_id));
+drop policy if exists gaps_geofences_insert on public.contract_site_geofences;
+create policy gaps_geofences_insert on public.contract_site_geofences
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists gaps_geofences_update on public.contract_site_geofences;
+create policy gaps_geofences_update on public.contract_site_geofences
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists gaps_geofences_delete on public.contract_site_geofences;
+create policy gaps_geofences_delete on public.contract_site_geofences
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Segments: employee own; manager assigned contracts only; admin org.
+drop policy if exists gaps_segments_select on public.time_clock_segments;
+create policy gaps_segments_select on public.time_clock_segments
+  for select to authenticated
+  using (public.is_platform_admin()
+         or profile_id = auth.uid()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (public.current_role_name() = 'manager'
+             and public.can_manage_contract(contract_id)));
+drop policy if exists gaps_segments_insert on public.time_clock_segments;
+create policy gaps_segments_insert on public.time_clock_segments
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin())
+              or (profile_id = auth.uid()
+                  and org_id = public.current_org_id()
+                  and public.current_role_name() in ('owner','admin','manager','member')
+                  and public.is_own_employee(employee_id)));
+drop policy if exists gaps_segments_update on public.time_clock_segments;
+create policy gaps_segments_update on public.time_clock_segments
+  for update to authenticated
+  using (public.is_platform_admin()
+         or profile_id = auth.uid()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or org_id = public.current_org_id());
+drop policy if exists gaps_segments_delete on public.time_clock_segments;
+create policy gaps_segments_delete on public.time_clock_segments
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Segment->timesheet links follow the segment's visibility.
+drop policy if exists gaps_segment_timesheets_select on public.time_clock_segment_timesheets;
+create policy gaps_segment_timesheets_select on public.time_clock_segment_timesheets
+  for select to authenticated
+  using (exists (
+    select 1 from public.time_clock_segments s
+     where s.id = segment_id
+       and (public.is_platform_admin()
+            or s.profile_id = auth.uid()
+            or (s.org_id = public.current_org_id() and public.is_org_admin())
+            or (public.current_role_name() = 'manager'
+                and public.can_manage_contract(s.contract_id)))));
+drop policy if exists gaps_segment_timesheets_insert on public.time_clock_segment_timesheets;
+create policy gaps_segment_timesheets_insert on public.time_clock_segment_timesheets
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or exists (select 1 from public.time_clock_segments s
+                          where s.id = segment_id
+                            and s.org_id = public.current_org_id()
+                            and public.is_org_admin()));
+drop policy if exists gaps_segment_timesheets_delete on public.time_clock_segment_timesheets;
+create policy gaps_segment_timesheets_delete on public.time_clock_segment_timesheets
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or exists (select 1 from public.time_clock_segments s
+                     where s.id = segment_id
+                       and s.org_id = public.current_org_id()
+                       and public.is_org_admin()));
+
+-- Retention: admin only, own org (platform: all). No manager/employee/
+-- client/contractor/auditor access.
+drop policy if exists gaps_retention_policies_all on public.document_retention_policies;
+create policy gaps_retention_policies_all on public.document_retention_policies
+  for all to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+drop policy if exists gaps_retention_queue_all on public.document_retention_queue;
+create policy gaps_retention_queue_all on public.document_retention_queue
+  for all to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Push subscriptions: strictly own rows.
+drop policy if exists gaps_push_subscriptions_all on public.push_subscriptions;
+create policy gaps_push_subscriptions_all on public.push_subscriptions
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- Cron runs / health state: admin read (any org admin; platform-level
+-- operational data), service-role writes only (no authenticated writes).
+drop policy if exists gaps_cron_runs_select on public.cron_runs;
+create policy gaps_cron_runs_select on public.cron_runs
+  for select to authenticated
+  using (public.is_platform_admin()
+         or public.current_role_name() in ('owner','admin'));
+drop policy if exists gaps_health_alert_state_select on public.health_alert_state;
+create policy gaps_health_alert_state_select on public.health_alert_state
+  for select to authenticated
+  using (public.is_platform_admin()
+         or public.current_role_name() in ('owner','admin'));
+
+-- Backup records: admin own org + platform-level rows; platform all.
+drop policy if exists gaps_backup_records_select on public.backup_records;
+create policy gaps_backup_records_select on public.backup_records
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (public.current_role_name() in ('owner','admin')
+             and (org_id is null or org_id = public.current_org_id())));
+drop policy if exists gaps_backup_records_insert on public.backup_records;
+create policy gaps_backup_records_insert on public.backup_records
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (public.is_org_admin()
+                  and (org_id is null or org_id = public.current_org_id())));
+drop policy if exists gaps_backup_records_update on public.backup_records;
+create policy gaps_backup_records_update on public.backup_records
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (public.is_org_admin()
+             and (org_id is null or org_id = public.current_org_id())))
+  with check (public.is_platform_admin()
+              or (public.is_org_admin()
+                  and (org_id is null or org_id = public.current_org_id())));
+drop policy if exists gaps_backup_records_delete on public.backup_records;
+create policy gaps_backup_records_delete on public.backup_records
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (public.is_org_admin()
+             and (org_id is null or org_id = public.current_org_id())));
+
+-- ============================================================================
+-- Verification (ivibez-test first):
+--   select org_id, clock_enabled, geofence_mode
+--     from public.time_tracking_settings;  -- no rows / false = dark
+--   select tablename, rowsecurity from pg_tables
+--    where tablename in ('time_tracking_settings','contract_site_geofences',
+--      'time_clock_segments','time_clock_segment_timesheets',
+--      'document_retention_policies','document_retention_queue',
+--      'push_subscriptions','cron_runs','backup_records',
+--      'health_alert_state');              -- all rowsecurity = true
+--   select id, public from storage.buckets where id = 'document-archive';
+-- ============================================================================
+
+
+-- ============================================================================
+-- 0039_client_system.sql — CLIENT SYSTEM (DB layer): client accounts with
+-- no organization required, an OPTIONAL client company profile, scoped
+-- client team members/invites, and company linking of existing client
+-- records, all under strict RLS isolation.
+--
+-- Run in ivibez-test FIRST, then production. Idempotent and partial-run
+-- safe: create-if-not-exists / add-column-if-not-exists / drop-policy-
+-- if-exists throughout; re-running the whole file after a partial run
+-- is the recovery path (no cleanup/drop needed). Depends on 0035
+-- (contractor isolation + contractor team invites), 0036 (RLS recursion
+-- fix pattern), 0037 (contractor bidding) and 0038 (client agreements/
+-- reviews/recurring billing). Also appended to 0001_full_schema.sql so
+-- a fresh database gets it in one run.
+--
+-- MODEL (why this shape): organizations is the iVIbeZ org; a client is
+-- NOT an organization and needs none. A client login is a profiles row
+-- with role 'client' and org_id NULL (signup below). The optional
+-- company profile is public.client_companies — org_id there is the
+-- iVIbeZ org the company does business with (staff scoping), NOT an
+-- org the client belongs to; it may stay NULL until staff/API sets it.
+-- Team membership is public.client_company_members with a SCOPED role
+-- (principal/team_lead/team_member/billing/viewer); profiles.role stays
+-- 'client' for every member, so no member can ever satisfy a staff
+-- branch (owner/admin/manager/member) anywhere. One ACTIVE membership
+-- per login (same rule as contractor teams, 0035): a login belongs to
+-- at most one client company at a time, which keeps "whose records am
+-- I looking at" unambiguous. Personal records (no client_company_id)
+-- keep working exactly as before, own-login only.
+--
+-- ROLE MATRIX (enforced by public.client_can() + the policies below;
+-- the API must mirror it, RLS is the net):
+--   capability        principal team_lead team_member billing viewer
+--   view records         yes       yes        yes       yes    yes
+--   create request       yes       yes        yes        -      -
+--   view quotes*         yes       yes        yes       yes     -
+--   decide quotes        yes       yes         -         -      -
+--   view contracts       yes       yes        yes       yes    yes
+--   approve contract     yes        -          -         -      -
+--   sign agreements      yes        -          -         -      -
+--   view agreements*     yes       yes         -        yes     -
+--   view invoices*       yes       yes         -        yes     -
+--   view documents*      yes       yes        yes       yes    yes
+--   upload documents     yes       yes        yes       yes     -
+--   view progress*       yes       yes        yes       yes    yes
+--   reviews view/submit  yes       yes        yes        -      -
+--   view referrals       yes       yes         -        yes     -
+--   manage company       yes       yes         -         -      -
+--   manage team          yes       yes+        -         -      -
+--   (* sent/client_visible rows only: draft quotes, draft invoices,
+--    draft agreements and non-client_visible progress/documents are
+--    never shown to any client role. + team_lead cannot remove or
+--    demote the principal or another team_lead, and cannot archive
+--    the company or change its org/principal/CRM link.)
+--
+-- ISOLATION (the point of this file):
+--   * A client login sees only their own records and their own
+--     company's records. Never another client/company, never the
+--     contractor roster or a contractor's identity (contracts_visible
+--     now masks vendor_id/contractor_id/source_proposal_id/
+--     crm_contact_id for every client-side viewer), never internal
+--     amounts/profit (final_amount, contractor_cost_amount,
+--     original_budget_amount, agreed_payout_amount, contract_
+--     profitability, scope contract_amount_before/after stay exactly
+--     as masked as 0034/0035 left them; scope price_impact and the
+--     invoice schedule narrow to billing-capable roles), never the
+--     inbox (personal claimed rows only, unchanged), never proposals
+--     as a company (proposals_client_visible stays personal-only),
+--     never CRM, email log, expenses, timesheets or bid data.
+--   * Contractor isolation (0035) is untouched and wins over client
+--     identity: is_contractor_login() is excluded from every client
+--     branch, staff/contractor profiles cannot become client team
+--     members (guard trigger), and a client membership never grants
+--     contractor or staff access.
+--   * No RLS recursion: every cross-table check in a policy goes
+--     through a SECURITY DEFINER helper (0036 pattern); no policy
+--     contains a subquery against its own table.
+--   * Writes that matter (invites, accept, role changes, linking)
+--     go through the RPCs below or the service-role API after its own
+--     authorization; direct PostgREST writes are fenced by RLS +
+--     guard triggers so a client cannot link records to a company,
+--     forge a membership, or escalate a role.
+--
+-- APP/API NOTES FOR THE PARENT (DB layer only; no UI in this package):
+--   * Client signup: pass user_metadata account_type='client' (or
+--     role='client') at auth signup; handle_new_user() then creates
+--     role 'client', org_id NULL. Anything else keeps the existing
+--     'vendor' default, so contractor signup is unchanged. The
+--     current /api/signup hardcodes vendor — it must forward
+--     account_type for the client flow. Existing org-less vendor/
+--     viewer accounts can convert via claim_client_account() (refuses
+--     staff and anyone contractor-linked).
+--   * Company create: create_client_company(name, org_id, ...) RPC
+--     (atomic company + principal membership + record linking), or
+--     direct insert with created_by = principal_profile_id = auth.uid().
+--   * Team invites: invite_client_team_member(company, email, role)
+--     returns the raw token ONCE for the API to email (hash stored);
+--     accept via accept_client_company_invitation(token) after the
+--     invitee signs up/logs in with the invited email. Invitations
+--     rows carry client_company_id + client_team_role, role='client';
+--     org_id may be NULL for client-company invites only.
+--   * Linking existing records: link_client_company_records(company)
+--     links the principal's own records (profile-id matches only,
+--     never bare email matches) and inherits company onto contract
+--     children. New child rows inherit client_company_id from their
+--     contract/request/quote/invoice automatically (guard trigger).
+-- ============================================================================
+
+
+-- ============================================================================
+-- 1. Client signup/login with NO organization
+-- ============================================================================
+-- handle_new_user(): 0015 body, plus account_type. Only the exact
+-- values account_type='client' or role='client' in user_metadata
+-- produce a client profile; staff roles in metadata are ignored
+-- (never owner/admin/manager/member from self-signup), and the
+-- default stays 'vendor' so contractor signup is unchanged.
+-- org_id is never set here: a client needs no organization.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_is_client boolean :=
+    coalesce(new.raw_user_meta_data->>'account_type', '') = 'client'
+    or coalesce(new.raw_user_meta_data->>'role', '') = 'client';
+begin
+  insert into public.profiles (
+    id, email, role, first_name, last_name, full_name, phone, company,
+    address_line1, address_line2, city, state, postal_code, country,
+    country_code
+  ) values (
+    new.id,
+    lower(new.email),
+    case when v_is_client then 'client' else 'vendor' end,
+    new.raw_user_meta_data->>'first_name',
+    new.raw_user_meta_data->>'last_name',
+    nullif(trim(coalesce(new.raw_user_meta_data->>'first_name','') || ' ' ||
+                coalesce(new.raw_user_meta_data->>'last_name','')), ''),
+    new.raw_user_meta_data->>'phone',
+    nullif(btrim(coalesce(new.raw_user_meta_data->>'company', '')), ''),
+    new.raw_user_meta_data->>'address_line1',
+    new.raw_user_meta_data->>'address_line2',
+    new.raw_user_meta_data->>'city',
+    new.raw_user_meta_data->>'state',
+    new.raw_user_meta_data->>'postal_code',
+    new.raw_user_meta_data->>'country',
+    new.raw_user_meta_data->>'country_code'
+  )
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+-- Is the caller a genuine client-side login? (Not staff, not platform,
+-- not a contractor login — contractor isolation wins dual identity.)
+-- Role 'viewer'/NULL counts: pre-0039 org-less signups and claimed
+-- records ride on those roles until claim promotes them to 'client'.
+create or replace function public.is_client_login()
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select auth.uid() is not null
+     and not public.is_platform_admin()
+     and not public.is_contractor_login()
+     and coalesce(public.current_role_name(), 'client')
+         in ('client', 'viewer')
+$$;
+
+revoke all on function public.is_client_login() from public;
+grant execute on function public.is_client_login()
+  to authenticated, service_role;
+
+comment on function public.is_client_login() is
+  'Client system (0039): caller is a client-side login (role client/viewer, org not required), never staff/platform/contractor. Contractor isolation (0035) wins dual identity.';
+
+-- Convert an existing org-less vendor/viewer account to a client
+-- account (e.g. signed up before the client flow existed, or claimed
+-- records by email). Refuses staff, org-attached profiles, and anyone
+-- contractor-linked (roster row or active contractor team seat):
+-- those identities are settled and must not silently flip.
+create or replace function public.claim_client_account()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_org  uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'sign in required' using errcode = '42501';
+  end if;
+  select p.role, p.org_id into v_role, v_org
+  from public.profiles p where p.id = auth.uid();
+  if not found then
+    raise exception 'no profile for this account' using errcode = 'P0002';
+  end if;
+  if v_role = 'client' then
+    return 'client';  -- already a client account; idempotent
+  end if;
+  if coalesce(v_role, 'viewer') not in ('vendor', 'viewer')
+     or v_org is not null
+     or public.is_platform_admin()
+     or exists (select 1 from public.contractors c
+                 where c.profile_id = auth.uid())
+     or exists (select 1 from public.contractor_team_members m
+                 where m.profile_id = auth.uid() and m.status = 'active') then
+    raise exception 'this account cannot become a client account'
+      using errcode = '42501';
+  end if;
+  perform set_config('app.client_company_system', 'on', true);
+  update public.profiles set role = 'client', updated_at = now()
+  where id = auth.uid();
+  perform set_config('app.client_company_system', 'off', true);
+  return 'client';
+end $$;
+
+revoke all on function public.claim_client_account() from public;
+grant execute on function public.claim_client_account()
+  to authenticated, service_role;
+
+comment on function public.claim_client_account() is
+  'Client system (0039): org-less vendor/viewer login converts itself to role client (no org). Refuses staff/org-attached/contractor-linked accounts.';
+
+
+-- ============================================================================
+-- 2. client_companies: the OPTIONAL client company profile
+-- ============================================================================
+-- Deliberately NO internal-notes / margin / cost columns: the
+-- principal can read this row and RLS cannot mask a column, so
+-- anything internal about a client company lives in CRM (staff-only),
+-- never here. crm_contact_id is a staff-side link only; it is masked
+-- from client viewers by the guard-verified select policy shape
+-- (clients read the row, so the API must not render crm_contact_id
+-- to them — same convention as contract_invoice_schedule.notes).
+create table if not exists public.client_companies (
+  id uuid default gen_random_uuid() not null primary key,
+  org_id uuid references public.organizations(id) on delete set null,
+  name text not null check (btrim(name) <> ''),
+  legal_name text,
+  dba text,
+  entity_type text check (entity_type is null or entity_type in
+    ('individual','company','government','nonprofit','other')),
+  industry text,
+  website text,
+  email text,
+  phone text,
+  address_line1 text,
+  address_line2 text,
+  city text,
+  state text,
+  postal_code text,
+  country text,
+  -- Billing contact snapshot (prefill for invoices/agreements).
+  billing_name text,
+  billing_email text,
+  billing_address text,
+  -- Public government identifiers only. No tax IDs / EINs here.
+  uei text,
+  cage_code text,
+  logo_url text,
+  status text not null default 'active'
+    check (status in ('active','archived')),
+  principal_profile_id uuid references public.profiles(id)
+    on delete set null,
+  crm_contact_id uuid references public.crm_contacts(id)
+    on delete set null,
+  created_by uuid references public.profiles(id) on delete set null,
+  archived_at timestamptz,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+comment on table public.client_companies is
+  'Client system (0039): optional client company profile. org_id = the iVIbeZ org it does business with (staff scoping), not an org the client joins; may be NULL. No internal notes/margins by design (principal can read the row).';
+
+-- One active company per principal login (mirrors one active
+-- membership per login below).
+create unique index if not exists uq_client_companies_active_principal
+  on public.client_companies (principal_profile_id)
+  where principal_profile_id is not null and status = 'active';
+create index if not exists idx_client_companies_org_status
+  on public.client_companies (org_id, status, created_at desc);
+create index if not exists idx_client_companies_crm_contact
+  on public.client_companies (crm_contact_id)
+  where crm_contact_id is not null;
+create index if not exists idx_client_companies_created_by
+  on public.client_companies (created_by)
+  where created_by is not null;
+
+-- ============================================================================
+-- 3. client_company_members: scoped team roles
+-- ============================================================================
+-- The principal ALSO has a membership row (team_role 'principal');
+-- client_companies.principal_profile_id is the denormalized pointer.
+-- status 'invited' rows are pending invites (profile_id may be null
+-- until accept); only 'active' rows grant anything.
+create table if not exists public.client_company_members (
+  id uuid default gen_random_uuid() not null primary key,
+  client_company_id uuid not null
+    references public.client_companies(id) on delete cascade,
+  org_id uuid references public.organizations(id) on delete set null,
+  profile_id uuid references public.profiles(id) on delete set null,
+  email text not null check (btrim(email) <> ''),
+  display_name text,
+  team_role text not null default 'team_member'
+    check (team_role in
+      ('principal','team_lead','team_member','billing','viewer')),
+  status text not null default 'invited'
+    check (status in ('invited','active','removed')),
+  invited_by uuid references public.profiles(id) on delete set null,
+  invitation_id uuid references public.invitations(id)
+    on delete set null,
+  joined_at timestamptz,
+  removed_at timestamptz,
+  removed_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
+);
+
+comment on table public.client_company_members is
+  'Client system (0039): scoped client team roles principal/team_lead/team_member/billing/viewer. profiles.role stays client for every member. One active membership per login; only active rows grant access.';
+
+-- One active company per login; one live row per company+email; one
+-- active principal per company.
+create unique index if not exists uq_client_company_members_active_profile
+  on public.client_company_members (profile_id)
+  where profile_id is not null and status = 'active';
+create unique index if not exists uq_client_company_members_live_email
+  on public.client_company_members (client_company_id, lower(email))
+  where status in ('invited','active');
+create unique index if not exists uq_client_company_members_principal
+  on public.client_company_members (client_company_id)
+  where team_role = 'principal' and status = 'active';
+create index if not exists idx_client_company_members_company
+  on public.client_company_members (client_company_id, status);
+create index if not exists idx_client_company_members_org
+  on public.client_company_members (org_id, status);
+create index if not exists idx_client_company_members_email
+  on public.client_company_members (lower(email))
+  where status in ('invited','active');
+
+
+-- ============================================================================
+-- 4. Helpers (ALL security definer: policies never subquery their own
+--    table, so no RLS recursion — the 0036 lesson)
+-- ============================================================================
+
+-- The caller's scoped role in a company, or NULL. Principal pointer
+-- counts even if the membership row is missing (repair tolerance for
+-- a partial create); archived companies grant nothing.
+create or replace function public.client_company_role(p_company_id uuid)
+returns text
+language sql stable security definer set search_path = public as $$
+  select case
+    when p_company_id is null or auth.uid() is null then null
+    when public.is_contractor_login() then null
+    else coalesce(
+      (select m.team_role
+         from public.client_company_members m
+         join public.client_companies c on c.id = m.client_company_id
+        where m.client_company_id = p_company_id
+          and m.profile_id = auth.uid()
+          and m.status = 'active'
+          and c.status = 'active'
+        limit 1),
+      (select 'principal'
+         from public.client_companies c
+        where c.id = p_company_id
+          and c.principal_profile_id = auth.uid()
+          and c.status = 'active'
+        limit 1))
+  end
+$$;
+
+create or replace function public.is_client_company_member(
+  p_company_id uuid,
+  p_roles text[] default null)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.client_company_role(p_company_id) is not null
+     and (p_roles is null
+          or public.client_company_role(p_company_id) = any (p_roles))
+$$;
+
+-- Capability matrix from the header, in one place. Unknown capability
+-- or non-member = false (fail closed).
+create or replace function public.client_can(
+  p_company_id uuid,
+  p_capability text)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select case public.client_company_role(p_company_id)
+    when 'principal' then p_capability in (
+      'view_records','create_request','view_quotes','decide_quotes',
+      'view_contracts','approve_contracts','sign_agreements',
+      'view_agreements','view_billing','view_documents',
+      'upload_documents','view_progress','view_reviews',
+      'submit_review','view_referrals','manage_company','manage_team')
+    when 'team_lead' then p_capability in (
+      'view_records','create_request','view_quotes','decide_quotes',
+      'view_contracts','view_agreements','view_billing',
+      'view_documents','upload_documents','view_progress',
+      'view_reviews','submit_review','view_referrals',
+      'manage_company','manage_team')
+    when 'team_member' then p_capability in (
+      'view_records','create_request','view_quotes','view_contracts',
+      'view_documents','upload_documents','view_progress',
+      'view_reviews','submit_review')
+    when 'billing' then p_capability in (
+      'view_records','view_quotes','view_contracts','view_agreements',
+      'view_billing','view_documents','upload_documents',
+      'view_progress','view_referrals')
+    when 'viewer' then p_capability in (
+      'view_records','view_contracts','view_documents','view_progress')
+    else false
+  end
+$$;
+
+-- The caller's one active company (membership or principal pointer).
+create or replace function public.my_client_company_id()
+returns uuid
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    (select m.client_company_id
+       from public.client_company_members m
+       join public.client_companies c on c.id = m.client_company_id
+      where m.profile_id = auth.uid()
+        and m.status = 'active'
+        and c.status = 'active'
+      limit 1),
+    (select c.id from public.client_companies c
+      where c.principal_profile_id = auth.uid()
+        and c.status = 'active'
+      limit 1))
+$$;
+
+create or replace function public.my_client_membership()
+returns table (client_company_id uuid, team_role text, member_id uuid)
+language sql stable security definer set search_path = public as $$
+  select m.client_company_id, m.team_role, m.id
+  from public.client_company_members m
+  join public.client_companies c on c.id = m.client_company_id
+  where m.profile_id = auth.uid()
+    and m.status = 'active'
+    and c.status = 'active'
+  union all
+  select c.id, 'principal', null
+  from public.client_companies c
+  where c.principal_profile_id = auth.uid()
+    and c.status = 'active'
+    and not exists (select 1 from public.client_company_members m2
+                     where m2.profile_id = auth.uid()
+                       and m2.status = 'active')
+  limit 1
+$$;
+
+-- Manager scope for a client company: assigned to at least one linked
+-- record (manager = assigned only, standing rule). Security definer
+-- so the companies/members policies do not recurse into record RLS.
+-- NOTE: defined here, but it reads client_company_id columns added in
+-- section 5 — SQL function bodies are validated at creation, so the
+-- real definition is created there; this placeholder is replaced.
+create or replace function public.manager_can_see_client_company(
+  p_company_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select false
+$$;
+
+revoke all on function public.client_company_role(uuid),
+  public.is_client_company_member(uuid, text[]),
+  public.client_can(uuid, text),
+  public.my_client_company_id(),
+  public.my_client_membership(),
+  public.manager_can_see_client_company(uuid) from public;
+grant execute on function public.client_company_role(uuid),
+  public.is_client_company_member(uuid, text[]),
+  public.client_can(uuid, text),
+  public.my_client_company_id(),
+  public.my_client_membership(),
+  public.manager_can_see_client_company(uuid)
+  to authenticated, service_role;
+
+comment on function public.client_can(uuid, text) is
+  'Client system (0039) capability matrix: principal/team_lead/team_member/billing/viewer. Fail-closed for non-members and unknown capabilities.';
+comment on function public.my_client_company_id() is
+  'Client system (0039): caller''s one active client company, or NULL. No organization required.';
+
+
+-- ============================================================================
+-- 5. Link existing records to a client company
+-- ============================================================================
+-- client_company_id on every client-facing record where company
+-- sharing is sensible. NOT on proposals or inbox_messages (never
+-- company-shared, see header), NOT on contract_progress_updates /
+-- photos / milestones (they inherit through their contract and stay
+-- client_visible-gated), NOT on notifications (personal).
+-- contracts also gains client_user_id (the client login) alongside
+-- the legacy client_id; the link guard in section 7 keeps the two in
+-- sync so old and new code read the same client.
+do $$
+declare
+  t text;
+begin
+  foreach t in array array[
+    'service_requests','client_quotes','contracts','invoices',
+    'client_documents','client_agreements','client_review_requests',
+    'client_reviews','referrals','referral_partners',
+    'client_access_links','crm_contacts']
+  loop
+    execute format(
+      'alter table public.%I add column if not exists client_company_id uuid',
+      t);
+    if not exists (
+      select 1 from pg_constraint
+      where conname = t || '_client_company_id_fkey'
+        and conrelid = ('public.' || t)::regclass
+    ) then
+      execute format(
+        'alter table public.%I add constraint %I foreign key '
+        || '(client_company_id) references public.client_companies(id) '
+        || 'on delete set null',
+        t, t || '_client_company_id_fkey');
+    end if;
+    execute format(
+      'create index if not exists %I on public.%I (client_company_id) '
+      || 'where client_company_id is not null',
+      'idx_' || t || '_client_company', t);
+  end loop;
+end $$;
+
+alter table public.contracts
+  add column if not exists client_user_id uuid;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'contracts_client_user_id_fkey'
+      and conrelid = 'public.contracts'::regclass
+  ) then
+    alter table public.contracts
+      add constraint contracts_client_user_id_fkey
+      foreign key (client_user_id) references public.profiles(id)
+      on delete set null;
+  end if;
+end $$;
+create index if not exists idx_contracts_client_user
+  on public.contracts (client_user_id)
+  where client_user_id is not null;
+
+comment on column public.contracts.client_user_id is
+  'Client system (0039): client login for this contract, kept in sync with legacy client_id by trg_client_company_link_guard.';
+comment on column public.contracts.client_company_id is
+  'Client system (0039): client company this contract belongs to; its active team sees the contract per scoped role. NULL = personal client only.';
+
+-- Backfill the sync pair once (idempotent; only fills NULLs).
+update public.contracts set client_user_id = client_id
+ where client_user_id is null and client_id is not null;
+update public.contracts set client_id = client_user_id
+ where client_id is null and client_user_id is not null;
+
+-- Manager scope, real definition now that link columns exist:
+-- assigned to a linked contract/request/quote/invoice/agreement/
+-- review/referral of this company. Employee (member) gets nothing.
+create or replace function public.manager_can_see_client_company(
+  p_company_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_company_id is not null
+     and auth.uid() is not null
+     and public.current_role_name() = 'manager'
+     and (exists (select 1 from public.contracts c
+                   where c.client_company_id = p_company_id
+                     and c.owner_id = auth.uid())
+          or exists (select 1 from public.service_requests r
+                      where r.client_company_id = p_company_id
+                        and r.assigned_to = auth.uid())
+          or exists (select 1 from public.client_quotes q
+                      where q.client_company_id = p_company_id
+                        and q.assigned_to = auth.uid())
+          or exists (select 1 from public.invoices i
+                      where i.client_company_id = p_company_id
+                        and i.assigned_to = auth.uid())
+          or exists (select 1 from public.client_agreements a
+                      where a.client_company_id = p_company_id
+                        and a.assigned_to = auth.uid())
+          or exists (select 1 from public.client_review_requests rr
+                      where rr.client_company_id = p_company_id
+                        and rr.assigned_to = auth.uid())
+          or exists (select 1 from public.referrals rf
+                      where rf.client_company_id = p_company_id
+                        and rf.assigned_to = auth.uid()))
+$$;
+
+revoke all on function public.manager_can_see_client_company(uuid)
+  from public;
+grant execute on function public.manager_can_see_client_company(uuid)
+  to authenticated, service_role;
+
+
+-- ============================================================================
+-- 6. Guards: client_companies + client_company_members
+-- ============================================================================
+
+-- Company guard: normalize emails; non-admin client writers
+-- (principal/team_lead via RLS) cannot move the company to another
+-- org, change the principal, relink CRM, or (team_lead) archive it.
+-- Service role / SQL editor (auth.uid() null) and platform/org admins
+-- bypass the locks, not the stamps.
+create or replace function public.client_companies_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_is_admin boolean;
+begin
+  new.email := nullif(lower(btrim(coalesce(new.email, ''))), '');
+  new.billing_email :=
+    nullif(lower(btrim(coalesce(new.billing_email, ''))), '');
+  if tg_op = 'INSERT' then
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+    new.created_by := coalesce(new.created_by, auth.uid());
+    return new;
+  end if;
+  new.updated_at := now();
+  if new.status = 'archived' and old.status <> 'archived' then
+    new.archived_at := coalesce(new.archived_at, now());
+  elsif new.status = 'active' then
+    new.archived_at := null;
+  end if;
+  v_is_admin := auth.uid() is null
+    or public.is_service_role()
+    or public.is_platform_admin()
+    or (coalesce(new.org_id, old.org_id) = public.current_org_id()
+        and public.is_org_admin());
+  if not v_is_admin then
+    if new.org_id is distinct from old.org_id
+       or new.principal_profile_id is distinct from old.principal_profile_id
+       or new.crm_contact_id is distinct from old.crm_contact_id
+       or new.created_by is distinct from old.created_by
+       or new.created_at is distinct from old.created_at then
+      raise exception
+        'only an admin can change company org, principal, or CRM link'
+        using errcode = '42501';
+    end if;
+    if new.status is distinct from old.status
+       and public.client_company_role(old.id) is distinct from 'principal' then
+      raise exception 'only the principal can archive or restore the company'
+        using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.client_companies_guard() from public;
+drop trigger if exists trg_client_companies_guard
+  on public.client_companies;
+create trigger trg_client_companies_guard
+  before insert or update on public.client_companies
+  for each row execute function public.client_companies_guard();
+
+-- After a company is created with a principal, make sure the
+-- principal membership row exists (any creation path: RPC, direct
+-- insert, admin). Skips silently when the profile is not yet
+-- client-eligible (e.g. admin pre-created the company for a
+-- vendor-role signup); accept/claim + link RPCs repair it later.
+create or replace function public.client_companies_principal_membership()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_email text;
+  v_role  text;
+  v_org   uuid;
+begin
+  if new.principal_profile_id is null then
+    return new;
+  end if;
+  select p.email, p.role, p.org_id into v_email, v_role, v_org
+  from public.profiles p where p.id = new.principal_profile_id;
+  if v_email is null
+     or coalesce(v_role, 'client') not in ('client', 'viewer')
+     or (v_org is not null and v_org is distinct from new.org_id) then
+    return new;
+  end if;
+  insert into public.client_company_members (
+    client_company_id, org_id, profile_id, email, team_role, status,
+    invited_by, joined_at)
+  values (
+    new.id, new.org_id, new.principal_profile_id, lower(v_email),
+    'principal', 'active', new.created_by, now())
+  on conflict do nothing;
+  return new;
+end $$;
+
+revoke all on function public.client_companies_principal_membership()
+  from public;
+drop trigger if exists trg_client_companies_principal_membership
+  on public.client_companies;
+create trigger trg_client_companies_principal_membership
+  after insert on public.client_companies
+  for each row
+  execute function public.client_companies_principal_membership();
+
+-- Member guard, enforced for EVERY writer (service role included):
+-- org follows the company, email normalized, an active member's
+-- profile must be a client-side login (role client/viewer, org NULL
+-- or the company org), never staff and never contractor-linked, and
+-- the principal pointer and principal membership must agree.
+create or replace function public.client_company_members_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company_org uuid;
+  v_principal   uuid;
+  v_status      text;
+begin
+  select c.org_id, c.principal_profile_id, c.status
+    into v_company_org, v_principal, v_status
+  from public.client_companies c
+  where c.id = new.client_company_id;
+  if not found then
+    raise exception 'client company not found' using errcode = '23503';
+  end if;
+  new.org_id := v_company_org;
+  new.email := lower(btrim(new.email));
+  if tg_op = 'INSERT' then
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+  else
+    new.updated_at := now();
+    new.created_at := old.created_at;
+    if new.client_company_id is distinct from old.client_company_id then
+      raise exception 'a membership cannot move to another company'
+        using errcode = '42501';
+    end if;
+  end if;
+  if new.status = 'active' then
+    new.joined_at := coalesce(new.joined_at, now());
+    new.removed_at := null;
+    new.removed_by := null;
+  elsif new.status = 'removed' then
+    new.removed_at := coalesce(new.removed_at, now());
+  end if;
+  if new.team_role = 'principal' and new.status = 'active'
+     and v_principal is not null
+     and new.profile_id is distinct from v_principal then
+    raise exception
+      'principal membership must match the company principal'
+      using errcode = '42501';
+  end if;
+  if new.profile_id is not null and new.status = 'active' then
+    if not exists (
+      select 1 from public.profiles p
+      where p.id = new.profile_id
+        and coalesce(p.role, 'client') in ('client', 'viewer')
+        and (p.org_id is null or p.org_id = v_company_org)
+    ) then
+      raise exception
+        'client team member profile must be a client account'
+        using errcode = '42501';
+    end if;
+    if exists (select 1 from public.contractors c
+                where c.profile_id = new.profile_id)
+       or exists (select 1 from public.contractor_team_members m
+                   where m.profile_id = new.profile_id
+                     and m.status = 'active') then
+      raise exception
+        'a contractor login cannot be a client team member'
+        using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.client_company_members_guard() from public;
+drop trigger if exists trg_client_company_members_guard
+  on public.client_company_members;
+create trigger trg_client_company_members_guard
+  before insert or update on public.client_company_members
+  for each row execute function public.client_company_members_guard();
+
+-- Last-principal protection: an active company always keeps an active
+-- principal. Archiving the company first (or deleting it, cascade)
+-- is the way out; demoting/removing/deleting the last principal
+-- while the company is active is refused for every writer.
+create or replace function public.client_company_members_principal_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if old.team_role = 'principal' and old.status = 'active'
+     and (tg_op = 'DELETE'
+          or new.team_role <> 'principal'
+          or new.status <> 'active')
+     and exists (select 1 from public.client_companies c
+                  where c.id = old.client_company_id
+                    and c.status = 'active')
+     and not exists (select 1 from public.client_company_members m
+                      where m.client_company_id = old.client_company_id
+                        and m.id <> old.id
+                        and m.team_role = 'principal'
+                        and m.status = 'active') then
+    raise exception
+      'archive the company before removing its last principal'
+      using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end $$;
+
+revoke all on function
+  public.client_company_members_principal_guard() from public;
+drop trigger if exists trg_client_company_members_principal_guard
+  on public.client_company_members;
+create trigger trg_client_company_members_principal_guard
+  before update or delete on public.client_company_members
+  for each row
+  execute function public.client_company_members_principal_guard();
+
+
+-- Keep member org_id in step when an admin moves a company between
+-- iVIbeZ orgs (staff scoping only; client access keys on membership).
+create or replace function public.client_companies_org_sync()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.org_id is distinct from old.org_id then
+    update public.client_company_members
+       set org_id = new.org_id
+     where client_company_id = new.id
+       and org_id is distinct from new.org_id;
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.client_companies_org_sync() from public;
+drop trigger if exists trg_client_companies_org_sync
+  on public.client_companies;
+create trigger trg_client_companies_org_sync
+  after update of org_id on public.client_companies
+  for each row execute function public.client_companies_org_sync();
+
+
+-- ============================================================================
+-- 7. Link guard on every client_company_id table
+-- ============================================================================
+-- One generic BEFORE trigger (attached per table below):
+--   * Inheritance: a child row with no company inherits it from its
+--     contract / service request / quote / invoice, so team visibility
+--     follows the parent record instead of silently orphaning.
+--   * Org consistency for EVERY writer: a record and its company
+--     must belong to the same iVIbeZ org when both are set; a record
+--     with no org adopts the company's org.
+--   * Link changes are admin/service only: a signed-in non-admin
+--     (client, manager, employee, contractor) cannot set, move, or
+--     clear client_company_id directly — linking goes through
+--     link_client_company_records() or the service-role API. The one
+--     exception is a client creating their OWN service request /
+--     document for their own company (create_request /
+--     upload_documents capability), which is the portal happy path.
+--   * contracts only: client_user_id <-> client_id stay in sync.
+-- Field access goes through to_jsonb(NEW) so one function serves
+-- tables with different FK shapes without plpgsql field errors.
+create or replace function public.client_company_link_guard()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_row       jsonb := to_jsonb(new);
+  v_old       jsonb := case when tg_op = 'UPDATE'
+                            then to_jsonb(old) else '{}'::jsonb end;
+  v_company   uuid := nullif(v_row->>'client_company_id', '')::uuid;
+  v_old_co    uuid := nullif(v_old->>'client_company_id', '')::uuid;
+  v_org       uuid := nullif(v_row->>'org_id', '')::uuid;
+  v_co_org    uuid;
+  v_parent_co uuid;
+  v_is_admin  boolean;
+begin
+  -- Inheritance from parent record (only fills a NULL link).
+  if v_company is null then
+    if nullif(v_row->>'contract_id', '') is not null then
+      select c.client_company_id into v_parent_co
+      from public.contracts c
+      where c.id = (v_row->>'contract_id')::uuid;
+    end if;
+    if v_parent_co is null
+       and nullif(v_row->>'service_request_id', '') is not null then
+      select r.client_company_id into v_parent_co
+      from public.service_requests r
+      where r.id = (v_row->>'service_request_id')::uuid;
+    end if;
+    if v_parent_co is null
+       and nullif(v_row->>'quote_id', '') is not null then
+      select q.client_company_id into v_parent_co
+      from public.client_quotes q
+      where q.id = (v_row->>'quote_id')::uuid;
+    end if;
+    if v_parent_co is null
+       and nullif(v_row->>'invoice_id', '') is not null then
+      select i.client_company_id into v_parent_co
+      from public.invoices i
+      where i.id = (v_row->>'invoice_id')::uuid;
+    end if;
+    v_company := v_parent_co;
+  end if;
+
+  -- contracts: keep client_user_id and legacy client_id in sync.
+  if tg_table_name = 'contracts' then
+    if nullif(v_row->>'client_user_id', '') is null
+       and nullif(v_row->>'client_id', '') is not null then
+      v_row := jsonb_set(v_row, '{client_user_id}',
+                         to_jsonb(v_row->>'client_id'));
+    elsif nullif(v_row->>'client_id', '') is null
+       and nullif(v_row->>'client_user_id', '') is not null then
+      v_row := jsonb_set(v_row, '{client_id}',
+                         to_jsonb(v_row->>'client_user_id'));
+    elsif nullif(v_row->>'client_id', '') is not null
+       and nullif(v_row->>'client_user_id', '') is not null
+       and v_row->>'client_id' <> v_row->>'client_user_id' then
+      raise exception
+        'contracts client_id and client_user_id must be the same client'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  if v_company is not null then
+    select c.org_id into v_co_org
+    from public.client_companies c where c.id = v_company;
+    if not found then
+      raise exception 'client company not found' using errcode = '23503';
+    end if;
+    if v_org is not null and v_co_org is not null
+       and v_org <> v_co_org then
+      raise exception
+        'record organization does not match the client company organization'
+        using errcode = '42501';
+    end if;
+    if v_org is null and v_co_org is not null then
+      v_org := v_co_org;
+      v_row := jsonb_set(v_row, '{org_id}', to_jsonb(v_co_org::text));
+    end if;
+  end if;
+
+  -- Who may change the link itself? The GUC branch is the validated
+  -- RPC path (section 8): it still requires manage_company on the
+  -- target company, so even a leaked GUC cannot link foreign records.
+  v_is_admin := auth.uid() is null
+    or public.is_service_role()
+    or public.is_platform_admin()
+    or (coalesce(v_org, nullif(v_old->>'org_id', '')::uuid)
+          = public.current_org_id()
+        and public.is_org_admin())
+    or (coalesce(current_setting('app.client_company_system', true), '')
+          = 'on'
+        and v_company is not null
+        and public.client_can(v_company, 'manage_company'));
+  if not v_is_admin
+     and v_company is distinct from v_old_co
+     and not (tg_op = 'INSERT'
+              and tg_table_name in ('service_requests', 'client_documents')
+              and v_company is not null
+              and public.client_can(v_company,
+                    case tg_table_name
+                      when 'service_requests' then 'create_request'
+                      else 'upload_documents' end)
+              and coalesce(nullif(v_row->>'submitted_by', '')::uuid,
+                           nullif(v_row->>'client_id', '')::uuid,
+                           nullif(v_row->>'created_by', '')::uuid)
+                    = auth.uid()) then
+    raise exception
+      'only an admin can link a record to a client company'
+      using errcode = '42501';
+  end if;
+
+  v_row := jsonb_set(v_row, '{client_company_id}',
+                     coalesce(to_jsonb(v_company::text), 'null'::jsonb));
+  -- Generated columns must not round-trip through NEW.
+  v_row := v_row - 'balance_due_cents';
+  new := jsonb_populate_record(new, v_row);
+  return new;
+end $$;
+
+revoke all on function public.client_company_link_guard() from public;
+
+do $$
+declare
+  t text;
+begin
+  foreach t in array array[
+    'service_requests','client_quotes','contracts','invoices',
+    'client_documents','client_agreements','client_review_requests',
+    'client_reviews','referrals','referral_partners',
+    'client_access_links','crm_contacts']
+  loop
+    execute format(
+      'drop trigger if exists trg_client_company_link_guard on public.%I',
+      t);
+    execute format(
+      'create trigger trg_client_company_link_guard '
+      || 'before insert or update on public.%I '
+      || 'for each row execute function public.client_company_link_guard()',
+      t);
+  end loop;
+end $$;
+
+
+-- ============================================================================
+-- 8. RPCs: create company, link records, team invites
+-- ============================================================================
+-- The 'app.client_company_system' GUC is set transaction-locally by
+-- these SECURITY DEFINER RPCs AFTER they validate the caller, so the
+-- guard triggers can tell a validated system action (accept invite,
+-- link records) from a direct PostgREST write. PostgREST callers
+-- cannot set arbitrary GUCs, so this is not a client-reachable flag.
+
+-- Internal linker (no grants; only definer RPCs below call it).
+-- Profile-id matches only — never bare email matches, so a shared
+-- inbox cannot pull another person's records into a company.
+create or replace function public.client_company_link_records_internal(
+  p_company_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_principal uuid;
+  v_org       uuid;
+  v_counts    jsonb := '{}'::jsonb;
+  v_n         integer;
+  v_i         integer;
+begin
+  select c.principal_profile_id, c.org_id into v_principal, v_org
+  from public.client_companies c where c.id = p_company_id;
+  if not found then
+    raise exception 'client company not found' using errcode = 'P0002';
+  end if;
+  perform set_config('app.client_company_system', 'on', true);
+
+  update public.service_requests set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and (client_id = v_principal or user_id = v_principal)
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('service_requests', v_n);
+
+  update public.contracts set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and (client_id = v_principal or client_user_id = v_principal)
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('contracts', v_n);
+
+  update public.client_quotes set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('client_quotes', v_n);
+
+  update public.invoices set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_profile_id = v_principal
+     and (v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('invoices', v_n);
+
+  update public.client_documents set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('client_documents', v_n);
+
+  update public.client_agreements set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_profile_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('client_agreements', v_n);
+
+  update public.client_review_requests
+     set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_profile_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts
+    || jsonb_build_object('client_review_requests', v_n);
+
+  update public.client_reviews set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and client_profile_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('client_reviews', v_n);
+
+  update public.referral_partners set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and profile_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('referral_partners', v_n);
+
+  update public.referrals r set client_company_id = p_company_id
+   where r.client_company_id is null
+     and exists (select 1 from public.referral_partners p
+                  where p.id = r.partner_id
+                    and p.client_company_id = p_company_id)
+     and (r.org_id is null or v_org is null or r.org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('referrals', v_n);
+
+  update public.crm_contacts set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and profile_id = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts || jsonb_build_object('crm_contacts', v_n);
+
+  update public.client_access_links set client_company_id = p_company_id
+   where client_company_id is null and v_principal is not null
+     and claimed_by = v_principal
+     and (org_id is null or v_org is null or org_id = v_org);
+  get diagnostics v_n = row_count;
+  v_counts := v_counts
+    || jsonb_build_object('client_access_links', v_n);
+
+  -- Inheritance pass: children of now-linked parents follow. Three
+  -- rounds cover contract -> invoice -> review-request chains.
+  for v_i in 1..3 loop
+    update public.client_quotes q set client_company_id = p_company_id
+     where q.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = q.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.service_requests r
+                        where r.id = q.service_request_id
+                          and r.client_company_id = p_company_id));
+    update public.invoices i set client_company_id = p_company_id
+     where i.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = i.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.service_requests r
+                        where r.id = i.service_request_id
+                          and r.client_company_id = p_company_id));
+    update public.client_documents d set client_company_id = p_company_id
+     where d.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = d.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.service_requests r
+                        where r.id = d.service_request_id
+                          and r.client_company_id = p_company_id)
+            or exists (select 1 from public.invoices i
+                        where i.id = d.invoice_id
+                          and i.client_company_id = p_company_id));
+    update public.client_agreements a set client_company_id = p_company_id
+     where a.client_company_id is null
+       and exists (select 1 from public.contracts c
+                    where c.id = a.contract_id
+                      and c.client_company_id = p_company_id);
+    update public.client_review_requests rr
+       set client_company_id = p_company_id
+     where rr.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = rr.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.invoices i
+                        where i.id = rr.invoice_id
+                          and i.client_company_id = p_company_id));
+    update public.client_reviews rv set client_company_id = p_company_id
+     where rv.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = rv.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.invoices i
+                        where i.id = rv.invoice_id
+                          and i.client_company_id = p_company_id));
+    update public.referrals rf set client_company_id = p_company_id
+     where rf.client_company_id is null
+       and (exists (select 1 from public.contracts c
+                     where c.id = rf.contract_id
+                       and c.client_company_id = p_company_id)
+            or exists (select 1 from public.service_requests r
+                        where r.id = rf.service_request_id
+                          and r.client_company_id = p_company_id)
+            or exists (select 1 from public.client_quotes q
+                        where q.id = rf.quote_id
+                          and q.client_company_id = p_company_id));
+  end loop;
+
+  perform set_config('app.client_company_system', 'off', true);
+  return v_counts;
+end $$;
+
+revoke all on function
+  public.client_company_link_records_internal(uuid) from public;
+
+-- Public linker: principal/team_lead of the company, or admin.
+create or replace function public.link_client_company_records(
+  p_company_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null and not public.is_service_role() then
+    raise exception 'sign in required' using errcode = '42501';
+  end if;
+  if not (public.is_service_role()
+          or public.is_platform_admin()
+          or public.client_can(p_company_id, 'manage_company')
+          or exists (select 1 from public.client_companies c
+                      where c.id = p_company_id
+                        and c.org_id = public.current_org_id()
+                        and public.is_org_admin())) then
+    raise exception 'not permitted to link records for this company'
+      using errcode = '42501';
+  end if;
+  return public.client_company_link_records_internal(p_company_id);
+end $$;
+
+revoke all on function public.link_client_company_records(uuid)
+  from public;
+grant execute on function public.link_client_company_records(uuid)
+  to authenticated, service_role;
+
+comment on function public.link_client_company_records(uuid) is
+  'Client system (0039): link the principal''s own records (profile-id matches only) + contract children to the company. Returns per-table counts.';
+
+
+-- Self-service company creation: caller becomes principal. No org
+-- required (p_org_id NULL is fine; staff/API can set it later).
+-- Promotes an org-less vendor/viewer signup to role 'client';
+-- refuses staff and contractor-linked accounts.
+create or replace function public.create_client_company(
+  p_name text,
+  p_org_id uuid default null,
+  p_legal_name text default null,
+  p_entity_type text default null,
+  p_email text default null,
+  p_phone text default null,
+  p_website text default null,
+  p_address_line1 text default null,
+  p_city text default null,
+  p_state text default null,
+  p_postal_code text default null,
+  p_country text default null,
+  p_billing_email text default null)
+returns public.client_companies
+language plpgsql security definer set search_path = public as $$
+declare
+  v_profile public.profiles%rowtype;
+  v_company public.client_companies%rowtype;
+  v_email   text;
+begin
+  if auth.uid() is null then
+    raise exception 'sign in required' using errcode = '42501';
+  end if;
+  if p_name is null or btrim(p_name) = '' then
+    raise exception 'company name is required' using errcode = '23502';
+  end if;
+  select * into v_profile from public.profiles where id = auth.uid();
+  if not found then
+    raise exception 'no profile for this account' using errcode = 'P0002';
+  end if;
+  if public.is_platform_admin()
+     or coalesce(v_profile.role, 'viewer')
+        not in ('client', 'viewer', 'vendor')
+     or (v_profile.org_id is not null
+         and v_profile.org_id is distinct from p_org_id)
+     or exists (select 1 from public.contractors c
+                 where c.profile_id = auth.uid())
+     or exists (select 1 from public.contractor_team_members m
+                 where m.profile_id = auth.uid()
+                   and m.status = 'active') then
+    raise exception 'this account cannot create a client company'
+      using errcode = '42501';
+  end if;
+  if public.my_client_company_id() is not null then
+    raise exception 'this account already belongs to a client company'
+      using errcode = '23505';
+  end if;
+
+  perform set_config('app.client_company_system', 'on', true);
+  if coalesce(v_profile.role, 'viewer') <> 'client' then
+    update public.profiles set role = 'client', updated_at = now()
+    where id = auth.uid();
+  end if;
+
+  insert into public.client_companies (
+    org_id, name, legal_name, entity_type, email, phone, website,
+    address_line1, city, state, postal_code, country, billing_email,
+    principal_profile_id, created_by)
+  values (
+    p_org_id, btrim(p_name), p_legal_name, p_entity_type, p_email,
+    p_phone, p_website, p_address_line1, p_city, p_state,
+    p_postal_code, p_country, p_billing_email, auth.uid(), auth.uid())
+  returning * into v_company;
+
+  -- Principal membership (after-insert trigger usually made it;
+  -- this covers a profile with no email on file).
+  v_email := coalesce(nullif(lower(btrim(coalesce(v_profile.email, ''))), ''),
+                      (select lower(u.email) from auth.users u
+                        where u.id = auth.uid()));
+  if v_email is not null then
+    insert into public.client_company_members (
+      client_company_id, org_id, profile_id, email, display_name,
+      team_role, status, invited_by, joined_at)
+    values (
+      v_company.id, v_company.org_id, auth.uid(), v_email,
+      v_profile.full_name, 'principal', 'active', auth.uid(), now())
+    on conflict do nothing;
+  end if;
+
+  perform public.client_company_link_records_internal(v_company.id);
+  perform set_config('app.client_company_system', 'off', true);
+  select * into v_company from public.client_companies
+   where id = v_company.id;
+  return v_company;
+end $$;
+
+revoke all on function public.create_client_company(
+  text, uuid, text, text, text, text, text, text, text, text, text,
+  text, text) from public;
+grant execute on function public.create_client_company(
+  text, uuid, text, text, text, text, text, text, text, text, text,
+  text, text) to authenticated, service_role;
+
+comment on function public.create_client_company(
+  text, uuid, text, text, text, text, text, text, text, text, text,
+  text, text) is
+  'Client system (0039): caller creates their client company as principal (no org required), becomes role client, own records link automatically.';
+
+-- Invite a teammate. Returns the raw token ONCE so the API can email
+-- the accept link; only its SHA-256 hash is stored (invitations
+-- guard). Principal may invite any non-principal role; team_lead may
+-- invite team_member/billing/viewer only.
+create or replace function public.invite_client_team_member(
+  p_company_id uuid,
+  p_email text,
+  p_team_role text default 'team_member',
+  p_display_name text default null)
+returns table (invitation_id uuid, member_id uuid, token text,
+               expires_at timestamptz)
+language plpgsql security definer set search_path = public as $$
+declare
+  v_company public.client_companies%rowtype;
+  v_email   text := lower(btrim(coalesce(p_email, '')));
+  v_token   text := replace(gen_random_uuid()::text, '-', '')
+                    || replace(gen_random_uuid()::text, '-', '');
+  v_invite  uuid;
+  v_member  uuid;
+  v_expires timestamptz := now() + interval '7 days';
+begin
+  if auth.uid() is null then
+    raise exception 'sign in required' using errcode = '42501';
+  end if;
+  if not public.client_can(p_company_id, 'manage_team') then
+    raise exception 'not permitted to invite team members'
+      using errcode = '42501';
+  end if;
+  if p_team_role not in ('team_lead','team_member','billing','viewer') then
+    raise exception 'invalid client team role' using errcode = '22023';
+  end if;
+  if public.client_company_role(p_company_id) = 'team_lead'
+     and p_team_role = 'team_lead' then
+    raise exception 'only the principal can invite a team lead'
+      using errcode = '42501';
+  end if;
+  if v_email = '' or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'a valid email is required' using errcode = '22023';
+  end if;
+  select * into v_company from public.client_companies
+   where id = p_company_id and status = 'active';
+  if not found then
+    raise exception 'client company not found' using errcode = 'P0002';
+  end if;
+  if exists (select 1 from public.client_company_members m
+              where m.client_company_id = p_company_id
+                and lower(m.email) = v_email
+                and m.status = 'active') then
+    raise exception 'this email is already an active team member'
+      using errcode = '23505';
+  end if;
+  -- A staff or contractor account cannot be invited into a client
+  -- team (isolation); they would be refused again at accept. A plain
+  -- vendor-role signup with no contractor link is fine: that is the
+  -- default signup state and accept converts it to client.
+  if exists (select 1 from public.profiles p
+              where lower(coalesce(p.email, '')) = v_email
+                and (coalesce(p.role, 'client') in
+                       ('owner','admin','manager','member')
+                     or exists (select 1 from public.contractors c
+                                 where c.profile_id = p.id)
+                     or exists (select 1
+                                  from public.contractor_team_members m
+                                 where m.profile_id = p.id
+                                   and m.status = 'active'))) then
+    raise exception
+      'this email belongs to a staff or contractor account'
+      using errcode = '42501';
+  end if;
+
+  perform set_config('app.client_company_system', 'on', true);
+  insert into public.invitations (
+    email, org_id, role, invited_by, expires_at, token,
+    invitee_name, client_company_id, client_team_role)
+  values (
+    v_email, v_company.org_id, 'client', auth.uid(), v_expires,
+    v_token, p_display_name, p_company_id, p_team_role)
+  returning id into v_invite;
+
+  select m.id into v_member
+  from public.client_company_members m
+  where m.client_company_id = p_company_id
+    and lower(m.email) = v_email
+    and m.status = 'invited'
+  limit 1;
+  if v_member is null then
+    insert into public.client_company_members (
+      client_company_id, org_id, email, display_name, team_role,
+      status, invited_by, invitation_id)
+    values (
+      p_company_id, v_company.org_id, v_email, p_display_name,
+      p_team_role, 'invited', auth.uid(), v_invite)
+    returning id into v_member;
+  else
+    update public.client_company_members
+       set team_role = p_team_role,
+           display_name = coalesce(p_display_name, display_name),
+           invited_by = auth.uid(),
+           invitation_id = v_invite
+     where id = v_member;
+  end if;
+  perform set_config('app.client_company_system', 'off', true);
+
+  return query select v_invite, v_member, v_token, v_expires;
+end $$;
+
+revoke all on function
+  public.invite_client_team_member(uuid, text, text, text) from public;
+grant execute on function
+  public.invite_client_team_member(uuid, text, text, text)
+  to authenticated, service_role;
+
+comment on function
+  public.invite_client_team_member(uuid, text, text, text) is
+  'Client system (0039): principal/team_lead invites a teammate; raw token returned once for the API email, hash stored.';
+
+-- Accept a team invite after signup/login with the invited email.
+-- Token (signed link) or invitation id (signed-in invitee) — email
+-- must match either way, so a forwarded link cannot be claimed by a
+-- different account.
+create or replace function public.accept_client_company_invitation(
+  p_token text default null,
+  p_invitation_id uuid default null)
+returns public.client_company_members
+language plpgsql security definer set search_path = public as $$
+declare
+  v_invite  public.invitations%rowtype;
+  v_profile public.profiles%rowtype;
+  v_member  public.client_company_members%rowtype;
+  v_email   text;
+begin
+  if auth.uid() is null then
+    raise exception 'sign in required' using errcode = '42501';
+  end if;
+  if p_token is null and p_invitation_id is null then
+    raise exception 'invitation token or id is required'
+      using errcode = '22023';
+  end if;
+  select * into v_profile from public.profiles where id = auth.uid();
+  if not found then
+    raise exception 'no profile for this account' using errcode = 'P0002';
+  end if;
+  v_email := coalesce(
+    nullif(lower(btrim(coalesce(v_profile.email, ''))), ''),
+    (select lower(u.email) from auth.users u where u.id = auth.uid()));
+
+  select * into v_invite from public.invitations i
+  where i.client_company_id is not null
+    and i.accepted_at is null
+    and i.revoked_at is null
+    and i.expires_at > now()
+    and ((p_token is not null
+          and i.token_hash = encode(
+                sha256(convert_to(p_token, 'UTF8')), 'hex'))
+         or (p_invitation_id is not null and i.id = p_invitation_id))
+  limit 1;
+  if not found then
+    raise exception 'invitation is invalid or expired'
+      using errcode = 'P0002';
+  end if;
+  if lower(v_invite.email) is distinct from v_email then
+    raise exception 'this invitation was sent to a different email'
+      using errcode = '42501';
+  end if;
+  if public.is_platform_admin()
+     or coalesce(v_profile.role, 'viewer')
+        not in ('client', 'viewer', 'vendor')
+     or exists (select 1 from public.contractors c
+                 where c.profile_id = auth.uid())
+     or exists (select 1 from public.contractor_team_members m
+                 where m.profile_id = auth.uid()
+                   and m.status = 'active') then
+    raise exception 'this account cannot join a client team'
+      using errcode = '42501';
+  end if;
+  if public.my_client_company_id() is not null
+     and public.my_client_company_id()
+         is distinct from v_invite.client_company_id then
+    raise exception 'this account already belongs to a client company'
+      using errcode = '23505';
+  end if;
+
+  perform set_config('app.client_company_system', 'on', true);
+  if coalesce(v_profile.role, 'viewer') <> 'client' then
+    update public.profiles set role = 'client', updated_at = now()
+    where id = auth.uid();
+  end if;
+
+  select * into v_member from public.client_company_members m
+  where m.client_company_id = v_invite.client_company_id
+    and (m.invitation_id = v_invite.id
+         or lower(m.email) = v_email)
+    and m.status in ('invited', 'active')
+  order by case when m.status = 'active' then 0 else 1 end
+  limit 1;
+  if found then
+    update public.client_company_members
+       set profile_id = auth.uid(),
+           status = 'active',
+           team_role = case when status = 'active' then team_role
+                            else v_invite.client_team_role end,
+           invitation_id = v_invite.id,
+           joined_at = coalesce(joined_at, now())
+     where id = v_member.id
+    returning * into v_member;
+  else
+    insert into public.client_company_members (
+      client_company_id, org_id, profile_id, email, display_name,
+      team_role, status, invited_by, invitation_id, joined_at)
+    values (
+      v_invite.client_company_id, v_invite.org_id, auth.uid(), v_email,
+      v_invite.invitee_name, v_invite.client_team_role, 'active',
+      v_invite.invited_by, v_invite.id, now())
+    returning * into v_member;
+  end if;
+
+  update public.invitations set accepted_at = now()
+  where id = v_invite.id;
+  perform set_config('app.client_company_system', 'off', true);
+  return v_member;
+end $$;
+
+revoke all on function
+  public.accept_client_company_invitation(text, uuid) from public;
+grant execute on function
+  public.accept_client_company_invitation(text, uuid)
+  to authenticated, service_role;
+
+comment on function
+  public.accept_client_company_invitation(text, uuid) is
+  'Client system (0039): signed-in invitee (email must match) joins the client company with the invited scoped role; profile becomes role client, no org required.';
+
+-- Remove a teammate (or revoke a pending invite row). Principal is
+-- protected; team_lead cannot remove a team_lead.
+create or replace function public.remove_client_team_member(
+  p_member_id uuid)
+returns public.client_company_members
+language plpgsql security definer set search_path = public as $$
+declare
+  v_member public.client_company_members%rowtype;
+begin
+  select * into v_member from public.client_company_members
+   where id = p_member_id;
+  if not found then
+    raise exception 'team member not found' using errcode = 'P0002';
+  end if;
+  if not public.client_can(v_member.client_company_id, 'manage_team') then
+    raise exception 'not permitted to manage this team'
+      using errcode = '42501';
+  end if;
+  if v_member.team_role = 'principal' then
+    raise exception 'the principal cannot be removed'
+      using errcode = '42501';
+  end if;
+  if public.client_company_role(v_member.client_company_id) = 'team_lead'
+     and v_member.team_role = 'team_lead' then
+    raise exception 'only the principal can remove a team lead'
+      using errcode = '42501';
+  end if;
+  perform set_config('app.client_company_system', 'on', true);
+  update public.client_company_members
+     set status = 'removed', removed_at = now(),
+         removed_by = auth.uid()
+   where id = p_member_id
+  returning * into v_member;
+  if v_member.invitation_id is not null then
+    update public.invitations set revoked_at = now()
+     where id = v_member.invitation_id
+       and accepted_at is null and revoked_at is null;
+  end if;
+  perform set_config('app.client_company_system', 'off', true);
+  return v_member;
+end $$;
+
+revoke all on function public.remove_client_team_member(uuid)
+  from public;
+grant execute on function public.remove_client_team_member(uuid)
+  to authenticated, service_role;
+
+-- Change a teammate's scoped role. Principal role is never granted
+-- or removed here (principal transfer is an admin action).
+create or replace function public.set_client_team_member_role(
+  p_member_id uuid,
+  p_team_role text)
+returns public.client_company_members
+language plpgsql security definer set search_path = public as $$
+declare
+  v_member public.client_company_members%rowtype;
+begin
+  if p_team_role not in ('team_lead','team_member','billing','viewer') then
+    raise exception 'invalid client team role' using errcode = '22023';
+  end if;
+  select * into v_member from public.client_company_members
+   where id = p_member_id;
+  if not found then
+    raise exception 'team member not found' using errcode = 'P0002';
+  end if;
+  if not public.client_can(v_member.client_company_id, 'manage_team') then
+    raise exception 'not permitted to manage this team'
+      using errcode = '42501';
+  end if;
+  if v_member.team_role = 'principal' then
+    raise exception 'the principal role cannot be changed here'
+      using errcode = '42501';
+  end if;
+  if public.client_company_role(v_member.client_company_id) = 'team_lead'
+     and (v_member.team_role = 'team_lead' or p_team_role = 'team_lead') then
+    raise exception 'only the principal can manage team leads'
+      using errcode = '42501';
+  end if;
+  perform set_config('app.client_company_system', 'on', true);
+  update public.client_company_members
+     set team_role = p_team_role
+   where id = p_member_id
+  returning * into v_member;
+  perform set_config('app.client_company_system', 'off', true);
+  return v_member;
+end $$;
+
+revoke all on function public.set_client_team_member_role(uuid, text)
+  from public;
+grant execute on function public.set_client_team_member_role(uuid, text)
+  to authenticated, service_role;
+
+
+-- ============================================================================
+-- 9. Invitations: client team invites
+-- ============================================================================
+-- Same table/pattern as contractor team invites (0035): role is
+-- always 'client', the scoped role rides in client_team_role, and
+-- org_id is the company's iVIbeZ org — which may be NULL, so the
+-- NOT NULL on invitations.org_id is relaxed for client-company
+-- invites ONLY (check constraint below; every other invite shape
+-- still requires an org).
+alter table public.invitations
+  add column if not exists client_company_id uuid
+    references public.client_companies(id) on delete cascade,
+  add column if not exists client_team_role text;
+
+alter table public.invitations alter column org_id drop not null;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'invitations_client_team_role_check'
+      and conrelid = 'public.invitations'::regclass
+  ) then
+    alter table public.invitations
+      add constraint invitations_client_team_role_check
+      check (client_team_role is null
+             or client_team_role in
+               ('team_lead','team_member','billing','viewer'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'invitations_client_team_shape_check'
+      and conrelid = 'public.invitations'::regclass
+  ) then
+    -- Client team role only on client invites; client invites are
+    -- role 'client' and never contractor invites.
+    alter table public.invitations
+      add constraint invitations_client_team_shape_check
+      check ((client_company_id is null and client_team_role is null)
+             or (client_company_id is not null
+                 and client_team_role in
+                   ('team_lead','team_member','billing','viewer')
+                 and role = 'client'
+                 and contractor_id is null));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'invitations_org_required_check'
+      and conrelid = 'public.invitations'::regclass
+  ) then
+    alter table public.invitations
+      add constraint invitations_org_required_check
+      check (org_id is not null or client_company_id is not null);
+  end if;
+end $$;
+
+comment on column public.invitations.client_company_id is
+  'Client system (0039): client company being joined. Null = ordinary org/contractor invitation. On accept a client_company_members row activates; no org membership is created.';
+comment on column public.invitations.client_team_role is
+  'Client system (0039): scoped team role for client team invites. Profile role is always client; principal is never invitable.';
+
+create index if not exists idx_invitations_client_company
+  on public.invitations (client_company_id, created_at desc)
+  where client_company_id is not null;
+
+-- invitations_role_guard(): 0035 body + client-team block. Shape is
+-- enforced for EVERY writer (service role included); direct signed-in
+-- writes by a principal/team_lead managing their own team are allowed
+-- (RLS policies in section 10 scope them to their company), and the
+-- validated accept RPC passes via the system GUC.
+create or replace function public.invitations_role_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_contractor_org uuid;
+  v_principal uuid;
+  v_company_org uuid;
+  v_system boolean :=
+    coalesce(current_setting('app.client_company_system', true), '')
+      = 'on';
+begin
+  -- Expiry is mandatory. Fill a missing one (7 days) instead of failing
+  -- legacy inserts; refuse an already-expired pending invite.
+  if new.expires_at is null then
+    new.expires_at := now() + interval '7 days';
+  end if;
+  if new.accepted_at is null and new.revoked_at is null
+     and new.expires_at <= now()
+     and (tg_op = 'INSERT'
+          or new.expires_at is distinct from old.expires_at) then
+    raise exception 'invitation expires_at must be in the future'
+      using errcode = '22007';
+  end if;
+
+  -- 'owner' is never invitable, by anyone (platform/service included).
+  if new.role = 'owner'
+     and (tg_op = 'INSERT' or old.role is distinct from 'owner') then
+    raise exception 'owner role cannot be granted by invitation'
+      using errcode = '42501';
+  end if;
+
+  -- 0035 contractor team invite shape (unchanged).
+  if new.contractor_id is not null then
+    if new.role is distinct from 'vendor' then
+      raise exception 'contractor team invitations can only grant the vendor role'
+        using errcode = '42501';
+    end if;
+    if new.contractor_team_role is null
+       or new.contractor_team_role not in ('team_member','team_lead') then
+      raise exception 'contractor team invitations require team_role team_member or team_lead'
+        using errcode = '42501';
+    end if;
+    select c.org_id, c.profile_id into v_contractor_org, v_principal
+    from public.contractors c
+    where c.id = new.contractor_id;
+    if v_contractor_org is null then
+      raise exception 'contractor team invitation: contractor has no organization'
+        using errcode = '23503';
+    end if;
+    if new.org_id is distinct from v_contractor_org then
+      raise exception 'contractor team invitation org_id must match the contractor organization'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'INSERT' or new.contractor_id is distinct from old.contractor_id
+       or new.invited_by is distinct from old.invited_by then
+      if new.invited_by is distinct from v_principal
+         and not exists (
+           select 1 from public.profiles p
+           where p.id = new.invited_by
+             and p.org_id = new.org_id
+             and p.role in ('owner','admin'))
+         and not exists (
+           select 1 from public.platform_admins pa where pa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.app_admins aa where aa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.admin_users au where au.user_id = new.invited_by) then
+        raise exception 'contractor team invitations must be sent by the contractor principal or an organization admin'
+          using errcode = '42501';
+      end if;
+    end if;
+  elsif new.contractor_team_role is not null then
+    raise exception 'contractor_team_role requires contractor_id'
+      using errcode = '42501';
+  end if;
+
+  -- 0039 client team invite shape, enforced for EVERY writer:
+  -- client-only role, scoped-role allowlist (never principal), org
+  -- follows the company, inviter is a principal/team_lead of that
+  -- company or an org/platform admin inviting on its behalf.
+  if new.client_company_id is not null then
+    if new.role is distinct from 'client' then
+      raise exception 'client team invitations can only grant the client role'
+        using errcode = '42501';
+    end if;
+    if new.client_team_role is null
+       or new.client_team_role not in
+            ('team_lead','team_member','billing','viewer') then
+      raise exception 'client team invitations require a scoped team role'
+        using errcode = '42501';
+    end if;
+    select c.org_id into v_company_org
+    from public.client_companies c
+    where c.id = new.client_company_id;
+    if not found then
+      raise exception 'client team invitation: company not found'
+        using errcode = '23503';
+    end if;
+    if new.org_id is distinct from v_company_org then
+      raise exception 'client team invitation org_id must match the client company organization'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'INSERT'
+       or new.client_company_id is distinct from old.client_company_id
+       or new.invited_by is distinct from old.invited_by then
+      if not exists (
+           select 1 from public.client_company_members m
+           where m.client_company_id = new.client_company_id
+             and m.profile_id = new.invited_by
+             and m.status = 'active'
+             and m.team_role in ('principal','team_lead'))
+         and not exists (
+           select 1 from public.client_companies c2
+           where c2.id = new.client_company_id
+             and c2.principal_profile_id = new.invited_by)
+         and not exists (
+           select 1 from public.profiles p
+           where p.id = new.invited_by
+             and p.org_id = new.org_id
+             and p.role in ('owner','admin'))
+         and not exists (
+           select 1 from public.platform_admins pa where pa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.app_admins aa where aa.user_id = new.invited_by)
+         and not exists (
+           select 1 from public.admin_users au where au.user_id = new.invited_by) then
+        raise exception 'client team invitations must be sent by the company principal/team lead or an organization admin'
+          using errcode = '42501';
+      end if;
+    end if;
+  elsif new.client_team_role is not null then
+    raise exception 'client_team_role requires client_company_id'
+      using errcode = '42501';
+  end if;
+
+  -- Token hygiene: hash any plaintext token in the same write and null
+  -- it; burn both columns once the invite is accepted or revoked.
+  if new.token is not null
+     and (tg_op = 'INSERT' or new.token is distinct from old.token) then
+    new.token_hash := encode(sha256(convert_to(new.token, 'UTF8')), 'hex');
+    new.token := null;
+  end if;
+  if new.accepted_at is not null or new.revoked_at is not null then
+    new.token := null;
+    new.token_hash := null;
+  elsif tg_op = 'INSERT' and new.token is null and new.token_hash is null then
+    raise exception 'invitation token required'
+      using errcode = '23502';
+  end if;
+
+  -- Authorization for direct signed-in writes. Service role / SQL
+  -- editor (auth.uid() null), platform admin, the validated client
+  -- RPCs (system GUC), and a principal/team_lead managing their own
+  -- company's invites bypass the org-admin rule; everyone else keeps
+  -- the 0035 rule exactly.
+  if auth.uid() is not null
+     and not public.is_service_role()
+     and not public.is_platform_admin()
+     and not v_system
+     and not (new.client_company_id is not null
+              and public.client_can(new.client_company_id, 'manage_team')
+              and (tg_op = 'INSERT'
+                   and new.invited_by = auth.uid()
+                   or tg_op = 'UPDATE'
+                   and new.invited_by is not distinct from old.invited_by
+                   and new.client_company_id
+                       is not distinct from old.client_company_id)) then
+    if not public.is_org_admin()
+       or new.org_id is distinct from public.current_org_id()
+       or (tg_op = 'UPDATE'
+           and old.org_id is distinct from public.current_org_id()) then
+      raise exception
+        'Only the organization owner or an admin can manage invitations'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'INSERT' and new.invited_by is distinct from auth.uid() then
+      raise exception 'invited_by must be the inviting user'
+        using errcode = '42501';
+    end if;
+    if tg_op = 'UPDATE' and new.invited_by is distinct from old.invited_by then
+      raise exception 'invited_by cannot be changed'
+        using errcode = '42501';
+    end if;
+    if new.role = 'admin'
+       and public.current_role_name() is distinct from 'owner'
+       and (tg_op = 'INSERT' or old.role is distinct from 'admin') then
+      raise exception 'Only an owner can invite an admin'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  return new;
+end $$;
+
+drop trigger if exists trg_invitations_role_guard on public.invitations;
+create trigger trg_invitations_role_guard
+  before insert or update on public.invitations
+  for each row execute function public.invitations_role_guard();
+
+-- Profile privilege guard: 0030 body + one narrow exemption — the
+-- validated client RPCs (system GUC) may flip vendor/viewer -> client
+-- without changing org. Every other rule is byte-for-byte 0030.
+create or replace function public.prevent_profile_privilege_escalation()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  caller_role text    := public.current_role_name();
+  caller_org  uuid    := public.current_org_id();
+  caller_rank integer := public.profile_role_rank(caller_role);
+  old_rank    integer := public.profile_role_rank(old.role);
+  new_rank    integer := public.profile_role_rank(new.role);
+  auth_email  text;
+begin
+  if auth.uid() is null or public.is_platform_admin() then
+    return new; -- service role / SQL editor / platform admin
+  end if;
+
+  -- 0039: validated client-system RPC (accept invite / create
+  -- company) converting the caller's own account to client.
+  if coalesce(current_setting('app.client_company_system', true), '')
+       = 'on'
+     and auth.uid() = old.id
+     and new.role = 'client'
+     and coalesce(old.role, 'viewer') in ('vendor', 'viewer', 'client')
+     and new.org_id is not distinct from old.org_id then
+    return new;
+  end if;
+
+  -- Email is an identity key (claim-by-email, invitee/applicant
+  -- email-match policies): a non-platform caller may only set it to
+  -- their verified auth email.
+  if new.email is distinct from old.email then
+    select u.email into auth_email from auth.users u where u.id = new.id;
+    if auth_email is null
+       or lower(coalesce(new.email, '')) <> lower(auth_email) then
+      raise exception 'profile email must match the account email'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  if new.role is not distinct from old.role
+     and new.org_id is not distinct from old.org_id then
+    return new; -- not a privilege change
+  end if;
+
+  if auth.uid() = old.id and old.org_id is null then
+    -- Low-role self change ONLY while staying org-less. Attaching to
+    -- an org (any role, incl. member/client/vendor) goes through
+    -- invitation acceptance or membership approval (service role).
+    if new.org_id is null
+       and coalesce(new.role, 'viewer') in ('client','viewer','vendor') then
+      return new;
+    end if;
+    if new.role = 'owner'
+       and exists (select 1 from public.organizations o
+                   where o.id = new.org_id and o.created_by = auth.uid()) then
+      return new;
+    end if;
+  end if;
+
+  if auth.uid() = old.id then
+    raise exception 'profile role/org change not permitted'
+      using errcode = '42501';
+  end if;
+
+  if caller_rank < 60 or caller_org is null then
+    raise exception 'profile role/org change not permitted'
+      using errcode = '42501';
+  end if;
+
+  if old_rank >= caller_rank or new_rank >= caller_rank then
+    raise exception 'profile role/org change not permitted'
+      using errcode = '42501';
+  end if;
+
+  if new.org_id is not null then
+    if new.org_id is distinct from caller_org
+       or (old.org_id is not null and old.org_id is distinct from caller_org) then
+      raise exception 'profile role/org change not permitted'
+        using errcode = '42501';
+    end if;
+  else
+    if old.org_id is distinct from caller_org or new_rank > 20 then
+      raise exception 'profile role/org change not permitted'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  return new;
+end $$;
+
+
+-- ============================================================================
+-- 10. RLS: client_companies, client_company_members, invitations,
+--     organizations discovery
+-- ============================================================================
+alter table public.client_companies enable row level security;
+alter table public.client_company_members enable row level security;
+revoke all on public.client_companies from anon, public;
+revoke all on public.client_company_members from anon, public;
+grant select, insert, update, delete on public.client_companies
+  to authenticated;
+grant select, insert, update, delete on public.client_company_members
+  to authenticated;
+grant all on public.client_companies to service_role;
+grant all on public.client_company_members to service_role;
+
+-- Companies: platform all; org owner/admin own org; manager only a
+-- company they have an assigned record for; active team members
+-- their own company; principal even when archived (to restore it).
+-- Employee/other clients/contractors: nothing.
+drop policy if exists client_companies_select on public.client_companies;
+create policy client_companies_select on public.client_companies
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or public.manager_can_see_client_company(id)
+         or public.client_company_role(id) is not null
+         or principal_profile_id = auth.uid());
+
+drop policy if exists client_companies_insert on public.client_companies;
+create policy client_companies_insert on public.client_companies
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin())
+              or (public.is_client_login()
+                  and principal_profile_id = auth.uid()
+                  and created_by = auth.uid()
+                  and public.my_client_company_id() is null));
+
+drop policy if exists client_companies_update on public.client_companies;
+create policy client_companies_update on public.client_companies
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or public.client_can(id, 'manage_company')
+         or principal_profile_id = auth.uid())
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin())
+              or public.client_can(id, 'manage_company')
+              or principal_profile_id = auth.uid());
+
+drop policy if exists client_companies_delete on public.client_companies;
+create policy client_companies_delete on public.client_companies
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Members/roster: platform; org owner/admin; manager with an
+-- assigned record for the company; principal/team_lead (manage_team)
+-- see the roster; every member sees their own row. Other roles do
+-- not enumerate teammates' emails. Direct writes admin-only: team
+-- changes go through the RPCs (or service-role API).
+drop policy if exists client_company_members_select
+  on public.client_company_members;
+create policy client_company_members_select
+  on public.client_company_members
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or public.manager_can_see_client_company(client_company_id)
+         or public.client_can(client_company_id, 'manage_team')
+         or profile_id = auth.uid());
+
+drop policy if exists client_company_members_insert
+  on public.client_company_members;
+create policy client_company_members_insert
+  on public.client_company_members
+  for insert to authenticated
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin()));
+
+drop policy if exists client_company_members_update
+  on public.client_company_members;
+create policy client_company_members_update
+  on public.client_company_members
+  for update to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()))
+  with check (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin()));
+
+drop policy if exists client_company_members_delete
+  on public.client_company_members;
+create policy client_company_members_delete
+  on public.client_company_members
+  for delete to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin()));
+
+-- Client team invites: principal/team_lead read + create + revoke/
+-- resend their own company's invites directly; the guard trigger
+-- fences shape/inviter. Invitee own-email select already exists
+-- (invitations_select_invitee); org admin/platform unchanged.
+drop policy if exists invitations_select_client_team
+  on public.invitations;
+create policy invitations_select_client_team on public.invitations
+  for select to authenticated
+  using (client_company_id is not null
+         and public.client_can(client_company_id, 'manage_team'));
+
+drop policy if exists invitations_insert_client_team
+  on public.invitations;
+create policy invitations_insert_client_team on public.invitations
+  for insert to authenticated
+  with check (client_company_id is not null
+              and role = 'client'
+              and invited_by = auth.uid()
+              and public.client_can(client_company_id, 'manage_team'));
+
+drop policy if exists invitations_update_client_team
+  on public.invitations;
+create policy invitations_update_client_team on public.invitations
+  for update to authenticated
+  using (client_company_id is not null
+         and public.client_can(client_company_id, 'manage_team'))
+  with check (client_company_id is not null
+              and role = 'client'
+              and public.client_can(client_company_id, 'manage_team'));
+
+-- Organizations discovery: an org-less login may list orgs only
+-- while onboarding (0035 rule, contractor excluded). A client who
+-- already belongs to a company sees that company's iVIbeZ org and
+-- no longer enumerates every organization.
+drop policy if exists hardening_organizations_select
+  on public.organizations;
+create policy hardening_organizations_select on public.organizations
+  for select to authenticated
+  using (public.is_platform_admin()
+         or id = public.current_org_id()
+         or id = (select c.org_id from public.client_companies c
+                   where c.id = public.my_client_company_id())
+         or (public.current_org_id() is null
+             and not public.is_contractor_login()
+             and public.my_client_company_id() is null));
+
+
+-- ============================================================================
+-- 11. Central helpers: company-aware client access
+-- ============================================================================
+-- Extending these four helpers is what carries company access into
+-- contract progress/photos/milestones/kickoff/compliance/completion
+-- documents/activity/storage (all keyed on is_contract_client /
+-- can_access_contract / can_view_contract_progress_update) without
+-- touching each policy. Contractor exclusion is preserved in every
+-- client branch. API routes must still check client_can() for
+-- WRITES (approve/sign/decide): these helpers answer "may see".
+
+-- The contract's client: personal login (client_id or the new
+-- client_user_id) or any active team member of its client company.
+-- Progress/milestone/kickoff/compliance policies additionally
+-- require client_visible, so internal contractor progress reports
+-- stay hidden from every client role.
+create or replace function public.is_contract_client(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and auth.uid() is not null
+     and not public.is_contractor_login()
+     and exists (
+       select 1 from public.contracts c
+       where c.id = p_contract_id
+         and (c.client_id = auth.uid()
+              or c.client_user_id = auth.uid()
+              or public.client_can(c.client_company_id,
+                                   'view_contracts')))
+$$;
+
+-- Billing-capable client for a contract: personal client, or
+-- principal/team_lead/billing of its company. Gates the invoice
+-- schedule and approved scope-change price_impact (client price,
+-- but still money — team_member/viewer do not see it).
+create or replace function public.client_can_view_contract_billing(
+  p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and auth.uid() is not null
+     and not public.is_contractor_login()
+     and exists (
+       select 1 from public.contracts c
+       where c.id = p_contract_id
+         and (c.client_id = auth.uid()
+              or c.client_user_id = auth.uid()
+              or public.client_can(c.client_company_id,
+                                   'view_billing')))
+$$;
+
+create or replace function public.can_access_contract(p_contract_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_contract_id is not null and exists (
+    select 1 from public.contracts c
+    where c.id = p_contract_id
+      and (public.is_platform_admin()
+           or (c.org_id = public.current_org_id() and public.is_org_admin())
+           or (c.org_id = public.current_org_id()
+               and public.current_role_name() in ('manager','member')
+               and c.owner_id = auth.uid())
+           or c.vendor_id = auth.uid()
+           or ((c.client_id = auth.uid()
+                or c.client_user_id = auth.uid()
+                or public.client_can(c.client_company_id,
+                                     'view_contracts'))
+               and not public.is_contractor_login())
+           or public.is_contract_contractor(c.id)))
+$$;
+
+-- Invoice access: personal client unchanged; company access is
+-- billing-capable roles only and never for draft/void invoices
+-- (line items/payments follow this helper, so they inherit both).
+create or replace function public.can_access_invoice(p_invoice_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_invoice_id is not null and exists (
+    select 1 from public.invoices i
+    where i.id = p_invoice_id
+      and (public.is_platform_admin()
+           or (i.org_id = public.current_org_id() and public.is_org_admin())
+           or (i.org_id = public.current_org_id()
+               and public.current_role_name() = 'manager'
+               and i.assigned_to = auth.uid())
+           or (i.client_profile_id = auth.uid()
+               and not public.is_contractor_login())
+           or (i.status in ('sent','viewed','partially_paid','paid',
+                            'overdue','uncollectible')
+               and public.client_can(i.client_company_id,
+                                     'view_billing'))))
+$$;
+
+create or replace function public.can_access_service_request(
+  p_request_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_request_id is not null and exists (
+    select 1 from public.service_requests r
+    where r.id = p_request_id
+      and (public.is_platform_admin()
+           or (r.org_id = public.current_org_id() and public.is_org_admin())
+           or (r.org_id = public.current_org_id()
+               and public.current_role_name() in ('manager','member')
+               and r.assigned_to = auth.uid())
+           or public.client_can(r.client_company_id, 'view_records')
+           or (not public.is_contractor_login()
+               and coalesce(public.current_role_name(), 'client')
+                   not in ('member','vendor','contractor','manager','auditor')
+               and (r.submitted_by = auth.uid()
+                    or r.user_id = auth.uid()
+                    or r.client_id = auth.uid()))))
+$$;
+
+revoke all on function public.is_contract_client(uuid),
+  public.client_can_view_contract_billing(uuid),
+  public.can_access_contract(uuid),
+  public.can_access_invoice(uuid),
+  public.can_access_service_request(uuid) from public;
+grant execute on function public.is_contract_client(uuid),
+  public.client_can_view_contract_billing(uuid),
+  public.can_access_contract(uuid),
+  public.can_access_invoice(uuid),
+  public.can_access_service_request(uuid)
+  to authenticated, service_role;
+
+comment on function public.is_contract_client(uuid) is
+  'Client system (0039): personal client login or active client-company team member (any scoped role); contractor logins never. Client-visible gating lives in the progress/milestone policies.';
+comment on function public.client_can_view_contract_billing(uuid) is
+  'Client system (0039): personal client or principal/team_lead/billing of the contract''s client company. Gates invoice schedule + scope price_impact.';
+
+
+-- ============================================================================
+-- 12. Record policies: company-scoped reads (additive) + masked views
+-- ============================================================================
+-- Additive permissive policies: existing staff/personal branches are
+-- untouched; each policy below adds ONLY the company branch with its
+-- capability + status/visibility gate. Views are replaced where
+-- masking or the WHERE clause must learn about companies (column
+-- order preserved, new columns appended — create-or-replace safe).
+
+-- ---- Service requests ------------------------------------------------------
+drop policy if exists client_company_service_requests_select
+  on public.service_requests;
+create policy client_company_service_requests_select
+  on public.service_requests
+  for select to authenticated
+  using (public.client_can(client_company_id, 'view_records'));
+
+-- Client team creates requests for their company directly (portal);
+-- link guard pins company + creator. Viewer/billing cannot create.
+drop policy if exists client_company_service_requests_insert
+  on public.service_requests;
+create policy client_company_service_requests_insert
+  on public.service_requests
+  for insert to authenticated
+  with check (client_company_id is not null
+              and public.client_can(client_company_id, 'create_request')
+              and submitted_by = auth.uid()
+              and assigned_to is null);
+
+create or replace view public.service_requests_visible as
+select
+  r.id,
+  r.org_id,
+  r.assigned_to,
+  r.submitted_by,
+  r.user_id,
+  r.client_id,
+  r.requester_email,
+  r.title,
+  r.description,
+  r.gov_type,
+  r.gov_entity_type,
+  r.gov_entity_name,
+  r.solicitation_number,
+  r.status,
+  r.admin_status,
+  r.awarded,
+  r.tracking_id,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or public.client_can(r.client_company_id, 'view_records')
+         or (not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (r.submitted_by = auth.uid()
+                  or r.user_id = auth.uid()
+                  or r.client_id = auth.uid()))
+       then r.form_data else '{}'::jsonb end as form_data,
+  r.created_at,
+  r.updated_at,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or public.client_can(r.client_company_id, 'view_quotes')
+         or (not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager','auditor')
+             and (r.submitted_by = auth.uid()
+                  or r.user_id = auth.uid()
+                  or r.client_id = auth.uid()))
+       then r.budget_amount end as budget_amount,
+  r.crm_contact_id,
+  r.client_company_id
+from public.service_requests r
+where public.is_platform_admin()
+   or (r.org_id = public.current_org_id() and public.is_org_admin())
+   or (r.org_id = public.current_org_id()
+       and public.current_role_name() in ('manager', 'member')
+       and r.assigned_to = auth.uid())
+   or public.client_can(r.client_company_id, 'view_records')
+   or (not public.is_contractor_login()
+       and coalesce(public.current_role_name(), 'client')
+           not in ('member','vendor','contractor','manager','auditor')
+       and (r.submitted_by = auth.uid()
+            or r.user_id = auth.uid()
+            or r.client_id = auth.uid()));
+
+revoke all on public.service_requests_visible from public, anon;
+grant select, insert, update, delete
+  on public.service_requests_visible to authenticated, service_role;
+
+comment on view public.service_requests_visible is
+  'Service request read/write path (0035 + 0039 client company): team members see own-company requests; form_data for view_records, budget_amount only view_quotes roles (not viewer); employee/contractor masking unchanged. INSTEAD OF trigger handles writes.';
+
+-- Write-through: 0029 body + client_company_id appended. A client
+-- team member may insert for their own company (create_request);
+-- company link itself is preserved for non-admin writers (never
+-- wiped by a masked/partial view update), admin/service set it.
+create or replace function public.visibility_service_requests_visible_write()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    if not (public.is_platform_admin()
+            or (new.org_id = public.current_org_id()
+                and (public.is_org_admin()
+                     or (public.current_role_name() = 'manager'
+                         and new.assigned_to = auth.uid())))
+            or (new.submitted_by = auth.uid()
+                and new.assigned_to is null
+                and (new.org_id is null
+                     or new.org_id = public.current_org_id()))
+            or (new.client_company_id is not null
+                and new.submitted_by = auth.uid()
+                and new.assigned_to is null
+                and public.client_can(new.client_company_id,
+                                      'create_request'))) then
+      raise exception 'not permitted to insert into service_requests'
+        using errcode = '42501';
+    end if;
+    new.id := coalesce(new.id, gen_random_uuid());
+    new.status := coalesce(new.status, 'pending');
+    new.awarded := coalesce(new.awarded, false);
+    new.form_data := coalesce(new.form_data, '{}'::jsonb);
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+    insert into public.service_requests (
+      id, org_id, assigned_to, submitted_by, user_id, client_id,
+      requester_email, title, description, gov_type, gov_entity_type,
+      gov_entity_name, solicitation_number, status, admin_status,
+      awarded, tracking_id, form_data, created_at, updated_at,
+      budget_amount, crm_contact_id, client_company_id)
+    values (
+      new.id, new.org_id, new.assigned_to, new.submitted_by,
+      new.user_id, new.client_id, new.requester_email, new.title,
+      new.description, new.gov_type, new.gov_entity_type,
+      new.gov_entity_name, new.solicitation_number, new.status,
+      new.admin_status, new.awarded, new.tracking_id, new.form_data,
+      new.created_at, new.updated_at,
+      case when public.is_platform_admin()
+                or public.current_role_name() is distinct from 'member'
+           then new.budget_amount end,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.crm_contact_id end,
+      new.client_company_id);
+    select * into new from public.service_requests_visible
+     where id = new.id;
+    return new;
+  elsif tg_op = 'UPDATE' then
+    if not (public.is_platform_admin()
+            or (old.org_id = public.current_org_id()
+                and (public.is_org_admin()
+                     or (public.current_role_name()
+                           in ('manager','member')
+                         and old.assigned_to = auth.uid())))
+            or old.submitted_by = auth.uid()
+            or old.user_id = auth.uid()
+            or old.client_id = auth.uid()) then
+      raise exception 'not permitted to update this service_requests row'
+        using errcode = '42501';
+    end if;
+    update public.service_requests set
+      org_id = new.org_id,
+      assigned_to = new.assigned_to,
+      submitted_by = new.submitted_by,
+      user_id = new.user_id,
+      client_id = new.client_id,
+      requester_email = new.requester_email,
+      title = new.title,
+      description = new.description,
+      gov_type = new.gov_type,
+      gov_entity_type = new.gov_entity_type,
+      gov_entity_name = new.gov_entity_name,
+      solicitation_number = new.solicitation_number,
+      status = new.status,
+      admin_status = new.admin_status,
+      awarded = new.awarded,
+      tracking_id = new.tracking_id,
+      form_data = case when public.is_platform_admin()
+                            or public.current_role_name()
+                               is distinct from 'member'
+                       then new.form_data else form_data end,
+      created_at = new.created_at,
+      updated_at = now(),
+      budget_amount = case when public.is_platform_admin()
+                                or public.current_role_name()
+                                   is distinct from 'member'
+                           then new.budget_amount
+                           else budget_amount end,
+      crm_contact_id = case when public.is_platform_admin()
+                                 or public.current_role_name()
+                                    in ('owner','admin','manager')
+                            then new.crm_contact_id
+                            else crm_contact_id end,
+      client_company_id = case when public.is_platform_admin()
+                                    or public.is_org_admin()
+                               then new.client_company_id
+                               else client_company_id end
+    where id = old.id;
+    select * into new from public.service_requests_visible
+     where id = old.id;
+    return new;
+  else
+    if not (public.is_platform_admin()
+            or (old.org_id = public.current_org_id()
+                and public.is_org_admin())) then
+      raise exception 'only an owner/admin can delete from service_requests'
+        using errcode = '42501';
+    end if;
+    delete from public.service_requests where id = old.id;
+    return old;
+  end if;
+end $$;
+
+revoke all on function
+  public.visibility_service_requests_visible_write() from public;
+drop trigger if exists trg_service_requests_visible_write
+  on public.service_requests_visible;
+create trigger trg_service_requests_visible_write
+  instead of insert or update or delete
+  on public.service_requests_visible
+  for each row
+  execute function public.visibility_service_requests_visible_write();
+
+-- ---- Client quotes ---------------------------------------------------------
+-- Sent-or-later only, view_quotes roles (viewer never). amount is the
+-- client price; no cost/profit column exists on this table.
+drop policy if exists client_company_client_quotes_select
+  on public.client_quotes;
+create policy client_company_client_quotes_select
+  on public.client_quotes
+  for select to authenticated
+  using (status in ('sent','approved','declined','expired','converted')
+         and public.client_can(client_company_id, 'view_quotes'));
+
+-- ---- Invoices --------------------------------------------------------------
+-- Billing-capable roles, sent-or-later only. Line items/payments
+-- follow can_access_invoice (section 11, same gates).
+drop policy if exists client_company_invoices_select on public.invoices;
+create policy client_company_invoices_select on public.invoices
+  for select to authenticated
+  using (status in ('sent','viewed','partially_paid','paid','overdue',
+                    'uncollectible')
+         and public.client_can(client_company_id, 'view_billing'));
+
+-- ---- Client documents ------------------------------------------------------
+-- Company members see client_visible company documents; the uploader
+-- also sees their own company upload before staff share it back.
+-- Upload roles may add documents for their company (client_visible
+-- stays staff-controlled by the 0031 guard); own uploads editable.
+drop policy if exists client_company_client_documents_select
+  on public.client_documents;
+create policy client_company_client_documents_select
+  on public.client_documents
+  for select to authenticated
+  using (public.client_can(client_company_id, 'view_documents')
+         and (client_visible or created_by = auth.uid()));
+
+drop policy if exists client_company_client_documents_insert
+  on public.client_documents;
+create policy client_company_client_documents_insert
+  on public.client_documents
+  for insert to authenticated
+  with check (client_company_id is not null
+              and public.client_can(client_company_id,
+                                    'upload_documents')
+              and created_by = auth.uid()
+              and not client_visible);
+
+drop policy if exists client_company_client_documents_update
+  on public.client_documents;
+create policy client_company_client_documents_update
+  on public.client_documents
+  for update to authenticated
+  using (created_by = auth.uid()
+         and public.client_can(client_company_id, 'upload_documents'))
+  with check (created_by = auth.uid()
+              and public.client_can(client_company_id,
+                                    'upload_documents'));
+
+drop policy if exists client_company_client_documents_delete
+  on public.client_documents;
+create policy client_company_client_documents_delete
+  on public.client_documents
+  for delete to authenticated
+  using (created_by = auth.uid()
+         and public.client_can(client_company_id, 'upload_documents'));
+
+
+-- ---- Client agreements / reviews -------------------------------------------
+-- Agreements: principal/team_lead/billing, never drafts (signing is
+-- principal-only in the API; direct writes stay admin/manager).
+drop policy if exists client_company_client_agreements_select
+  on public.client_agreements;
+create policy client_company_client_agreements_select
+  on public.client_agreements
+  for select to authenticated
+  using (status in ('sent','signed','declined','revoked')
+         and public.client_can(client_company_id, 'view_agreements'));
+
+-- Review requests/reviews: principal/team_lead/team_member.
+drop policy if exists client_company_client_review_requests_select
+  on public.client_review_requests;
+create policy client_company_client_review_requests_select
+  on public.client_review_requests
+  for select to authenticated
+  using (public.client_can(client_company_id, 'view_reviews'));
+
+drop policy if exists client_company_client_reviews_select
+  on public.client_reviews;
+create policy client_company_client_reviews_select
+  on public.client_reviews
+  for select to authenticated
+  using (public.client_can(client_company_id, 'view_reviews'));
+
+-- ---- Referrals (masked view) -----------------------------------------------
+-- Base referrals stay staff-only. The view gains the company branch:
+-- principal/team_lead/billing see their company's referrals and the
+-- reward (their money); referee email/phone stay staff-only and
+-- admin_notes/reward_note/token hash stay out of the view entirely.
+create or replace view public.referrals_visible as
+select
+  r.id,
+  r.org_id,
+  r.partner_id,
+  r.code_used,
+  r.referral_type,
+  r.source,
+  r.referrer_name,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or p.profile_id = auth.uid()
+         or public.client_can(r.client_company_id, 'view_referrals')
+       then r.referrer_email end as referrer_email,
+  r.referee_name,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+       then r.referee_email end as referee_email,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+       then r.referee_phone end as referee_phone,
+  r.referee_company,
+  r.service_interest,
+  r.property_address,
+  r.status,
+  r.assigned_to,
+  r.crm_contact_id,
+  r.inbox_message_id,
+  r.service_request_id,
+  r.seller_lead_id,
+  r.quote_id,
+  r.proposal_id,
+  r.contract_id,
+  r.converted_at,
+  r.closed_at,
+  case when public.is_platform_admin()
+         or (r.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and r.assigned_to = auth.uid())))
+         or p.profile_id = auth.uid()
+         or public.client_can(r.client_company_id, 'view_referrals')
+       then r.reward_amount end as reward_amount,
+  r.reward_status,
+  r.reward_paid_at,
+  r.created_at,
+  r.updated_at,
+  r.client_company_id
+from public.referrals r
+left join public.referral_partners p on p.id = r.partner_id
+where public.is_platform_admin()
+   or (r.org_id = public.current_org_id()
+       and (public.is_org_admin()
+            or (public.current_role_name() in ('manager','member')
+                and r.assigned_to = auth.uid())))
+   or p.profile_id = auth.uid()
+   or public.client_can(r.client_company_id, 'view_referrals');
+
+revoke all on public.referrals_visible from public, anon;
+grant select on public.referrals_visible to authenticated, service_role;
+
+comment on view public.referrals_visible is
+  'Masked referrals (0035 + 0039 client company): reward dollars admin/assigned-manager/own referrer/company principal-team_lead-billing only, referee contact admin/assigned-manager only, no admin_notes. Not security_invoker; WHERE authorizes.';
+
+-- ---- Scope changes: price only for billing-capable clients ------------------
+-- Base SELECT narrows from is_contract_client to billing-capable
+-- (the base row carries price_impact); team_member/viewer read the
+-- masked view. Requester keeps own rows. Staff branches unchanged.
+drop policy if exists contract_scope_changes_select
+  on public.contract_scope_changes;
+create policy contract_scope_changes_select
+  on public.contract_scope_changes
+  for select to authenticated
+  using (public.can_access_contract_values(contract_id)
+         or requested_by = auth.uid()
+         or (status = 'approved'
+             and public.client_can_view_contract_billing(contract_id)));
+
+create or replace view public.contract_scope_changes_visible as
+select
+  s.id,
+  s.contract_id,
+  s.org_id,
+  case when public.contractor_may_see_author(s.requested_by)
+       then s.requested_by end as requested_by,
+  case when public.contractor_may_see_author(s.requested_by)
+       then s.requested_by_name end as requested_by_name,
+  s.title,
+  s.description,
+  s.reason,
+  case when public.can_access_contract_values(s.contract_id)
+         or (s.status = 'approved'
+             and public.client_can_view_contract_billing(s.contract_id))
+       then s.price_impact end as price_impact,
+  s.time_impact_days,
+  s.status,
+  case when public.contractor_may_see_author(s.decided_by)
+       then s.decided_by end as decided_by,
+  s.decided_at,
+  s.decision_note,
+  s.created_at,
+  s.updated_at,
+  s.amount_applied_at,
+  case when public.can_access_contract_values(s.contract_id)
+       then s.contract_amount_before end as contract_amount_before,
+  case when public.can_access_contract_values(s.contract_id)
+       then s.contract_amount_after end as contract_amount_after
+from public.contract_scope_changes s
+where (public.can_view_internal_contract_progress(s.contract_id)
+       and public.contractor_may_see_author(s.requested_by))
+   or (s.status = 'approved'
+       and public.is_contract_client(s.contract_id));
+
+revoke all on public.contract_scope_changes_visible from public, anon;
+grant select on public.contract_scope_changes_visible
+  to authenticated, service_role;
+
+comment on view public.contract_scope_changes_visible is
+  'Scope-change progress read path (0035 + 0039): approved rows for the contract client/company team; price_impact only admin/assigned manager/billing-capable client; contract_amount_before/after admin/assigned manager only.';
+
+-- ---- Invoice schedule: billing-capable clients only -------------------------
+-- 0038 policy with is_contract_client narrowed to billing-capable:
+-- team_member/viewer no longer read schedule amounts. Award-planned
+-- rows only (recurring_id IS NULL), exactly as 0038.
+drop policy if exists contract_invoice_schedule_select
+  on public.contract_invoice_schedule;
+create policy contract_invoice_schedule_select
+  on public.contract_invoice_schedule
+  for select to authenticated
+  using (public.can_manage_contract_ops(contract_id)
+         or (recurring_id is null
+             and public.client_can_view_contract_billing(contract_id)));
+
+
+-- ---- Contracts (masked view) ------------------------------------------------
+-- 0035 body + company branch. Client-side viewers (personal client
+-- or company team) never see vendor_id/contractor_id (contractor
+-- identity), source_proposal_id (proposals), or CRM links; amounts
+-- keep the exact 0034/0035 masking (final_amount admin/assigned
+-- manager only, cost/budget admin/assigned manager, agreed payout
+-- contractor principal only). client_email narrows to billing-
+-- capable company roles. New columns appended at the end.
+create or replace view public.contracts_visible as
+select
+  c.id,
+  c.org_id,
+  case when public.is_contractor_login() then null
+       else c.owner_id end as owner_id,
+  case when public.is_contractor_login()
+            and c.vendor_id is distinct from auth.uid()
+       then null
+       when not public.is_contractor_login()
+            and not public.is_platform_admin()
+            and coalesce(public.current_role_name(), 'client')
+                not in ('owner','admin','manager','member')
+       then null
+       else c.vendor_id end as vendor_id,
+  case when public.is_contractor_login() then null
+       else c.client_id end as client_id,
+  case when public.is_contractor_login() then null
+       else c.service_request_id end as service_request_id,
+  case when public.is_contractor_login() then null
+       else c.source_request_id end as source_request_id,
+  case when public.is_contractor_login() then null
+       else c.source_type end as source_type,
+  c.contract_number,
+  c.tracking_id,
+  c.title,
+  c.description,
+  c.contract_description,
+  c.gov_type,
+  c.status,
+  c.admin_status,
+  c.completion_status,
+  c.progress_percentage,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.final_amount end as final_amount,
+  c.payment_status,
+  c.approved_for_payment,
+  c.deliverables_submitted,
+  c.period_of_performance,
+  c.period_start,
+  c.period_end,
+  c.submitted_at,
+  c.awarded_at,
+  case when public.is_contractor_login()
+            and c.awarded_by is distinct from auth.uid()
+       then null else c.awarded_by end as awarded_by,
+  case when public.is_contractor_login()
+            and c.approved_by is distinct from auth.uid()
+       then null else c.approved_by end as approved_by,
+  c.admin_reviewed_at,
+  case when public.is_contractor_login()
+            and c.admin_reviewed_by is distinct from auth.uid()
+       then null else c.admin_reviewed_by end as admin_reviewed_by,
+  c.reviewed_at,
+  c.owner_approved_at,
+  case when public.is_contractor_login()
+            and c.owner_approved_by is distinct from auth.uid()
+       then null else c.owner_approved_by end as owner_approved_by,
+  c.paid_at,
+  case when public.is_contractor_login()
+            and c.paid_by is distinct from auth.uid()
+       then null else c.paid_by end as paid_by,
+  c.last_updated,
+  c.created_at,
+  c.updated_at,
+  c.entity_type,
+  c.entity_name,
+  c.location,
+  c.payment_terms,
+  case when public.is_contractor_login() then null
+       when not public.is_platform_admin()
+            and coalesce(public.current_role_name(), 'client')
+                not in ('owner','admin','manager','member')
+       then null
+       else c.source_crm_contact_id end as source_crm_contact_id,
+  case when public.is_contractor_login() then null
+       when not public.is_platform_admin()
+            and coalesce(public.current_role_name(), 'client')
+                not in ('owner','admin','manager','member')
+       then null
+       else c.source_proposal_id end as source_proposal_id,
+  case when public.is_contractor_login()
+            and not exists (select 1 from public.contractors ct
+                             where ct.id = c.contractor_id
+                               and ct.profile_id = auth.uid())
+            and not exists (select 1
+                              from public.contractor_team_members m
+                             where m.contractor_id = c.contractor_id
+                               and m.profile_id = auth.uid()
+                               and m.status = 'active')
+       then null
+       when not public.is_contractor_login()
+            and not public.is_platform_admin()
+            and coalesce(public.current_role_name(), 'client')
+                not in ('owner','admin','manager','member')
+       then null
+       else c.contractor_id end as contractor_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+         or ((c.client_id = auth.uid()
+              or c.client_user_id = auth.uid()
+              or public.client_can(c.client_company_id, 'view_billing'))
+             and not public.is_contractor_login())
+       then c.client_email end as client_email,
+  case when public.is_contractor_login() then null
+       else c.client_approval_status end as client_approval_status,
+  case when public.is_contractor_login() then null
+       else c.client_approved_at end as client_approved_at,
+  case when public.is_contractor_login() then null
+       else c.client_approval_note end as client_approval_note,
+  case when public.is_contractor_login() then null
+       when not public.is_platform_admin()
+            and coalesce(public.current_role_name(), 'client')
+                not in ('owner','admin','manager','member')
+       then null
+       else c.crm_contact_id end as crm_contact_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.contractor_cost_amount end as contractor_cost_amount,
+  case when public.is_contractor_login() then null
+       else c.client_quote_id end as client_quote_id,
+  case when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+       then c.original_budget_amount end as original_budget_amount,
+  case
+    when public.is_platform_admin()
+         or (c.org_id = public.current_org_id()
+             and (public.is_org_admin()
+                  or (public.current_role_name() = 'manager'
+                      and c.owner_id = auth.uid())))
+    then coalesce(
+      (select cp.amount from public.contract_payments cp
+        where cp.contract_id = c.id limit 1),
+      (select sum(coalesce(a.payout_amount, a.amount, 0))
+         from public.contractor_assignments a
+        where a.contract_id = c.id and a.status <> 'cancelled'),
+      c.contractor_cost_amount)
+    when c.vendor_id = auth.uid()
+         or exists (select 1 from public.contractors ct
+                     where ct.id = c.contractor_id
+                       and ct.profile_id = auth.uid())
+    then coalesce(
+      (select sum(coalesce(a.payout_amount, a.amount, 0))
+         from public.contractor_assignments a
+         join public.contractors ct on ct.id = a.contractor_id
+        where a.contract_id = c.id and a.status <> 'cancelled'
+          and ct.profile_id = auth.uid()),
+      (select cp.amount from public.contract_payments cp
+        where cp.contract_id = c.id and cp.vendor_id = auth.uid()
+        limit 1),
+      case when not exists (
+             select 1 from public.contractor_assignments a2
+              where a2.contract_id = c.id and a2.status <> 'cancelled')
+           then c.contractor_cost_amount end)
+  end as agreed_payout_amount,
+  c.client_company_id,
+  c.client_user_id
+from public.contracts c
+where public.is_platform_admin()
+   or (c.org_id = public.current_org_id() and public.is_org_admin())
+   or (c.org_id = public.current_org_id()
+       and public.current_role_name() in ('manager','member')
+       and c.owner_id = auth.uid())
+   or c.vendor_id = auth.uid()
+   or ((c.client_id = auth.uid()
+        or c.client_user_id = auth.uid()
+        or public.client_can(c.client_company_id, 'view_contracts'))
+       and not public.is_contractor_login())
+   or exists (select 1 from public.contractors ct
+              where ct.id = c.contractor_id
+                and ct.profile_id = auth.uid())
+   or exists (select 1 from public.contractor_team_members m
+              where m.contractor_id = c.contractor_id
+                and m.profile_id = auth.uid()
+                and m.status = 'active');
+
+revoke all on public.contracts_visible from public, anon;
+grant select, insert, update, delete
+  on public.contracts_visible to authenticated, service_role;
+
+comment on view public.contracts_visible is
+  'Contract read/write path (0035 + 0039 client company): team members see own-company contracts; final_amount/cost/budget admin+assigned manager only, agreed payout contractor principal only; client-side viewers never see vendor/contractor/proposal/CRM ids. INSTEAD OF trigger handles writes.';
+
+-- Write-through: 0032 body + appended columns, staff-gated like
+-- crm_contact_id (non-staff view writes preserve stored links).
+create or replace function public.visibility_contracts_visible_write()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    if not (public.is_platform_admin()
+            or (new.org_id = public.current_org_id()
+                and (public.is_org_admin()
+                     or (public.current_role_name() = 'manager'
+                         and new.owner_id = auth.uid())))) then
+      raise exception 'not permitted to insert into contracts'
+        using errcode = '42501';
+    end if;
+    new.id := coalesce(new.id, gen_random_uuid());
+    new.status := coalesce(new.status, 'draft');
+    new.payment_status := coalesce(new.payment_status, 'pending');
+    new.approved_for_payment := coalesce(new.approved_for_payment, false);
+    new.deliverables_submitted :=
+      coalesce(new.deliverables_submitted, false);
+    new.progress_percentage := coalesce(new.progress_percentage, 0);
+    new.submitted_at := coalesce(new.submitted_at, now());
+    new.last_updated := coalesce(new.last_updated, now());
+    new.created_at := coalesce(new.created_at, now());
+    new.updated_at := coalesce(new.updated_at, now());
+    insert into public.contracts (
+      id, org_id, owner_id, vendor_id, client_id, service_request_id,
+      source_request_id, source_type, contract_number, tracking_id,
+      title, description, contract_description, gov_type, status,
+      admin_status, completion_status, progress_percentage,
+      final_amount, payment_status, approved_for_payment,
+      deliverables_submitted, period_of_performance, period_start,
+      period_end, submitted_at, awarded_at, awarded_by, approved_by,
+      admin_reviewed_at, admin_reviewed_by, reviewed_at,
+      owner_approved_at, owner_approved_by, paid_at, paid_by,
+      last_updated, created_at, updated_at, entity_type, entity_name,
+      location, payment_terms, source_crm_contact_id,
+      source_proposal_id, contractor_id, client_email,
+      client_approval_status, client_approved_at, client_approval_note,
+      crm_contact_id, contractor_cost_amount, client_quote_id,
+      original_budget_amount, client_company_id, client_user_id)
+    values (
+      new.id, new.org_id, new.owner_id, new.vendor_id, new.client_id,
+      new.service_request_id, new.source_request_id, new.source_type,
+      new.contract_number, new.tracking_id, new.title, new.description,
+      new.contract_description, new.gov_type, new.status,
+      new.admin_status, new.completion_status, new.progress_percentage,
+      new.final_amount, new.payment_status, new.approved_for_payment,
+      new.deliverables_submitted, new.period_of_performance,
+      new.period_start, new.period_end, new.submitted_at,
+      new.awarded_at, new.awarded_by, new.approved_by,
+      new.admin_reviewed_at, new.admin_reviewed_by, new.reviewed_at,
+      new.owner_approved_at, new.owner_approved_by, new.paid_at,
+      new.paid_by, new.last_updated, new.created_at, new.updated_at,
+      new.entity_type, new.entity_name, new.location,
+      new.payment_terms, new.source_crm_contact_id,
+      new.source_proposal_id, new.contractor_id, new.client_email,
+      new.client_approval_status, new.client_approved_at,
+      new.client_approval_note, new.crm_contact_id,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.contractor_cost_amount end,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.client_quote_id end,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.original_budget_amount end,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.client_company_id end,
+      case when public.is_platform_admin()
+                or public.current_role_name()
+                   in ('owner','admin','manager')
+           then new.client_user_id end);
+    select * into new from public.contracts_visible where id = new.id;
+    return new;
+  elsif tg_op = 'UPDATE' then
+    if not (public.is_platform_admin()
+            or (old.org_id = public.current_org_id()
+                and (public.is_org_admin()
+                     or (public.current_role_name()
+                           in ('manager','member')
+                         and old.owner_id = auth.uid())))
+            or (public.current_role_name() = 'vendor'
+                and old.vendor_id = auth.uid())) then
+      raise exception 'not permitted to update this contracts row'
+        using errcode = '42501';
+    end if;
+    update public.contracts set
+      org_id = new.org_id,
+      owner_id = new.owner_id,
+      vendor_id = new.vendor_id,
+      client_id = new.client_id,
+      service_request_id = new.service_request_id,
+      source_request_id = new.source_request_id,
+      source_type = new.source_type,
+      contract_number = new.contract_number,
+      tracking_id = new.tracking_id,
+      title = new.title,
+      description = new.description,
+      contract_description = new.contract_description,
+      gov_type = new.gov_type,
+      status = new.status,
+      admin_status = new.admin_status,
+      completion_status = new.completion_status,
+      progress_percentage = new.progress_percentage,
+      final_amount = case when public.is_platform_admin()
+                               or public.current_role_name()
+                                  in ('owner','admin','manager',
+                                      'vendor','client')
+                          then new.final_amount
+                          else final_amount end,
+      payment_status = new.payment_status,
+      approved_for_payment = new.approved_for_payment,
+      deliverables_submitted = new.deliverables_submitted,
+      period_of_performance = new.period_of_performance,
+      period_start = new.period_start,
+      period_end = new.period_end,
+      submitted_at = new.submitted_at,
+      awarded_at = new.awarded_at,
+      awarded_by = new.awarded_by,
+      approved_by = new.approved_by,
+      admin_reviewed_at = new.admin_reviewed_at,
+      admin_reviewed_by = new.admin_reviewed_by,
+      reviewed_at = new.reviewed_at,
+      owner_approved_at = new.owner_approved_at,
+      owner_approved_by = new.owner_approved_by,
+      paid_at = new.paid_at,
+      paid_by = new.paid_by,
+      last_updated = now(),
+      created_at = new.created_at,
+      updated_at = now(),
+      entity_type = new.entity_type,
+      entity_name = new.entity_name,
+      location = new.location,
+      payment_terms = new.payment_terms,
+      source_crm_contact_id = new.source_crm_contact_id,
+      source_proposal_id = new.source_proposal_id,
+      contractor_id = new.contractor_id,
+      client_email = case when public.current_role_name()
+                               in ('owner','admin','manager')
+                               or public.is_platform_admin()
+                          then new.client_email else client_email end,
+      client_approval_status = client_approval_status,
+      client_approved_at = client_approved_at,
+      client_approval_note = client_approval_note,
+      crm_contact_id = case when public.current_role_name()
+                                 in ('owner','admin','manager')
+                                 or public.is_platform_admin()
+                            then new.crm_contact_id
+                            else crm_contact_id end,
+      contractor_cost_amount = case when public.current_role_name()
+                                         in ('owner','admin','manager')
+                                         or public.is_platform_admin()
+                                    then new.contractor_cost_amount
+                                    else contractor_cost_amount end,
+      client_quote_id = case when public.current_role_name()
+                                  in ('owner','admin','manager')
+                                  or public.is_platform_admin()
+                             then new.client_quote_id
+                             else client_quote_id end,
+      original_budget_amount = case when public.current_role_name()
+                                         in ('owner','admin','manager')
+                                         or public.is_platform_admin()
+                                    then new.original_budget_amount
+                                    else original_budget_amount end,
+      client_company_id = case when public.current_role_name()
+                                    in ('owner','admin','manager')
+                                    or public.is_platform_admin()
+                               then new.client_company_id
+                               else client_company_id end,
+      client_user_id = case when public.current_role_name()
+                                 in ('owner','admin','manager')
+                                 or public.is_platform_admin()
+                            then new.client_user_id
+                            else client_user_id end
+    where id = old.id;
+    select * into new from public.contracts_visible where id = old.id;
+    return new;
+  else
+    if not (public.is_platform_admin()
+            or (old.org_id = public.current_org_id()
+                and public.is_org_admin())) then
+      raise exception 'only an owner/admin can delete from contracts'
+        using errcode = '42501';
+    end if;
+    delete from public.contracts where id = old.id;
+    return old;
+  end if;
+end $$;
+
+revoke all on function public.visibility_contracts_visible_write()
+  from public;
+drop trigger if exists trg_contracts_visible_write
+  on public.contracts_visible;
+create trigger trg_contracts_visible_write
+  instead of insert or update or delete on public.contracts_visible
+  for each row execute function public.visibility_contracts_visible_write();
+
+
+-- ---- Storage: contract files for the client team ----------------------------
+-- can_access_contract_file gains the company branch; the storage
+-- policy keeps the 0035 shape and extends the client_visible
+-- document gate to company-linked documents, so a team member reads
+-- a contracts-bucket file only when a client_visible document row
+-- for their company (or themselves) points at it. Progress-bucket
+-- policy already keys on is_contract_client + client_visible and
+-- needs no change. Guarded so a database without the storage schema
+-- (plain Postgres) still applies the rest of this file.
+create or replace function public.can_access_contract_file(
+  p_contract_id uuid, p_write boolean default false)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p_contract_id is not null
+     and exists (
+       select 1 from public.contracts c
+       where c.id = p_contract_id
+         and (public.is_contract_contractor(c.id)
+              or ((c.client_id = auth.uid()
+                   or c.client_user_id = auth.uid()
+                   or public.client_can(c.client_company_id,
+                                        'view_documents'))
+                  and not public.is_contractor_login())
+              or (c.owner_id = auth.uid()
+                  and public.current_role_name()
+                      in ('owner','admin','super_admin','manager','member'))
+              or (c.org_id = public.current_org_id()
+                  and public.is_org_admin()))
+     )
+$$;
+revoke all on function public.can_access_contract_file(uuid, boolean)
+  from public;
+grant execute on function public.can_access_contract_file(uuid, boolean)
+  to authenticated, service_role;
+
+do $$
+begin
+  if to_regclass('storage.objects') is null then
+    raise notice 'storage.objects not present; skipping contract_files_select';
+    return;
+  end if;
+  execute 'drop policy if exists contract_files_select on storage.objects';
+  execute $pol$
+    create policy contract_files_select on storage.objects
+      for select to authenticated
+      using (
+        bucket_id in ('contracts', 'contract-completion-files',
+                      'contract-deliverables')
+        and (public.is_platform_admin()
+             or owner = auth.uid()
+             or ((storage.foldername(name))[1]
+                   = public.current_org_id()::text
+                 and public.is_org_admin())
+             or (public.can_access_contract_file(
+                   public.contract_id_from_storage_path(bucket_id, name),
+                   false)
+                 and not (
+                   bucket_id = 'contracts'
+                   and (public.is_contractor_login()
+                        or public.current_role_name()
+                           in ('vendor', 'member'))
+                   and owner is distinct from auth.uid()
+                 )
+                 and not (
+                   bucket_id in ('contract-completion-files',
+                                 'contract-deliverables')
+                   and public.is_contractor_login()
+                   and owner is distinct from auth.uid()
+                   and not public.is_staff_profile(owner)
+                 )
+                 and not (
+                   bucket_id = 'contracts'
+                   and public.current_role_name() in ('client', 'viewer')
+                   and not exists (
+                     select 1
+                     from public.client_documents d
+                     where d.storage_bucket = 'contracts'
+                       and d.storage_path = name
+                       and d.client_visible
+                       and (d.client_id = auth.uid()
+                            or public.client_can(d.client_company_id,
+                                                 'view_documents')
+                            or (d.client_email is not null
+                                and lower(d.client_email)
+                                    = lower(coalesce(
+                                      (select email from public.profiles
+                                        where id = auth.uid()), ''))))
+                   )
+                 )))
+      )
+  $pol$;
+end $$;
+
+
+
+-- ---- Draft tightening (personal client branch) ------------------------------
+-- The company branches above never show drafts; the pre-0039 personal
+-- branches did (a client could read their own draft invoice/MSA via
+-- PostgREST even though the portal filters drafts out). Draft means
+-- "not sent to the client yet" for every client identity. Staff
+-- branches are byte-for-byte the 0035/0038 policies.
+drop policy if exists invoices_select on public.invoices;
+create policy invoices_select on public.invoices
+  for select to authenticated
+  using (public.is_platform_admin()
+         or (org_id = public.current_org_id() and public.is_org_admin())
+         or (org_id = public.current_org_id()
+             and public.current_role_name() = 'manager'
+             and (assigned_to = auth.uid()
+                  or public.can_access_contract_values(contract_id)))
+         or (status in ('sent','viewed','partially_paid','paid',
+                        'overdue','uncollectible')
+             and client_profile_id = auth.uid()
+             and not public.is_contractor_login()
+             and coalesce(public.current_role_name(), 'client')
+                 not in ('member','vendor','contractor','manager',
+                         'auditor')));
+
+create or replace function public.can_access_invoice(p_invoice_id uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_invoice_id is not null and exists (
+    select 1 from public.invoices i
+    where i.id = p_invoice_id
+      and (public.is_platform_admin()
+           or (i.org_id = public.current_org_id() and public.is_org_admin())
+           or (i.org_id = public.current_org_id()
+               and public.current_role_name() = 'manager'
+               and i.assigned_to = auth.uid())
+           or (i.status in ('sent','viewed','partially_paid','paid',
+                            'overdue','uncollectible')
+               and (i.client_profile_id = auth.uid()
+                    or public.client_can(i.client_company_id,
+                                         'view_billing'))
+               and not public.is_contractor_login())))
+$$;
+
+revoke all on function public.can_access_invoice(uuid) from public;
+grant execute on function public.can_access_invoice(uuid)
+  to authenticated, service_role;
+
+drop policy if exists client_agreements_select
+  on public.client_agreements;
+create policy client_agreements_select on public.client_agreements
+  for select to authenticated
+  using (not public.is_contractor_login()
+         and (public.is_platform_admin()
+              or (org_id = public.current_org_id()
+                  and public.is_org_admin())
+              or (org_id = public.current_org_id()
+                  and public.current_role_name() = 'manager'
+                  and assigned_to = auth.uid())
+              or (status in ('sent','signed','declined','revoked')
+                  and (client_profile_id = auth.uid()
+                       or public.is_own_client_email(recipient_email)
+                       or public.is_own_client_email(client_email)))));
+
+
+-- ============================================================================
+-- 13. Backfill: link principals' existing records (no-op on first run
+--     when no companies exist yet; useful on re-run / repair)
+-- ============================================================================
+do $$
+declare
+  v_company uuid;
+begin
+  for v_company in
+    select id from public.client_companies where status = 'active'
+  loop
+    perform public.client_company_link_records_internal(v_company);
+  end loop;
+end $$;
+
+
+
+
+-- Self-service profile guard: 0008 body + the same narrow 0039
+-- exemption (validated RPC flipping own vendor/viewer -> client,
+-- org/email untouched). Both profile guards must agree or the
+-- conversion RPCs would fail on whichever fires second.
+create or replace function public.profiles_self_service_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or public.is_platform_admin() then
+    return new;
+  end if;
+  -- 0039: validated client-system RPC converting own account.
+  if coalesce(current_setting('app.client_company_system', true), '')
+       = 'on'
+     and auth.uid() = old.id
+     and new.role = 'client'
+     and coalesce(old.role, 'viewer') in ('vendor', 'viewer', 'client')
+     and new.org_id is not distinct from old.org_id
+     and new.email is not distinct from old.email then
+    return new;
+  end if;
+  -- Manager/admin managing someone else into/within their own org.
+  if old.id <> auth.uid()
+     and public.is_org_manager()
+     and new.org_id = public.current_org_id() then
+    return new;
+  end if;
+  if new.role is distinct from old.role
+     or new.org_id is distinct from old.org_id
+     or new.email is distinct from old.email then
+    raise exception
+      'Email, role and organization are managed by an admin and cannot be changed from My Profile.'
+      using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.profiles_self_service_guard() from public;
+drop trigger if exists trg_profiles_self_service_guard on public.profiles;
+create trigger trg_profiles_self_service_guard
+  before update on public.profiles
+  for each row execute function public.profiles_self_service_guard();
+
+
+-- ============================================================================
+-- Verification (run after, in ivibez-test first):
+--   select tablename, rowsecurity from pg_tables
+--    where schemaname = 'public'
+--      and tablename in ('client_companies','client_company_members');
+--     -- both rowsecurity = true
+--   select table_name, column_name from information_schema.columns
+--    where table_schema = 'public' and column_name = 'client_company_id'
+--    order by 1;  -- 12 tables (section 5 list)
+--   select public.is_client_login(), public.my_client_company_id();
+--     -- as a client JWT: true, own company or NULL
+--   -- As client principal JWT (company with linked records):
+--   select count(*) from public.contracts_visible;      -- own company
+--   select count(*) from public.service_requests_visible;
+--   select count(*) from public.client_quotes;          -- sent+ only
+--   select count(*) from public.invoices;               -- sent+ only
+--   select count(*) from public.contract_progress_updates;
+--     -- client_visible rows on own contracts only
+--   select count(*) from public.proposals;              -- 0 (staff view)
+--   select count(*) from public.inbox_messages;         -- own claimed only
+--   select count(*) from public.contractors;            -- 0
+--   select count(*) from public.contract_profitability; -- 0
+--   select final_amount, contractor_cost_amount, contractor_id,
+--          source_proposal_id from public.contracts_visible;
+--     -- all NULL for every client role
+--   -- As viewer JWT: invoices/client_quotes = 0 rows; contracts and
+--   -- client_visible progress/documents visible.
+--   -- As billing JWT: invoices visible; service_requests budget NULL.
+--   -- As another company's client JWT: 0 rows everywhere above.
+--   -- As contractor JWT: unchanged from 0035 verification (own
+--   -- contract only, 0 client records) even if also a team invitee.
+--   -- Recursion check: no policy qual contains a subquery on its own
+--   -- table; helpers are security definer:
+--   select proname, prosecdef from pg_proc
+--    where pronamespace = 'public'::regnamespace
+--      and proname like 'client\_%' escape '\';
+-- End of 0039_client_system.sql
+-- ============================================================================

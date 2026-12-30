@@ -5,6 +5,8 @@ import { logAudit } from "@/lib/audit/log-audit";
 import { teamInviteEmail } from "@/lib/email/templates";
 import { sendRenderedEmail } from "@/lib/email/send";
 import { generateInvitationToken, insertInvitationWithHashedToken } from "@/lib/invitations/token";
+import { emailIsContractor } from "@/lib/contractors/isolation";
+import { emailIsClient } from "@/lib/clients/isolation";
 
 type SecureContext = {
   supabase: any;
@@ -137,6 +139,24 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
       if (member) {
         throw new RouteError("This person is already a member of the organization.", 409);
+      }
+
+      // Client/contractor isolation: one login, one hat. A client
+      // invitation never goes to a contractor address, and a
+      // contractor (vendor) invitation never goes to a client
+      // address — accepting would dual-hat the account. Staff
+      // invitations are an admin promotion and stay allowed.
+      if (role === "client" && await emailIsContractor(supabase, email)) {
+        throw new RouteError(
+          "That email belongs to a contractor login. A contractor cannot also be invited as a client — use a different email for the client account.",
+          409
+        );
+      }
+      if (role === "vendor" && await emailIsClient(supabase, email)) {
+        throw new RouteError(
+          "That email belongs to a client login. A client cannot also be invited as a contractor — use a different email for the contractor account.",
+          409
+        );
       }
 
       const [{ data: org }, { data: inviter }] = await Promise.all([

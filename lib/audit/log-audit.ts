@@ -34,6 +34,10 @@ export async function logAudit({
 }) {
   try {
     const { error } = await supabase.from("audit_logs").insert({
+      // record_id/table_name are NOT NULL in the schema (0001); omitting
+      // them made every insert through this helper fail silently.
+      record_id: entity_id ?? user_id,
+      table_name: entity_type,
       org_id,
       user_id,
       action,

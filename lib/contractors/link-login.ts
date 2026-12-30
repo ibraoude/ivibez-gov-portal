@@ -28,8 +28,11 @@ export async function ensureContractorProfile(
   if (profile.org_id && orgId && profile.org_id !== orgId) return;
   if (!profile.org_id && orgId) patch.org_id = orgId;
   if (!profile.email) patch.email = email;
-  // Never downgrade owner/admin/manager/member; only plain roles become vendor.
-  if (!profile.role || ["viewer", "client"].includes(profile.role)) patch.role = "vendor";
+  // Never downgrade owner/admin/manager/member, and never flip an
+  // explicit client login to vendor (client isolation: one login,
+  // one hat — converting a client silently strips their portal).
+  // Only a plain viewer/role-less signup becomes vendor.
+  if (!profile.role || profile.role === "viewer") patch.role = "vendor";
   if (Object.keys(patch).length) {
     await svc.from("profiles").update(patch).eq("id", userId);
   }
@@ -49,6 +52,17 @@ export async function linkContractorByEmail(
   const email = emailRaw.trim().toLowerCase();
   if (!email) return 0;
   try {
+    // Client/staff isolation: an explicit client, staff or auditor
+    // login never gains a contractor roster link by email, even if
+    // a roster row carries their address. Owner/admin already have
+    // admin access to every contractor record; manager/member would
+    // gain contractor-document "own" access through the link.
+    const { data: prof } = await svc
+      .from("profiles").select("role").eq("id", userId).maybeSingle();
+    if (prof && ["client", "owner", "admin", "super_admin", "manager", "member", "auditor"]
+      .includes(prof.role ?? "")) {
+      return 0;
+    }
     const { data: already } = await svc
       .from("contractors").select("id, org_id").eq("profile_id", userId).maybeSingle();
     if (already) {

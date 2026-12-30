@@ -1,27 +1,26 @@
 "use client";
 
-// Client portal invoices: own invoices only (client_id = user, org, or
-// client_email match — RLS is the real gate), view / pay online / PDF.
-// Pay uses the invoice's signed token via POST /api/invoices/checkout,
-// same as the public /invoice/[token] link, so login and link behave alike.
+// Client invoices: own/company invoices only, view / pay online / PDF.
+// Primary read is the invoices API (server-scoped to the caller);
+// the direct-read fallback adds company team ids/emails so company
+// invoices appear once 0039 RLS allows them. Pay uses the invoice's
+// signed token via InvoiceView, same as the public /invoice/[token]
+// link, so login and link behave alike. Draft/void never show.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { input, Badge, Empty, fmtDate, money } from "@/app/components/backoffice/shared";
 import {
-  supabase, useProfile, input, card,
-  PageHeader, Stat, Badge, Empty, money, fmtDate,
-} from "@/app/components/backoffice/shared";
+  Hero, Kpi, Notice, ClientSectionNav, ClientPageShell, useClientPortal, clientCan,
+  escLike, supabase, pageWrap, panel, panelTitle,
+} from "@/app/components/backoffice/client-system";
 import { InvoiceView } from "@/app/components/invoices/InvoiceView";
 import {
   type Invoice, displayStatus, invoiceApi, invoiceLabel,
   isMissingInvoicesTable, normalizeInvoice,
 } from "@/lib/invoices/invoice";
 
-const escLike = (v: string) =>
-  v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
-
 export default function ClientInvoicesPage() {
-  const { profile, loading } = useProfile();
+  const { profile, scope, loading, isContractor } = useClientPortal();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -29,7 +28,7 @@ export default function ClientInvoicesPage() {
   const [notSetUp, setNotSetUp] = useState(false);
 
   const load = useCallback(async () => {
-    if (!profile) return;
+    if (!profile || !scope) return;
     // Primary: invoices API (client = own invoices only, server-scoped).
     const api = await invoiceApi("/api/invoices?pageSize=100").catch(() => null);
     if (api?.ok && Array.isArray(api.data.rows)) {
@@ -46,11 +45,11 @@ export default function ClientInvoicesPage() {
       setInvoices([]);
       return;
     }
-    // Fallback: direct reads (RLS-scoped).
+    // Fallback: direct reads (RLS-scoped), own + company team.
     const base = () => supabase.from("invoices").select("*");
     const queries = [
-      base().eq("client_profile_id", profile.id),
-      ...(profile.email ? [base().ilike("billing_email", escLike(profile.email))] : []),
+      base().in("client_profile_id", scope.profileIds),
+      ...scope.emails.map((email) => base().ilike("billing_email", escLike(email))),
     ];
     const results = await Promise.all(queries);
     if (results.every((r) => r.error)) {
@@ -72,15 +71,12 @@ export default function ClientInvoicesPage() {
       [...byId.values()].sort((a, b) =>
         String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))),
     );
-  }, [profile]);
+  }, [profile, scope]);
 
   // Also covers returning from checkout (?paid=1): load re-reads status.
-  useEffect(() => {
-    if (!profile) return;
-    let cancelled = false;
-    void (async () => { if (!cancelled) await load(); })();
-    return () => { cancelled = true; };
-  }, [profile, load]);
+  // Initial fetch from Supabase (external system).
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void load(); }, [load]);
 
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -109,86 +105,100 @@ export default function ClientInvoicesPage() {
     })();
     return () => { cancelled = true; };
   }, [selectedKey]);
+
   const outstanding = invoices
     .filter((i) => ["sent", "viewed", "partially_paid", "overdue"].includes(displayStatus(i)))
     .reduce((s, i) => s + i.balance_due, 0);
 
-  if (loading) return <p className="p-8 text-slate-500">Loading…</p>;
-  if (!profile) return <div className="w-full min-w-0"><Empty text="Sign in to see your invoices." /></div>;
-
   return (
-    <div className="w-full min-w-0">
-      <PageHeader title="My invoices"
-        sub="View, download, and pay your iVIbeZ invoices online." />
-      <p className="mb-4 text-sm">
-        <Link href="/client" className="text-emerald-700 underline">← Back to client portal</Link>
-      </p>
-      {notSetUp && (
-        <p role="status" className="mb-4 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Invoicing is not set up yet. Your contract billing still shows in the client portal.
-        </p>
-      )}
+    <ClientPageShell loading={loading} isContractor={isContractor} profile={profile}>
+      <div className={pageWrap}>
+        <Hero eyebrow="Client portal" title="My invoices"
+          sub="View, download, and pay your iVIbeZ invoices online. The same invoice is in your email if you prefer the secure link." />
+        <ClientSectionNav />
+        {scope?.company && !clientCan(scope.myTeamRole, "view_billing") && (
+          <Notice kind="info">
+            Your team role does not include company billing, so only
+            invoices sent to you personally appear here.
+          </Notice>
+        )}
+        {notSetUp && (
+          <Notice kind="info">
+            Invoicing is not set up yet. Your contract billing status still
+            shows on your contracts.
+          </Notice>
+        )}
 
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <Stat label="Invoices" value={invoices.length} accent />
-        <Stat label="Outstanding balance" value={money(outstanding)} />
-        <Stat label="Paid" value={invoices.filter((i) => displayStatus(i) === "paid").length} />
-      </div>
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4" aria-label="Invoice summary">
+          <Kpi label="Invoices" value={invoices.length} />
+          <Kpi label="Outstanding balance" value={money(outstanding)}
+            tone={outstanding > 0 ? "amber" : "green"} />
+          <Kpi label="Overdue" tone={invoices.some((i) => displayStatus(i) === "overdue") ? "red" : "green"}
+            value={invoices.filter((i) => displayStatus(i) === "overdue").length} />
+          <Kpi label="Paid" tone="green"
+            value={invoices.filter((i) => displayStatus(i) === "paid").length} />
+        </div>
 
-      <div className="mb-6 flex flex-wrap gap-2">
-        <label htmlFor="my-invoice-search" className="sr-only">Search my invoices</label>
-        <input id="my-invoice-search" type="search" className={`${input} min-w-0 flex-1 sm:max-w-xs`}
-          placeholder="Search invoice number or service…"
-          value={search} onChange={(e) => setSearch(e.target.value)} />
-        <label htmlFor="my-invoice-status" className="sr-only">Filter by status</label>
-        <select id="my-invoice-status" className={`${input} w-auto`} value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}>
-          <option value="all">All statuses</option>
-          <option value="sent">Sent</option>
-          <option value="viewed">Viewed</option>
-          <option value="partially_paid">Partially paid</option>
-          <option value="overdue">Overdue</option>
-          <option value="paid">Paid</option>
-        </select>
-      </div>
+        <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_520px]">
+          <section className={panel} aria-labelledby="my-invoice-list">
+            <h2 id="my-invoice-list" className={panelTitle}>Invoices</h2>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <label htmlFor="my-invoice-search" className="sr-only">Search my invoices</label>
+              <input id="my-invoice-search" type="search"
+                className={`${input} min-h-11 min-w-0 flex-1 sm:max-w-xs`}
+                placeholder="Search invoice number or service…"
+                value={search} onChange={(e) => setSearch(e.target.value)} />
+              <label htmlFor="my-invoice-status" className="sr-only">Filter by status</label>
+              <select id="my-invoice-status" className={`${input} min-h-11 w-auto`}
+                value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="all">All statuses</option>
+                <option value="sent">Sent</option>
+                <option value="viewed">Viewed</option>
+                <option value="partially_paid">Partially paid</option>
+                <option value="overdue">Overdue</option>
+                <option value="paid">Paid</option>
+              </select>
+            </div>
+            {shown.length === 0 ? (
+              <Empty text={invoices.length
+                ? "No invoices match your search or filter."
+                : "No invoices yet. When iVIbeZ sends you an invoice, it will appear here and by email."} />
+            ) : (
+              <ul className="mt-4 grid gap-3 2xl:grid-cols-2">
+                {shown.map((inv) => (
+                  <li key={inv.id}>
+                    <button type="button" onClick={() => setSelectedId(inv.id)}
+                      aria-current={selected?.id === inv.id || undefined}
+                      className={`min-h-11 w-full rounded-2xl border p-4 text-left transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-emerald-700 ${
+                        selected?.id === inv.id
+                          ? "border-[#15803d] bg-emerald-50" : "border-slate-200"}`}>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#0a1f44]">{invoiceLabel(inv)}</span>
+                        <Badge text={displayStatus(inv)} />
+                        <span className="ml-auto font-bold text-[#0a1f44]">
+                          {money(inv.balance_due)}
+                        </span>
+                      </span>
+                      <span className="mt-1 block text-xs text-slate-500">
+                        Issued {fmtDate(inv.issue_date)} · Due {fmtDate(inv.due_date)}
+                        {inv.line_items[0] ? ` · ${inv.line_items[0].description}` : ""}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[1fr_460px]">
-        <section className={card} aria-labelledby="my-invoice-list">
-          <h2 id="my-invoice-list" className="font-bold text-[#0a1f44]">Invoices</h2>
-          {shown.length === 0 ? (
-            <Empty text={invoices.length
-              ? "No invoices match your search or filter."
-              : "No invoices yet. When iVIbeZ sends you an invoice, it will appear here and by email."} />
-          ) : (
-            <ul className="mt-4 space-y-3">
-              {shown.map((inv) => (
-                <li key={inv.id}>
-                  <button type="button" onClick={() => setSelectedId(inv.id)}
-                    aria-current={selected?.id === inv.id || undefined}
-                    className={`w-full rounded border p-4 text-left hover:bg-slate-50 ${
-                      selected?.id === inv.id ? "border-emerald-600 bg-emerald-50" : "border-slate-200"}`}>
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#0a1f44]">{invoiceLabel(inv)}</span>
-                      <Badge text={displayStatus(inv)} />
-                      <span className="ml-auto font-semibold">{money(inv.balance_due)}</span>
-                    </span>
-                    <span className="mt-1 block text-xs text-slate-500">
-                      Issued {fmtDate(inv.issue_date)} · Due {fmtDate(inv.due_date)}
-                      {inv.line_items[0] ? ` · ${inv.line_items[0].description}` : ""}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <div className="min-w-0">
-          {selected
-            ? <InvoiceView invoice={selected} />
-            : <section className={card}><Empty text="Select an invoice to view, pay, or download it." /></section>}
+          <div className="min-w-0">
+            {selected
+              ? <InvoiceView invoice={selected} />
+              : <section className={panel}>
+                  <Empty text="Select an invoice to view, pay, or download it." />
+                </section>}
+          </div>
         </div>
       </div>
-    </div>
+    </ClientPageShell>
   );
 }

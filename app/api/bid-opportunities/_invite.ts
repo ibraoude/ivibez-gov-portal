@@ -4,6 +4,7 @@
 import {
   BidAccess, eligibleContractors, emailContractors, insertRow, updateRow,
 } from "./_lib";
+import { emailIsClient } from "@/lib/clients/isolation";
 
 /**
  * Invite contractors to an OPEN opportunity.
@@ -41,6 +42,17 @@ export async function inviteContractors(
       else targets.push(c);
     }
   }
+
+  // Client isolation: a roster row whose email belongs to a client
+  // login is never invited/emailed bid material (one login, one hat).
+  const clientFlags = await Promise.all(
+    targets.map((c: any) => emailIsClient(svc, c.email))
+  );
+  targets = targets.filter((c: any, i: number) => {
+    if (!clientFlags[i]) return true;
+    skipped.push({ contractor_id: c.id, reason: "Email belongs to a client login (isolation)" });
+    return false;
+  });
 
   const { data: existing } = await svc
     .from("bid_invitations").select("*").eq("opportunity_id", opp.id);
