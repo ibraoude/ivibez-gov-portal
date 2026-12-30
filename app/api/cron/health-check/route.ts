@@ -37,7 +37,7 @@ function authorized(req: NextRequest): boolean {
 }
 
 function alertEmail(health: SystemHealth, recovered: boolean) {
-  const bad = health.checks.filter((c) => c.status !== "ok");
+  const bad = health.checks.filter((c) => c.status === "warning" || c.status === "failing");
   const subject = recovered
     ? `[iVIbeZ] System health recovered (${health.environment})`
     : `[iVIbeZ] System health ${health.status}: ${bad.map((c) => c.label).join(", ")}`;

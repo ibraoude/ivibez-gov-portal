@@ -52,22 +52,40 @@ export async function GET(req: NextRequest) {
         (b: any) =>
           actor.isPlatformAdmin || !b.org_id || b.org_id === actor.orgId
       );
-      return NextResponse.json({
-        ok: true,
-        health,
-        cronRuns: cronRuns ?? [],
-        backups: visibleBackups,
-        alertState: alertState ?? [],
-        config: {
-          // Presence only — never values.
-          cronSecretSet: Boolean(process.env.CRON_SECRET),
-          healthAlertEmailSet: Boolean(process.env.HEALTH_ALERT_EMAIL),
-          supabasePlanNote:
-            "Supabase free plan: no automated backups / point-in-time " +
-            "recovery. Record manual exports below; consider Pro ($25/mo) " +
-            "for daily backups + PITR.",
+      return NextResponse.json(
+        {
+          ok: true,
+          health,
+          cronRuns: cronRuns ?? [],
+          backups: visibleBackups,
+          alertState: alertState ?? [],
+          config: {
+            // Presence only — never values. Trimmed so a whitespace-only
+            // paste counts as not set (it would never match the bearer
+            // Vercel Cron sends).
+            cronSecretSet: Boolean(process.env.CRON_SECRET?.trim()),
+            healthAlertEmailSet: Boolean(process.env.HEALTH_ALERT_EMAIL?.trim()),
+            // Which process answered — a localhost dev server cannot see
+            // Vercel Production/Preview env vars, only .env.local.
+            runtime: {
+              environment: health.environment,
+              vercelEnv: health.vercelEnv,
+              nodeEnv: health.nodeEnv,
+              isVercel: health.isVercel,
+              host: req.headers.get("host"),
+            },
+            supabasePlanNote:
+              "Supabase free plan: no automated backups / point-in-time " +
+              "recovery. Record manual exports below; consider Pro ($25/mo) " +
+              "for daily backups + PITR.",
+          },
         },
-      });
+        {
+          // Live check: never let a browser/proxy cache make Re-check
+          // look stale after an env change + redeploy.
+          headers: { "Cache-Control": "no-store, max-age=0" },
+        }
+      );
     }
   );
 }

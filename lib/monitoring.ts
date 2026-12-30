@@ -177,13 +177,17 @@ export function captureError(
 // Health page and in the deduped alert email, never a public 503.
 // ============================================================================
 
-export type HealthStatus = "ok" | "warning" | "failing";
+export type HealthStatus = "ok" | "info" | "warning" | "failing";
 
 export interface HealthCheck {
   key: string;
   label: string;
   status: HealthStatus;
   detail: string;
+  /** Exact next step for the admin; omitted when nothing to do. */
+  action?: string;
+  /** Optional integrations report info, never block overall green. */
+  optional?: boolean;
   /** ISO timestamp of the thing checked (last cron run, last backup…). */
   at?: string | null;
 }
@@ -192,9 +196,42 @@ export interface SystemHealth {
   status: HealthStatus;
   checkedAt: string;
   environment: string;
+  /** Raw runtime markers (presence/labels only, never secret values). */
+  vercelEnv: string | null;
+  nodeEnv: string | null;
+  isVercel: boolean;
   checks: HealthCheck[];
   /** Sorted non-ok check keys — the alert dedupe signature. */
   failureSignature: string;
+}
+
+/**
+ * Where this process is actually running. On Vercel, VERCEL_ENV is
+ * "production" | "preview" | "development" (vercel dev) and NODE_ENV is
+ * "production" for deployed builds. A bare "development" label with no
+ * VERCEL_ENV means a local `next dev` process — Vercel dashboard env
+ * vars (Production/Preview) do NOT reach it; only .env.local does.
+ */
+export function runtimeEnvironment(): {
+  label: string;
+  vercelEnv: string | null;
+  nodeEnv: string | null;
+  isVercel: boolean;
+} {
+  const vercelEnv = process.env.VERCEL_ENV?.trim() || null;
+  const nodeEnv = process.env.NODE_ENV?.trim() || null;
+  if (vercelEnv) {
+    return { label: vercelEnv === "production" ? "Production (Vercel)" : vercelEnv === "preview" ? "Preview (Vercel)" : `Vercel ${vercelEnv}`, vercelEnv, nodeEnv, isVercel: true };
+  }
+  if (nodeEnv === "development") {
+    return {
+      label: "local development (localhost)",
+      vercelEnv,
+      nodeEnv,
+      isVercel: false,
+    };
+  }
+  return { label: nodeEnv || "development", vercelEnv, nodeEnv, isVercel: false };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -314,12 +351,19 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
         headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
         signal: AbortSignal.timeout(5000),
       });
+      const liveKey = process.env.STRIPE_SECRET_KEY.startsWith("sk_live");
+      const envMismatch =
+        (runtimeEnvironment().vercelEnv === "production" && !liveKey) ||
+        (runtimeEnvironment().vercelEnv === "preview" && liveKey);
       checks.push({
         key: "stripe", label: "Stripe",
-        status: res.ok ? "ok" : "warning",
-        detail: res.ok
-          ? `API reachable (${process.env.STRIPE_SECRET_KEY.startsWith("sk_live") ? "live" : "test"} key).`
-          : `Stripe API returned ${res.status} — check the key for this environment.`,
+        status: res.ok && !envMismatch ? "ok" : "warning",
+        detail: !res.ok
+          ? `Stripe API returned ${res.status} — check the key for this environment.`
+          : envMismatch
+            ? `API reachable, but this is a ${liveKey ? "live" : "test"} key in ${runtimeEnvironment().label}.`
+            : `API reachable (${liveKey ? "live" : "test"} key).`,
+        ...(envMismatch ? { action: liveKey ? "Use Stripe test keys in Preview." : "Use Stripe live keys in Production, then redeploy." } : {}),
       });
     } catch {
       checks.push({
@@ -336,23 +380,46 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
   }
 
   // --- Push (VAPID) -------------------------------------------------------
+  const vapidSubject = process.env.VAPID_SUBJECT?.trim() || "";
   const pushConfigured = Boolean(
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY &&
-    process.env.VAPID_PRIVATE_KEY &&
-    process.env.VAPID_SUBJECT
+    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() &&
+    process.env.VAPID_PRIVATE_KEY?.trim() &&
+    (/^mailto:.+@.+/.test(vapidSubject) || vapidSubject.startsWith("https://"))
   );
   checks.push({
-    key: "push", label: "Web push (VAPID)",
-    status: pushConfigured ? "ok" : "warning",
+    key: "push", label: "Web push (VAPID) — optional",
+    status: pushConfigured ? "ok" : "info",
+    optional: true,
     detail: pushConfigured
       ? "VAPID keys configured."
-      : "VAPID env vars not set — push notifications are a no-op (in-app notifications still work).",
+      : "Not set up. Phone/browser push is off; in-app notifications and email still work. This does not block green.",
+    ...(pushConfigured ? {} : { action: "Optional: add NEXT_PUBLIC_VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT (mailto:Contact@ivibezsolutions.com) in Vercel Production + Preview, then redeploy." }),
+  });
+
+  // --- Cron secret (presence in THIS process only) ------------------------
+  // Server env is read at request time (not baked in like NEXT_PUBLIC_*),
+  // but each deployment/local process has its own copy: setting the var
+  // in Vercel Production/Preview does nothing for a localhost dev server,
+  // and a deployed build only sees new values after a redeploy.
+  const runtime = runtimeEnvironment();
+  const cronSecretSet = Boolean(process.env.CRON_SECRET?.trim());
+  checks.push({
+    key: "cron_secret", label: "Cron secret (CRON_SECRET)",
+    status: cronSecretSet ? "ok" : "warning",
+    detail: cronSecretSet
+      ? `Set in this ${runtime.label} process — cron endpoints accept the Vercel Cron bearer.`
+      : runtime.isVercel
+        ? `Not set for Vercel ${runtime.vercelEnv}. Add CRON_SECRET for this ` +
+          "environment in Vercel → Settings → Environment Variables, then redeploy."
+        : "Not set in this local dev process. Vercel Production/Preview values " +
+          "do not reach localhost — add CRON_SECRET to .env.local and restart " +
+          "`npm run dev`, or open the deployed site to check the Vercel value.",
   });
 
   // --- Cron last runs -----------------------------------------------------
-  const cronJobs: { name: string; label: string; staleAfterMs: number }[] = [
-    { name: "invoice-reminders", label: "Cron: invoice reminders", staleAfterMs: 36 * 60 * 60 * 1000 },
-    { name: "health-check", label: "Cron: health check + alerts", staleAfterMs: 36 * 60 * 60 * 1000 },
+  const cronJobs: { name: string; label: string; staleAfterMs: number; scheduleUtc: string }[] = [
+    { name: "health-check", label: "Cron: health check + alerts", staleAfterMs: 36 * 60 * 60 * 1000, scheduleUtc: "12:30 UTC daily (7:30 AM ET winter / 8:30 AM ET summer)" },
+    { name: "invoice-reminders", label: "Cron: invoice reminders", staleAfterMs: 36 * 60 * 60 * 1000, scheduleUtc: "14:00 UTC daily (9:00 AM ET winter / 10:00 AM ET summer)" },
   ];
   for (const job of cronJobs) {
     if (!svc || !dbOk) {
@@ -372,7 +439,8 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
     if (!last) {
       checks.push({
         key: `cron_${job.name}`, label: job.label, status: "warning",
-        detail: "No recorded run yet. Confirm the Vercel cron is scheduled and CRON_SECRET is set.",
+        detail: `No recorded run yet. Scheduled ${job.scheduleUtc}. If that time has not passed since this deployment, this is expected — re-check after it.`,
+        action: `Wait until after ${job.scheduleUtc}, then Re-check. If still missing, open Vercel → Project → Settings → Cron Jobs and confirm ${job.name} is listed/enabled on Production.`,
       });
     } else {
       const age = Date.now() - new Date(last.started_at).getTime();
@@ -409,6 +477,7 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
           "No completed backup recorded. Supabase free plan has no automated " +
           "backups or point-in-time recovery — take a manual export/pg_dump " +
           "and record it on the System Health page.",
+        action: "Take a pg_dump/manual export (steps on this page), store it encrypted off-site, then use Record a backup below. Or upgrade Supabase to Pro and record the managed backup. Re-check after recording.",
       });
     } else {
       const ageDays = (Date.now() - new Date(last.performed_at).getTime()) / DAY_MS;
@@ -427,24 +496,30 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
   }
 
   // --- Error monitoring forwarding ------------------------------------------
+  const monitoringUrl = process.env.MONITORING_WEBHOOK_URL?.trim() || process.env.SENTRY_DSN?.trim() || "";
+  let monitoringValid = false;
+  try { monitoringValid = Boolean(monitoringUrl && new URL(monitoringUrl).protocol === "https:"); } catch { monitoringValid = false; }
   checks.push({
-    key: "error_monitoring", label: "Error monitoring forwarding",
-    status:
-      process.env.MONITORING_WEBHOOK_URL || process.env.SENTRY_DSN ? "ok" : "warning",
-    detail:
-      process.env.MONITORING_WEBHOOK_URL || process.env.SENTRY_DSN
-        ? "Webhook/Sentry forwarding configured."
-        : "Neither MONITORING_WEBHOOK_URL nor SENTRY_DSN is set — errors only reach Vercel logs.",
+    key: "error_monitoring", label: "Error monitoring forwarding — optional",
+    status: monitoringValid ? "ok" : "info",
+    optional: true,
+    detail: monitoringValid
+      ? "Webhook/Sentry forwarding configured."
+      : "Not set up. Errors still reach Vercel logs and the daily health alert email. This does not block green.",
+    ...(monitoringValid ? {} : { action: "Optional: add MONITORING_WEBHOOK_URL or SENTRY_DSN in Vercel Production + Preview, then redeploy." }),
   });
 
   const status = worst(checks);
   return {
     status,
     checkedAt: new Date().toISOString(),
-    environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "development",
+    environment: runtime.label,
+    vercelEnv: runtime.vercelEnv,
+    nodeEnv: runtime.nodeEnv,
+    isVercel: runtime.isVercel,
     checks,
     failureSignature: checks
-      .filter((c) => c.status !== "ok")
+      .filter((c) => c.status === "warning" || c.status === "failing")
       .map((c) => c.key)
       .sort()
       .join(","),
