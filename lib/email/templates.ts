@@ -34,13 +34,11 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function siteBaseUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "https://www.ivibezsolutions.com";
-  return raw.replace(/\/+$/, "");
-}
+// Re-exported so existing imports keep working; the localhost guard
+// for deployed builds lives in lib/site-url.ts.
+import { siteBaseUrl } from "@/lib/site-url";
+
+export { siteBaseUrl };
 
 function url(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;

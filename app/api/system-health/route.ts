@@ -118,7 +118,7 @@ export async function POST(req: NextRequest) {
         typeof body.locationNote === "string"
           ? body.locationNote.trim().slice(0, 500) || null
           : null;
-      if (locationNote && /(postgres:\/\/|postgresql:\/\/|sbp_|sk_live|service_role|password)/i.test(locationNote)) {
+      if (locationNote && /(postgres:\/\/|postgresql:\/\/|sbp_|(sk|rk)_(live|test)_|whsec_|service_role|password)/i.test(locationNote)) {
         throw new RouteError(
           "Do not store credentials or connection strings in the location note — describe the place in words only.",
           400

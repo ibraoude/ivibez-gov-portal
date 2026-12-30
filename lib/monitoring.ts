@@ -14,6 +14,8 @@
 // under non-sensitive keys are kept — no emails, tokens, bodies, or
 // other user data ride along.
 
+import { stripeKeyMode } from "@/lib/stripe-key-mode";
+
 export interface CaptureContext {
   /** Where it happened, e.g. "api/contracts/[id]" or "app/error". */
   route?: string;
@@ -340,7 +342,12 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
   }
 
   // --- Stripe -----------------------------------------------------------
-  if (!process.env.STRIPE_SECRET_KEY) {
+  // Mode from the shared prefix helper: sk_live_/rk_live_ = live,
+  // sk_test_/rk_test_ = test (restricted rk_ keys are what the Stripe
+  // Dashboard now creates; checking sk_live alone misread rk_live as
+  // a test key in Production).
+  const stripeSecret = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!stripeSecret) {
     checks.push({
       key: "stripe", label: "Stripe", status: "warning",
       detail: "STRIPE_SECRET_KEY is not set — invoice checkout returns 503.",
@@ -348,22 +355,30 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
   } else {
     try {
       const res = await fetch("https://api.stripe.com/v1/balance", {
-        headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
+        headers: { Authorization: `Bearer ${stripeSecret}` },
         signal: AbortSignal.timeout(5000),
       });
-      const liveKey = process.env.STRIPE_SECRET_KEY.startsWith("sk_live");
+      const mode = stripeKeyMode(); // "live" | "test" | "unknown"
+      const vercelEnv = runtimeEnvironment().vercelEnv;
       const envMismatch =
-        (runtimeEnvironment().vercelEnv === "production" && !liveKey) ||
-        (runtimeEnvironment().vercelEnv === "preview" && liveKey);
+        (vercelEnv === "production" && mode === "test") ||
+        (vercelEnv === "preview" && mode === "live");
+      const unknownPrefix = mode === "unknown";
       checks.push({
         key: "stripe", label: "Stripe",
-        status: res.ok && !envMismatch ? "ok" : "warning",
+        status: res.ok && !envMismatch && !unknownPrefix ? "ok" : "warning",
         detail: !res.ok
           ? `Stripe API returned ${res.status} — check the key for this environment.`
+          : unknownPrefix
+            ? "API reachable, but STRIPE_SECRET_KEY has an unrecognized prefix (expected sk_live_/rk_live_ or sk_test_/rk_test_)."
+            : envMismatch
+              ? `API reachable, but this is a ${mode} key in ${runtimeEnvironment().label}.`
+              : `API reachable (${mode} key).`,
+        ...(unknownPrefix
+          ? { action: "Replace STRIPE_SECRET_KEY with a Stripe secret/restricted key (sk_… or rk_…) for this environment, then redeploy." }
           : envMismatch
-            ? `API reachable, but this is a ${liveKey ? "live" : "test"} key in ${runtimeEnvironment().label}.`
-            : `API reachable (${liveKey ? "live" : "test"} key).`,
-        ...(envMismatch ? { action: liveKey ? "Use Stripe test keys in Preview." : "Use Stripe live keys in Production, then redeploy." } : {}),
+            ? { action: mode === "live" ? "Use Stripe test keys in Preview." : "Use Stripe live keys in Production, then redeploy." }
+            : {}),
       });
     } catch {
       checks.push({
@@ -372,7 +387,7 @@ export async function runSystemHealthChecks(): Promise<SystemHealth> {
       });
     }
   }
-  if (process.env.STRIPE_SECRET_KEY && !process.env.STRIPE_WEBHOOK_SECRET) {
+  if (stripeSecret && !process.env.STRIPE_WEBHOOK_SECRET?.trim()) {
     checks.push({
       key: "stripe_webhook", label: "Stripe webhook secret", status: "warning",
       detail: "STRIPE_WEBHOOK_SECRET is not set — payment webhooks cannot be verified.",

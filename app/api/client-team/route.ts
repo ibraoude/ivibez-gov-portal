@@ -19,6 +19,7 @@
 // The raw token returned by the RPC is used once, in the email link,
 // and is never returned to the caller or logged.
 import { NextRequest } from "next/server";
+import { siteBaseUrl } from "@/lib/site-url";
 import { secureRoute, RouteError } from "@/lib/security/secure-route";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isEmail, capString } from "@/lib/security/validate";
@@ -155,11 +156,7 @@ export async function POST(req: NextRequest) {
         [inviter?.first_name, inviter?.last_name].filter(Boolean).join(" ").trim() ||
         null;
 
-      const appUrl = (
-        process.env.NEXT_PUBLIC_APP_URL ||
-        process.env.NEXT_PUBLIC_SITE_URL ||
-        "https://www.ivibezsolutions.com"
-      ).replace(/\/+$/, "");
+      const appUrl = siteBaseUrl();
       const inviteUrl = `${appUrl}/invite/accept?token=${encodeURIComponent(token)}`;
 
       // Branded email + Email Log (related to the invitation). The raw

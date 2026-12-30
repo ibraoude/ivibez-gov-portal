@@ -4,6 +4,7 @@
 // verify webhook signatures. STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET are
 // server-only env vars — never NEXT_PUBLIC_, never logged.
 import crypto from "node:crypto";
+import { siteBaseUrl } from "@/lib/site-url";
 
 export function isStripeConfigured(): boolean {
   return Boolean(process.env.STRIPE_SECRET_KEY);
@@ -29,12 +30,7 @@ export function stripeKeyMode(): "test" | "live" | "unknown" | null {
 
 /** Public URL Stripe should POST webhooks to (paste into Stripe). */
 export function stripeWebhookUrl(requestOrigin?: string | null): string {
-  const base = (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    requestOrigin ||
-    "https://www.ivibezsolutions.com"
-  ).replace(/\/+$/, "");
+  const base = siteBaseUrl(requestOrigin);
   return `${base}/api/stripe/webhook`;
 }
 

@@ -2,6 +2,7 @@
 // app/logout/route.ts
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { siteBaseUrl } from "@/lib/site-url";
 
 export async function GET() {
   // Shared SSR client: getAll/setAll write the cleared auth cookies
@@ -12,6 +13,6 @@ export async function GET() {
   await supabase.auth.signOut({ scope: "global" });
 
   // Redirect to /login (no user now, so proxy won't bounce back)
-  const res = NextResponse.redirect(new URL("/login", process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"));
+  const res = NextResponse.redirect(new URL("/login", siteBaseUrl()));
   return res;
 }

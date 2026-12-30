@@ -31,6 +31,7 @@
 // the matching RLS reads + a guard trigger so even a buggy writer
 // cannot create a cross-org or escalated team invite.
 import { createServiceClient } from "@/lib/supabase/service";
+import { siteBaseUrl } from "@/lib/site-url";
 import { RouteError } from "@/lib/security/secure-route";
 import { isEmail } from "@/lib/security/validate";
 import { logAudit } from "@/lib/audit/log-audit";
@@ -367,11 +368,7 @@ async function sendTeamInviteEmail(args: {
   token: string;
   template: "contractor_team_invite" | "contractor_team_invite_resend";
 }): Promise<string> {
-  const appUrl = (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    "https://www.ivibezsolutions.com"
-  ).replace(/\/+$/, "");
+  const appUrl = siteBaseUrl();
   const inviteUrl = `${appUrl}/invite/accept?token=${args.token}`;
   // Recorded in Email Log (email_logs, 0011) by sendRenderedEmail;
   // the invite token is scrubbed from the stored copy.
