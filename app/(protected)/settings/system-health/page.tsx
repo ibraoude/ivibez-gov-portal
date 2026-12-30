@@ -12,8 +12,8 @@ import {
 } from "@/app/components/backoffice/shared";
 
 type Check = {
-  key: string; label: string; status: "ok" | "warning" | "failing";
-  detail: string; at?: string | null;
+  key: string; label: string; status: "ok" | "info" | "warning" | "failing";
+  detail: string; action?: string; optional?: boolean; at?: string | null;
 };
 type HealthData = {
   health: {
@@ -38,6 +38,10 @@ type HealthData = {
   config: {
     cronSecretSet: boolean; healthAlertEmailSet: boolean;
     supabasePlanNote: string;
+    runtime?: {
+      environment: string; vercelEnv: string | null;
+      nodeEnv: string | null; isVercel: boolean; host: string | null;
+    };
   };
 };
 
@@ -46,7 +50,10 @@ const statusStyle = (s: string) =>
     ? "bg-emerald-100 text-emerald-800"
     : s === "failing"
       ? "bg-red-100 text-red-800"
-      : "bg-amber-100 text-amber-800";
+      : s === "info"
+        ? "bg-sky-100 text-sky-800"
+        : "bg-amber-100 text-amber-800";
+const statusLabel = (s: string) => s === "ok" ? "OK — green" : s === "info" ? "Optional" : s;
 
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString() : "—";
@@ -74,7 +81,12 @@ export default function SystemHealthPage() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/system-health");
+      // no-store + cache-buster: Re-check must hit the server live,
+      // never a cached response from before an env change/redeploy.
+      const res = await fetch(`/api/system-health?t=${Date.now()}`, {
+        cache: "no-store",
+        headers: { "Cache-Control": "no-cache" },
+      });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Could not load system health.");
       setData(json);
@@ -160,7 +172,7 @@ export default function SystemHealthPage() {
                 <span
                   className={`ml-1 rounded px-2 py-0.5 text-xs font-semibold capitalize ${statusStyle(data.health.status)}`}
                 >
-                  {data.health.status}
+                  {statusLabel(data.health.status)}
                 </span>
               )}
             </h2>
@@ -171,13 +183,29 @@ export default function SystemHealthPage() {
           {data ? (
             <>
               <p className="mt-1 text-xs text-slate-500">
-                {data.health.environment} · checked {fmt(data.health.checkedAt)}
+                {data.health.environment}
+                {data.config.runtime?.host ? ` (${data.config.runtime.host})` : ""}
+                {" · "}checked {fmt(data.health.checkedAt)}
                 {" · "}CRON_SECRET {data.config.cronSecretSet ? "set" : "NOT set"}
                 {" · "}alert email{" "}
                 {data.config.healthAlertEmailSet
                   ? "HEALTH_ALERT_EMAIL"
                   : "admin inbox (fallback)"}
               </p>
+              <p className="mt-1 text-xs font-medium text-slate-600">
+                {data.health.checks.filter((c) => c.status === "warning" || c.status === "failing").length} required action(s) blocking green ·{" "}
+                {data.health.checks.filter((c) => c.status === "info").length} optional item(s) not set up (do not block green)
+              </p>
+              {data.config.runtime && !data.config.runtime.isVercel && (
+                <p className="mt-1 text-xs text-amber-700">
+                  This page is running on your local dev server, so it only
+                  sees <code>.env.local</code> — Vercel Production/Preview
+                  variables do not reach localhost. Add CRON_SECRET to{" "}
+                  <code>.env.local</code> and restart <code>npm run dev</code>,
+                  or open this page on the deployed site to verify the
+                  Vercel value.
+                </p>
+              )}
               <ul className="mt-3 divide-y divide-slate-100">
                 {data.health.checks.map((c) => (
                   <li key={c.key} className="py-2.5 text-sm">
@@ -186,10 +214,13 @@ export default function SystemHealthPage() {
                       <span
                         className={`rounded px-2 py-0.5 text-xs font-semibold capitalize ${statusStyle(c.status)}`}
                       >
-                        {c.status}
+                        {statusLabel(c.status)}
                       </span>
                     </p>
                     <p className="mt-0.5 text-slate-500">{c.detail}</p>
+                    {c.action && c.status !== "ok" && (
+                      <p className="mt-1 text-slate-700"><strong>Action:</strong> {c.action}</p>
+                    )}
                   </li>
                 ))}
               </ul>
